@@ -23,9 +23,9 @@
     <!-- Find my phone: vibrate while ringing -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Offline app: strip the network permissions ML Kit merges in for usage telemetry. The QR
-         scanner UI and its module download run inside the Play services process, not ours. -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <!-- Internet is used only to browse and download community watch faces from fmc.tools. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Not needed: strip the one ML Kit merges in. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />

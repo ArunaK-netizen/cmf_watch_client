@@ -132,13 +132,23 @@ class CmfBleManager private constructor(private val context: Context) {
         private val OP_FIND_PHONE = 0x005B to 0x0001
         private val OP_MUSIC_INFO_ACK = 0xFFFF to 0xA05C
         private val OP_MUSIC_BUTTON = 0xFFFF to 0xA05D
+        /**
+         * Pushed by the watch on its own right after sign-in and whenever a workout starts or
+         * stops (payload 0x5A). Seen on hardware; meaning inferred from timing. We use it as a
+         * "something changed, sync now" nudge.
+         */
+        private val OP_WORKOUT_SIGNAL = 0xFFFF to 0xA06A
+        /** After a start/stop signal, a workout with no new heart rate this long has ended. */
+        private val WORKOUT_END_GRACE: Duration = Duration.ofMinutes(2)
+        /** Hard cap: a start marker older than this is never treated as a running workout. */
+        private val WORKOUT_MAX_LENGTH: Duration = Duration.ofHours(8)
 
         private const val DEFAULT_MTU = 23
         private const val PREFERRED_MTU = 247
 
         private val SYNC_INTERVAL_WORKOUT: Duration = Duration.ofSeconds(15)
         private val SYNC_INTERVAL_FOREGROUND: Duration = Duration.ofSeconds(60)
-        private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(30)
+        private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(10)
         private val SYNC_IDLE_TIMEOUT: Duration = Duration.ofSeconds(20)
         private val WORKOUT_HR_FRESHNESS: Duration = Duration.ofMinutes(3)
 
@@ -286,6 +296,11 @@ class CmfBleManager private constructor(private val context: Context) {
     // Workout detection
     private var newestWorkoutHr: Instant? = null
     private var workoutMarker: TelemetryDecoders.WorkoutStartMarker? = null
+    /** When the watch last signalled a workout change while one was running (possible stop). */
+    private var endSignalAt: Instant? = null
+    /** A sync was asked for while one was running; run another as soon as it finishes. */
+    private var resyncRequested = false
+    private var signalSyncJob: Job? = null
 
     // Scan
     private var scanTimeoutJob: Job? = null
@@ -1011,10 +1026,10 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun handleMessage(opcode: Pair<Int, Int>, payload: ByteArray) {
         val (cmd1, cmd2) = opcode
-        Log.d(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
-        if (cmd1 == 0x0057 || cmd1 == 0x0160 || cmd1 == 0x00E0 || cmd1 == 0xFFFF) {
-            Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
-        }
+        // Opcode-level log kept in release builds (no payload contents) so watch behaviour can be
+        // traced with `adb logcat -s CmfBleManager`; the battery push every ~40 s is left out.
+        if (opcode != OP_BATTERY) Log.i(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
+        Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
 
         if (opcode == OP_AUTH_FAILED) {
             val ex = AuthRejected()
@@ -1038,6 +1053,8 @@ class CmfBleManager private constructor(private val context: Context) {
 
             opcode == OP_MUSIC_INFO_ACK -> Unit
 
+            opcode == OP_WORKOUT_SIGNAL -> onWorkoutSignal()
+
             cmd1 == 0x0053 && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x0053")
                 if (samples.isNotEmpty()) _heartRateBatches.tryEmit(samples)
@@ -1048,7 +1065,9 @@ class CmfBleManager private constructor(private val context: Context) {
                 if (samples.isNotEmpty()) {
                     _heartRateBatches.tryEmit(samples)
                     val newest = samples.last()
-                    if (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr)) {
+                    val fresh = Duration.between(newest.timestamp, Instant.now()) < WORKOUT_HR_FRESHNESS
+                    // Old workouts' heart rate arrives in every first sync; only fresh readings mean "live".
+                    if (fresh && (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr))) {
                         newestWorkoutHr = newest.timestamp
                         _liveWorkoutHeartRate.value = newest.bpm
                         if (_workoutStartedAt.value == null) {
@@ -1098,8 +1117,11 @@ class CmfBleManager private constructor(private val context: Context) {
     }
 
     private fun handleWorkoutSummary(payload: ByteArray, isV3: Boolean) {
-        TelemetryDecoders.decodeWorkoutStartMarker(payload)?.let { marker ->
+        TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)?.let { marker ->
+            // A marker for the same session again means it is still running.
+            if (workoutMarker?.startTime != marker.startTime) Log.i(TAG, "Workout started on watch: ${marker.sport.displayName}")
             workoutMarker = marker
+            endSignalAt = null
             _activeWorkoutType.value = marker.sport.displayName
             _workoutStartedAt.value = marker.startTime
             evaluateWorkoutState()
@@ -1108,25 +1130,60 @@ class CmfBleManager private constructor(private val context: Context) {
         val workouts = TelemetryDecoders.decodeWorkoutSummaryBatch(payload, isV3)
         if (workouts.isEmpty()) return
         _workouts.tryEmit(workouts)
-        val marker = workoutMarker
-        if (marker != null && workouts.any { Duration.between(it.startTime, marker.startTime).abs() < Duration.ofMinutes(2) }) {
-            workoutMarker = null
-        }
-        // A finished summary newer than the latest workout HR means the session is over.
-        val latestEnd = workouts.maxOf { it.startTime.plusSeconds(it.durationSeconds.toLong()) }
-        if (newestWorkoutHr == null || !latestEnd.isBefore(newestWorkoutHr!!.minusSeconds(60))) newestWorkoutHr = null
+        val started = _workoutStartedAt.value ?: workoutMarker?.startTime
+        // The finished summary of the running session: it's over.
+        val finished = started != null &&
+            workouts.any { Duration.between(it.startTime, started).abs() < Duration.ofMinutes(2) }
+        if (finished) endWorkout("summary received")
         evaluateWorkoutState()
     }
 
+    /**
+     * The watch says something about a workout changed (started, paused, stopped). Sync right
+     * away so a start shows up in seconds rather than at the next scheduled sync; if one was
+     * running, remember the time so it can end if nothing confirms it's still going.
+     */
+    private fun onWorkoutSignal() {
+        if (_isWorkoutActive.value) endSignalAt = Instant.now()
+        signalSyncJob?.cancel()
+        signalSyncJob = scope.launch {
+            delay(1_500) // the watch sends several frames around the change; sync once
+            requestSync()
+            // Re-check once the grace period has passed, even if the scheduler is asleep.
+            delay(WORKOUT_END_GRACE.toMillis() + 2_000)
+            evaluateWorkoutState()
+            if (_isWorkoutActive.value) requestSync()
+        }
+    }
+
+    private fun endWorkout(reason: String) {
+        if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended ($reason).")
+        workoutMarker = null
+        newestWorkoutHr = null
+        endSignalAt = null
+        _isWorkoutActive.value = false
+        _workoutStartedAt.value = null
+        _liveWorkoutHeartRate.value = null
+    }
+
     private fun evaluateWorkoutState(now: Instant = Instant.now()) {
-        val hrFresh = newestWorkoutHr?.let { Duration.between(it, now) < WORKOUT_HR_FRESHNESS } == true
-        val markerLive = workoutMarker?.let { Duration.between(it.startTime, now) < Duration.ofHours(6) } == true
-        val active = hrFresh || markerLive
-        if (!active) {
-            if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended.")
-            workoutMarker = null
-            _workoutStartedAt.value = null
-            _liveWorkoutHeartRate.value = null
+        val marker = workoutMarker
+        if (marker != null && Duration.between(marker.startTime, now) > WORKOUT_MAX_LENGTH) {
+            endWorkout("too old")
+            return
+        }
+        val hr = newestWorkoutHr
+        val hrFresh = hr != null && Duration.between(hr, now) < WORKOUT_HR_FRESHNESS
+        val signal = endSignalAt
+        // Stopped: the watch signalled a change and no workout heart rate came after it.
+        if (signal != null && Duration.between(signal, now) >= WORKOUT_END_GRACE && (hr == null || !hr.isAfter(signal))) {
+            endWorkout("no activity after stop signal")
+            return
+        }
+        val active = hrFresh || marker != null
+        if (!active && _isWorkoutActive.value) {
+            endWorkout("no recent workout data")
+            return
         }
         _isWorkoutActive.value = active
     }
@@ -1137,7 +1194,12 @@ class CmfBleManager private constructor(private val context: Context) {
 
     /** Ask the watch for new history now (no-op unless connected). */
     fun triggerSync() {
-        scope.launch { syncNow() }
+        scope.launch { requestSync() }
+    }
+
+    /** Sync now, or straight after the sync that is already running. */
+    private suspend fun requestSync() {
+        if (_connectionState.value == DeviceConnectionState.SYNCING) resyncRequested = true else syncNow()
     }
 
     /** Foreground apps sync every minute; background every 30 minutes. */
@@ -1176,6 +1238,11 @@ class CmfBleManager private constructor(private val context: Context) {
         if (_connectionState.value == DeviceConnectionState.SYNCING) {
             _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
             _syncCompleted.tryEmit(Instant.now())
+            evaluateWorkoutState()
+            if (resyncRequested) {
+                resyncRequested = false
+                scope.launch { delay(500); syncNow() }
+            }
         }
     }
 

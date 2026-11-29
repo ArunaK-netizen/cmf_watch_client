@@ -65,6 +65,7 @@ import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.ui.activity.ActiveWorkoutScreen
 import com.cmfwatch.companion.ui.activity.ActivityScreen
 import com.cmfwatch.companion.ui.device.DeviceScreen
+import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
 import com.cmfwatch.companion.ui.home.HomeScreen
 import com.cmfwatch.companion.ui.pairing.PairingUiState
@@ -120,6 +121,7 @@ fun AppNavigationShell(
     var vitalDetail by rememberSaveable { mutableStateOf<Vital?>(null) }
     var isViewingSleepDetail by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    var watchFacesOpen by rememberSaveable { mutableStateOf(false) }
     var isWorkoutMinimized by rememberSaveable { mutableStateOf(false) }
     var showWorkoutFullScreen by rememberSaveable { mutableStateOf(false) }
     // The pairing flow stays up after pairing succeeds until the user taps Continue.
@@ -141,9 +143,10 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = settingsPage != null || vitalDetail != null || isViewingSleepDetail || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
             settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
+            watchFacesOpen -> watchFacesOpen = false
             showWorkoutFullScreen -> {
                 showWorkoutFullScreen = false
                 isWorkoutMinimized = true
@@ -193,6 +196,7 @@ fun AppNavigationShell(
         val screen = when {
             showWorkoutFullScreen && summary.isWorkoutActive -> "workout"
             settingsPage != null && summary.isPairedWithWatch -> "settings:${settingsPage!!.name}"
+            watchFacesOpen && summary.isPairedWithWatch -> "faces"
             isViewingSleepDetail -> "sleep"
             vitalDetail != null -> "vital:${vitalDetail!!.name}"
             else -> "tab:${currentDestination.name}"
@@ -236,6 +240,11 @@ fun AppNavigationShell(
                     onNavigate = { settingsPage = it },
                     onBack = { settingsPage = null }
                 )
+                target == "faces" -> WatchFaceGalleryScreen(
+                    canInstall = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
+                    onBack = { watchFacesOpen = false },
+                    onFlashWatchface = actions.onFlashWatchface
+                )
                 target == "sleep" -> SleepDetailScreen(
                     sessions = summary.sleepSessionsAll,
                     hrSamples = summary.hrSamplesAll,
@@ -263,6 +272,7 @@ fun AppNavigationShell(
                     onOpenVital = { vitalDetail = it },
                     onOpenLiveWorkout = { showWorkoutFullScreen = true },
                     onOpenWatchSettings = { settingsPage = SettingsPage.MAIN },
+                    onOpenWatchFaces = { watchFacesOpen = true },
                     onPair = {
                         pairingDismissed = false
                         pairingFlowOpen = true
@@ -277,6 +287,7 @@ fun AppNavigationShell(
                 onDestinationSelected = {
                     // A tab always shows that tab's main screen, whatever was open on top.
                     settingsPage = null
+                    watchFacesOpen = false
                     vitalDetail = null
                     isViewingSleepDetail = false
                     currentDestination = it
@@ -307,6 +318,7 @@ private fun TabContent(
     onOpenVital: (Vital) -> Unit,
     onOpenLiveWorkout: () -> Unit,
     onOpenWatchSettings: () -> Unit,
+    onOpenWatchFaces: () -> Unit,
     onPair: () -> Unit
 ) {
     val bannerVisible = summary.isPairedWithWatch && needsBanner(summary, hasPermissions)
@@ -358,7 +370,8 @@ private fun TabContent(
                         onSyncNow = actions.onSyncNow,
                         onFindWatch = actions.onFindWatch,
                         onFlashWatchface = actions.onFlashWatchface,
-                        onOpenWatchSettings = onOpenWatchSettings
+                        onOpenWatchSettings = onOpenWatchSettings,
+                        onOpenWatchFaces = onOpenWatchFaces
                     )
                 } else {
                     NoWatchPlaceholder(onPair = onPair)

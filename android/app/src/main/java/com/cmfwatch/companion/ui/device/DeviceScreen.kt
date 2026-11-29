@@ -112,6 +112,7 @@ fun DeviceScreen(
     onFindWatch: ((Boolean) -> Unit) -> Unit,
     onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit,
     onOpenWatchSettings: () -> Unit,
+    onOpenWatchFaces: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -241,9 +242,9 @@ fun DeviceScreen(
         item {
             SettingRow(
                 icon = Icons.Outlined.Palette,
-                title = "Install a watch face",
-                subtitle = "Send a custom .bin face to your watch",
-                onClick = { showWatchFaces = true }
+                title = "Watch faces",
+                subtitle = "Browse community faces or install a .bin file",
+                onClick = onOpenWatchFaces
             )
         }
 

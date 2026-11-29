@@ -321,7 +321,7 @@ private fun FaceSheet(
                             }
                             state = GalleryInstall.Installing(0f)
                             onFlashWatchface(bytes, { p -> state = GalleryInstall.Installing(p) }) { ok ->
-                                state = if (ok) GalleryInstall.Done else GalleryInstall.Failed("The watch didn't accept this face. Keep the watch close and try again.")
+                                state = if (ok) GalleryInstall.Done else GalleryInstall.Failed(com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).lastWatchfaceError ?: "The watch didn't accept this face. Keep the watch close and try again.")
                                 if (ok) scope.launch { catalog.countInstall(face) }
                             }
                         }

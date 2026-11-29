@@ -157,6 +157,9 @@ class CmfBleManager private constructor(private val context: Context) {
         private const val KEY_NAME = "paired_device_name"
         private const val KEY_AUTH = "auth_key_hex"
         private const val KEY_FACE_ID = "last_custom_watchface_id"
+        private const val KEY_APPENDED_FACES = "app_installed_face_ids"
+        private const val FINISH_OK = 0x01
+        private const val FINISH_NOT_ACTIVATED = 0x0A
     }
 
     // ------------------------------------------------------------------------------------
@@ -1370,7 +1373,20 @@ class CmfBleManager private constructor(private val context: Context) {
         }.apply()
     }
 
-    /** Install a watch-face .bin. Callbacks are delivered on the main thread. */
+    /** Why the last watch-face install failed, worded for the user; null after a success. */
+    @Volatile
+    var lastWatchfaceError: String? = null
+        private set
+
+    /**
+     * Install a watch-face .bin. Callbacks are delivered on the main thread.
+     *
+     * Follows the upload rules verified on a Watch Pro 2 (fw 1.0.0.73) by the FMC project
+     * (cmf-watch-utils, protocol/ble.md §4.1): faces are always *appended* (old id 0) under a
+     * positive id derived from the face's name; replacing in place is unreliable on this
+     * firmware. A full watch only says no at the very end (finish 0x0A), so then the oldest
+     * face this app added is deleted and the upload runs once more.
+     */
     fun flashWatchface(
         binBytes: ByteArray,
         onProgress: (Float) -> Unit,
@@ -1379,78 +1395,140 @@ class CmfBleManager private constructor(private val context: Context) {
         scope.launch {
             suspend fun progress(p: Float) = withContext(Dispatchers.Main) { onProgress(p) }
             suspend fun complete(ok: Boolean) = withContext(Dispatchers.Main) { onComplete(ok) }
+            fun fail(message: String): Nothing = throw WatchfaceFailure(message)
 
-            if (watchfaceTransferActive) return@launch complete(false)
+            lastWatchfaceError = null
+            if (watchfaceTransferActive) {
+                lastWatchfaceError = "Another watch face is still installing."
+                return@launch complete(false)
+            }
+            val name = WatchfaceFile.nameOf(binBytes)
+            if (name == null) {
+                lastWatchfaceError = "This file isn't a watch face for the Watch Pro 2."
+                return@launch complete(false)
+            }
             if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
             if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null || dataNotifyChar == null) {
-                Log.e(TAG, "Watch-face transfer requires an authenticated watch and the bulk data service.")
+                lastWatchfaceError = "Your watch isn't connected."
                 return@launch complete(false)
             }
 
             while (watchfaceEvents.tryReceive().isSuccess) Unit
             watchfaceTransferActive = true
             try {
-                progress(0.05f)
-                val inventory = withTimeoutOrNull(10_000) {
-                    while (!watchfaceIdListReceived) delay(50)
-                    true
-                } ?: false
-                if (!inventory && currentCustomWatchfaceId == null) {
-                    error("The watch did not report its installed-face list.")
+                val newId = WatchfaceFile.dialId(name)
+                Log.i(TAG, "Installing watch face \"$name\" (${binBytes.size} B) as id $newId")
+
+                // The watch refuses a face replacing itself, so an earlier copy goes first.
+                if (newId in appendedFaceIds()) {
+                    progress(0.02f)
+                    deleteFace(newId)
                 }
-                val oldId = currentCustomWatchfaceId ?: 0
-                var newId = ByteBuffer.wrap(CryptoEngine.generateRandomBytes(4)).order(ByteOrder.LITTLE_ENDIAN).int
-                if (newId == oldId || newId == -1) newId = oldId + 1
 
-                check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "INIT_1 write failed" }
-                val init1 = awaitWatchfaceEvent(0x0052, 15_000)
-                check(init1.payload.firstOrNull() == 0x01.toByte()) { "Watch rejected INIT_1" }
-                progress(0.15f)
-
-                // Captured Pro 2 flow: 0x9075, then serve the byte ranges the watch requests.
-                val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
-                    .put(3).putInt(oldId).putInt(newId).putInt(binBytes.size).array()
-                check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "INIT_2 write failed" }
-                val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
-                check(init2Reply.payload.firstOrNull() == 0x01.toByte()) { "Watch rejected INIT_2" }
-                progress(0.25f)
-
-                while (true) {
-                    val event = withTimeout(30_000) { watchfaceEvents.receive() }
-                    when (event.cmd2) {
-                        0xA064 -> {
-                            check(event.payload.size >= 9) { "Invalid chunk request" }
-                            val req = ByteBuffer.wrap(event.payload).order(ByteOrder.BIG_ENDIAN)
-                            val offset = req.int.toLong() and 0xFFFFFFFFL
-                            val length = req.int.toLong() and 0xFFFFFFFFL
-                            val pct = req.get().toInt() and 0xFF
-                            check(length > 0 && offset + length <= binBytes.size) { "Invalid byte range requested" }
-                            val chunk = binBytes.copyOfRange(offset.toInt(), (offset + length).toInt())
-                            check(send(0xFFFF to 0x9064, chunk, encrypted = false, dataChannel = true)) { "Chunk write failed" }
-                            progress(0.25f + 0.70f * (pct.coerceAtMost(100) / 100f))
-                        }
-                        0xA065 -> {
-                            val accepted = event.payload.firstOrNull() == 0x01.toByte()
-                            check(send(0xFFFF to 0x9065, A5, dataChannel = true)) { "Finish ACK failed" }
-                            check(accepted) { "Watch rejected the watch face" }
-                            currentCustomWatchfaceId = newId
-                            prefs.edit().putInt(KEY_FACE_ID, newId).apply()
-                            progress(1f)
-                            complete(true)
-                            return@launch
-                        }
+                progress(0.05f)
+                var finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                if (finish == FINISH_NOT_ACTIVATED) {
+                    // All slots taken: make room by removing the oldest face this app added.
+                    val oldest = appendedFaceIds().firstOrNull()
+                        ?: fail("Your watch has no free watch-face slot. Remove a face on the watch (press and hold the watch face), then try again.")
+                    Log.i(TAG, "Watch face slots full; removing oldest app-installed face $oldest")
+                    deleteFace(oldest)
+                    progress(0.05f)
+                    finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                }
+                Log.i(TAG, "Watch face finish code 0x%02X".format(finish))
+                when (finish) {
+                    FINISH_OK -> {
+                        rememberAppendedFace(newId)
+                        progress(1f)
+                        complete(true)
                     }
+                    FINISH_NOT_ACTIVATED -> fail("Your watch has no free watch-face slot. Remove a face on the watch (press and hold the watch face), then try again.")
+                    else -> fail("The watch didn't accept this face (code 0x%02X). It may not be made for the Watch Pro 2.".format(finish))
                 }
             } catch (e: CancellationException) {
+                lastWatchfaceError = "The install was interrupted."
                 complete(false)
                 throw e
+            } catch (e: WatchfaceFailure) {
+                Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = e.message
+                complete(false)
             } catch (e: Exception) {
                 Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = "The connection dropped during the install. Keep the watch close and try again."
                 complete(false)
             } finally {
                 watchfaceTransferActive = false
             }
         }
+    }
+
+    private class WatchfaceFailure(message: String) : Exception(message)
+
+    /**
+     * One upload exchange on the data channel. Returns the watch's finish code: 0x01 accepted,
+     * 0x0A stored but not activated (no free slot, or [oldId] isn't installed).
+     */
+    private suspend fun uploadFace(oldId: Int, newId: Int, data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
+        check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "init 1 write failed" }
+        val init1 = awaitWatchfaceEvent(0x0052, 15_000)
+        if (init1.payload.firstOrNull() != 0x01.toByte()) {
+            throw WatchfaceFailure("The watch isn't ready to receive a face. Open the watch face screen on the watch and try again.")
+        }
+
+        // type 3 | old id | new id | size — little-endian
+        val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+            .put(3).putInt(oldId).putInt(newId).putInt(data.size).array()
+        check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "init 2 write failed" }
+        val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
+        if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
+            Log.w(TAG, "init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
+            return FINISH_NOT_ACTIVATED
+        }
+
+        // The watch pulls the file: it asks for byte ranges, we answer each with that slice.
+        while (true) {
+            val event = withTimeout(30_000) { watchfaceEvents.receive() }
+            if (event.cmd1 != 0xFFFF) continue
+            when (event.cmd2) {
+                0xA064 -> {
+                    check(event.payload.size >= 9) { "short chunk request" }
+                    val req = ByteBuffer.wrap(event.payload).order(ByteOrder.BIG_ENDIAN)
+                    val offset = req.int.toLong() and 0xFFFFFFFFL
+                    val length = req.int.toLong() and 0xFFFFFFFFL
+                    val pct = req.get().toInt() and 0xFF
+                    check(length > 0 && offset + length <= data.size) { "chunk request out of range: $offset+$length" }
+                    check(send(0xFFFF to 0x9064, data.copyOfRange(offset.toInt(), (offset + length).toInt()), encrypted = false, dataChannel = true)) {
+                        "chunk write failed"
+                    }
+                    onPercent(pct.coerceAtMost(100))
+                }
+                0xA065 -> {
+                    runCatching { send(0xFFFF to 0x9065, A5, dataChannel = true) } // best effort
+                    return event.payload.firstOrNull()?.toInt()?.and(0xFF) ?: -1
+                }
+            }
+        }
+    }
+
+    /** Removes a face this app added: an upload with new id 0 deletes [id] (data is filler). */
+    private suspend fun deleteFace(id: Int) {
+        val code = runCatching { uploadFace(oldId = id, newId = 0, data = ByteArray(4096)) {} }.getOrDefault(-1)
+        Log.i(TAG, "Delete watch face $id: finish 0x%02X".format(code))
+        forgetAppendedFace(id)
+    }
+
+    private fun appendedFaceIds(): List<Int> =
+        prefs.getString(KEY_APPENDED_FACES, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
+
+    private fun rememberAppendedFace(id: Int) {
+        val list = appendedFaceIds().filter { it != id } + id
+        prefs.edit().putString(KEY_APPENDED_FACES, list.joinToString(",")).apply()
+    }
+
+    private fun forgetAppendedFace(id: Int) {
+        prefs.edit().putString(KEY_APPENDED_FACES, appendedFaceIds().filter { it != id }.joinToString(",")).apply()
     }
 
     private suspend fun awaitWatchfaceEvent(cmd2: Int, timeoutMs: Long): DataTransferEvent = withTimeout(timeoutMs) {

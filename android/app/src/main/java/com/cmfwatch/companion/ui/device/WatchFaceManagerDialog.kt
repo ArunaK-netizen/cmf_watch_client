@@ -147,7 +147,7 @@ fun WatchFaceManagerDialog(
                             { p -> if (state is InstallState.Installing) state = InstallState.Installing(s.name, p) },
                             { ok ->
                                 state = if (ok) InstallState.Done(s.name)
-                                else InstallState.Failed("The watch didn't accept the face. Check it's made for this model, keep the watch close, and try again.")
+                                else InstallState.Failed(com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).lastWatchfaceError ?: "The watch didn't accept the face. Check it's made for this model, keep the watch close, and try again.")
                             }
                         )
                     },

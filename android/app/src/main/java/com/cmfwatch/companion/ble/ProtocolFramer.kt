@@ -41,6 +41,11 @@ object ProtocolFramer {
 
     const val PAYLOAD_HEADER: Byte = 0xF5.toByte()
 
+    /** Largest frame the watch accepts, header included. */
+    const val MAX_FRAME = 180
+    const val PLAIN_PIECE = 160
+    const val ENCRYPTED_PIECE = 155
+
     /**
      * Construct framed BLE write packets (one or more chunks) for command (cmd1, cmd2).
      */
@@ -51,19 +56,22 @@ object ProtocolFramer {
         sessionKey: ByteArray? = null,
         mtu: Int = 247
     ): List<ByteArray> {
-        // ATT payload per write is MTU - 3 (20 bytes at the default MTU of 23).
-        val maxWrite = maxOf(20, mtu - 3)
+        // ATT payload per write is MTU - 3 (20 bytes at the default MTU of 23). The watch also
+        // caps a frame at 180 bytes whatever the MTU, so pieces never exceed that: 160 payload
+        // bytes (+CRC) for plaintext and 155 (+CRC, padded to 160) for encrypted frames, as
+        // verified on hardware by the FMC project (cmf-watch-utils protocol/ble.md §4.1).
+        val maxWrite = minOf(MAX_FRAME, maxOf(20, mtu - 3))
         val headerLen = 11
 
         val isPlaintext = sessionKey == null
 
         val maxChunkPayload = if (isPlaintext) {
-            maxOf(1, maxWrite - headerLen - 4)
+            minOf(PLAIN_PIECE, maxOf(1, maxWrite - headerLen - 4))
         } else {
             // At least one AES block per chunk; at tiny MTUs Android falls back to a long
             // (prepared) write for the oversize frame.
             val maxEncryptedBlock = maxOf(16, ((maxWrite - headerLen) / 16) * 16)
-            maxOf(1, maxEncryptedBlock - 4 - 1)
+            minOf(ENCRYPTED_PIECE, maxOf(1, maxEncryptedBlock - 4 - 1))
         }
 
         val numChunks = if (payload.isNotEmpty()) {

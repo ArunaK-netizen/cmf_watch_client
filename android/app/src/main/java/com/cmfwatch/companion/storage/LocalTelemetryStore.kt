@@ -1,13 +1,26 @@
 package com.cmfwatch.companion.storage
 
 import android.content.Context
+import android.util.AtomicFile
+import android.util.Log
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepEpoch
 import com.cmfwatch.companion.domain.models.SleepSession
 import com.cmfwatch.companion.domain.models.SleepStage
+import com.cmfwatch.companion.domain.models.SpO2Sample
+import com.cmfwatch.companion.domain.models.StressSample
 import com.cmfwatch.companion.domain.models.StepInterval
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -21,386 +34,436 @@ data class SavedWorkout(
     val avgHr: Int = 0,
     val maxHr: Int = 0,
     val avgPaceSec: Int = 0,
-    val durationSeconds: Int = durationMinutes * 60
+    val durationSeconds: Int = durationMinutes * 60,
+    /** Raw sport code from the watch (-1 when unknown, e.g. records saved by older builds). */
+    val sportCode: Int = -1,
+    val hasGps: Boolean = false
 )
 
-class LocalTelemetryStore(context: Context) {
-    private val preferences = context.getSharedPreferences("cmf_telemetry_store", Context.MODE_PRIVATE)
+/**
+ * Local, on-device telemetry history.
+ *
+ * - One process-wide instance ([getInstance]) with an in-memory cache, so every screen sees
+ *   the same data and reads never touch disk.
+ * - Writes are upserts (a re-sent record replaces the old one: the watch re-sends the current
+ *   activity interval as it accumulates) and are persisted with [AtomicFile] on a background
+ *   thread, coalesced so a burst of sync batches results in one write per file.
+ * - History is bounded by age, not by a small record count, so week/month views have data.
+ * - Methods are thread-safe; call them off the main thread when they mutate.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class LocalTelemetryStore private constructor(context: Context) {
+
+    companion object {
+        private const val TAG = "LocalTelemetryStore"
+
+        @Volatile
+        private var INSTANCE: LocalTelemetryStore? = null
+
+        fun getInstance(context: Context): LocalTelemetryStore =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: LocalTelemetryStore(context.applicationContext).also { INSTANCE = it }
+            }
+
+        private val HR_RETENTION: Duration = Duration.ofDays(120)
+        private val STEP_RETENTION: Duration = Duration.ofDays(400)
+        private val SLEEP_RETENTION: Duration = Duration.ofDays(400)
+        private val WORKOUT_RETENTION: Duration = Duration.ofDays(3 * 365)
+        private val VITALS_RETENTION: Duration = Duration.ofDays(400)
+
+        // Legacy SharedPreferences keys (pre-file storage) — migrated once, then removed.
+        private const val LEGACY_PREFS = "cmf_telemetry_store"
+        private const val KEY_HR_SAMPLES = "hr_samples_list"
+        private const val KEY_STEP_INTERVALS = "step_intervals_list"
+        private const val KEY_WORKOUTS = "saved_workouts_list"
+        private const val KEY_SLEEP_SESSIONS = "sleep_sessions_list"
+        private const val KEY_STAND_PREFIX = "override_stand_hours_"
+    }
+
+    private val dir = File(context.filesDir, "telemetry").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val lock = Any()
+    private val pendingWrites = mutableMapOf<String, Job>()
+
+    // Caches (guarded by [lock]); kept sorted by time.
+    private var heartRate: List<HeartRateSample>
+    private var steps: List<StepInterval>
+    private var workouts: List<SavedWorkout>
+    private var sleep: List<SleepSession>
+    private var spo2: List<SpO2Sample>
+    private var stress: List<StressSample>
 
     init {
-        // Auto-heal stale accumulated stand intervals from previous test builds
-        if (!preferences.getBoolean(KEY_STAND_HEALED_OCT25, false)) {
-            clearTodayStepIntervals()
-            setStandHoursToday(1)
-            preferences.edit().putBoolean(KEY_STAND_HEALED_OCT25, true).apply()
-        }
+        heartRate = load("heart_rate.json", ::parseHr) { legacyArray(KEY_HR_SAMPLES)?.let(::parseLegacyHr) }
+        steps = load("steps.json", ::parseSteps) { legacyArray(KEY_STEP_INTERVALS)?.let(::parseLegacySteps) }
+        workouts = load("workouts.json", ::parseWorkouts) { legacyArray(KEY_WORKOUTS)?.let(::parseWorkouts) }
+        sleep = load("sleep.json", ::parseSleep) { legacyArray(KEY_SLEEP_SESSIONS)?.let(::parseSleep) }
+        spo2 = load("spo2.json", { a -> parsePairs(a).map { SpO2Sample(it.first, it.second) } }) { null }
+        stress = load("stress.json", { a -> parsePairs(a).map { StressSample(it.first, it.second) } }) { null }
+        prefs.edit()
+            .remove(KEY_HR_SAMPLES).remove(KEY_STEP_INTERVALS).remove(KEY_WORKOUTS).remove(KEY_SLEEP_SESSIONS)
+            .remove("stand_healed_oct25_v2")
+            .apply()
     }
 
-    fun saveHeartRateSample(sample: HeartRateSample) {
-        saveHeartRateSamples(listOf(sample))
-    }
+    // ------------------------------------------------------------------------------------
+    // Heart rate
+    // ------------------------------------------------------------------------------------
+
+    fun getHeartRateSamples(): List<HeartRateSample> = synchronized(lock) { heartRate }
+
+    fun getHeartRateSamplesToday(): List<HeartRateSample> = getHeartRateSamples().filter { it.timestamp.isToday() }
 
     fun saveHeartRateSamples(newSamples: List<HeartRateSample>) {
-        if (newSamples.isEmpty()) return
-        val existing = getHeartRateSamples().toMutableList()
-        val existingTimestamps = existing.map { it.timestamp }.toHashSet()
-        val toAdd = newSamples.filter { it.timestamp !in existingTimestamps && it.bpm in 30..240 }
-        if (toAdd.isEmpty()) return
-
-        existing.addAll(toAdd)
-        existing.sortBy { it.timestamp }
-
-        // Keep last 1500 samples
-        val trimmed = if (existing.size > 1500) existing.takeLast(1500) else existing
-
-        val array = JSONArray()
-        trimmed.forEach { item ->
-            val obj = JSONObject()
-            obj.put("timestamp", item.timestamp.toString())
-            obj.put("bpm", item.bpm)
-            obj.put("opcode", item.opcode)
-            array.put(obj)
-        }
-
-        preferences.edit().putString(KEY_HR_SAMPLES, array.toString()).apply()
-    }
-
-    fun pruneOutdatedHeartRateSamples() {
-        val sixtyDaysAgo = Instant.now().minus(java.time.Duration.ofDays(60))
-        val current = getHeartRateSamples()
-        val valid = current.filter { it.timestamp.isAfter(sixtyDaysAgo) && it.bpm in 30..240 }
-        if (valid.size != current.size) {
-            val array = JSONArray()
-            valid.forEach { item ->
-                val obj = JSONObject()
-                obj.put("timestamp", item.timestamp.toString())
-                obj.put("bpm", item.bpm)
-                obj.put("opcode", item.opcode)
-                array.put(obj)
-            }
-            preferences.edit().putString(KEY_HR_SAMPLES, array.toString()).apply()
+        val valid = newSamples.filter { it.bpm in 30..240 }
+        if (valid.isEmpty()) return
+        synchronized(lock) {
+            val cutoff = Instant.now().minus(HR_RETENTION)
+            val merged = LinkedHashMap<Instant, HeartRateSample>(heartRate.size + valid.size)
+            heartRate.forEach { merged[it.timestamp] = it }
+            valid.forEach { merged[it.timestamp] = it }
+            heartRate = merged.values.filter { it.timestamp.isAfter(cutoff) }.sortedBy { it.timestamp }
+            schedule("heart_rate.json") { serializeHr(heartRate) }
         }
     }
 
-    fun clearAll() {
-        preferences.edit().clear().apply()
-    }
+    // ------------------------------------------------------------------------------------
+    // Activity intervals
+    // ------------------------------------------------------------------------------------
 
-    fun getHeartRateSamples(): List<HeartRateSample> {
-        val jsonStr = preferences.getString(KEY_HR_SAMPLES, null) ?: return emptyList()
-        val list = mutableListOf<HeartRateSample>()
-        try {
-            val array = JSONArray(jsonStr)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val ts = Instant.parse(obj.getString("timestamp"))
-                val bpm = obj.getInt("bpm")
-                val opcode = obj.optString("opcode", "0x0053")
-                list.add(HeartRateSample(ts, bpm, opcode))
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+    fun getStepIntervals(): List<StepInterval> = synchronized(lock) { steps }
+
+    fun getStepIntervalsToday(): List<StepInterval> = getStepIntervals().filter { it.timestamp.isToday() }
+
+    /** Upsert by timestamp: the latest report for an interval wins (it may have grown). */
+    fun saveStepIntervals(newIntervals: List<StepInterval>) {
+        if (newIntervals.isEmpty()) return
+        synchronized(lock) {
+            val cutoff = Instant.now().minus(STEP_RETENTION)
+            val merged = LinkedHashMap<Instant, StepInterval>(steps.size + newIntervals.size)
+            steps.forEach { merged[it.timestamp] = it }
+            newIntervals.forEach { merged[it.timestamp] = it }
+            steps = merged.values.filter { it.timestamp.isAfter(cutoff) }.sortedBy { it.timestamp }
+            schedule("steps.json") { serializeSteps(steps) }
         }
-        return list
-    }
-
-    fun getHeartRateSamplesToday(): List<HeartRateSample> {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        return getHeartRateSamples().filter { it.timestamp.atZone(zone).toLocalDate() == today }
-    }
-
-    fun saveStepInterval(interval: StepInterval) {
-        val list = getStepIntervals().toMutableList()
-        // Deduplicate: skip if a step interval with the exact same timestamp already exists
-        if (list.any { it.timestamp == interval.timestamp }) {
-            return
-        }
-        list.add(interval)
-        val trimmed = if (list.size > 1000) list.takeLast(1000) else list
-
-        val array = JSONArray()
-        trimmed.forEach { item ->
-            val obj = JSONObject()
-            obj.put("timestamp", item.timestamp.toString())
-            obj.put("steps", item.steps)
-            obj.put("distanceMeters", item.distanceMeters.toDouble())
-            obj.put("caloriesKcal", item.caloriesKcal.toDouble())
-            array.put(obj)
-        }
-
-        preferences.edit().putString(KEY_STEP_INTERVALS, array.toString()).apply()
-    }
-
-    fun getStepIntervals(): List<StepInterval> {
-        val jsonStr = preferences.getString(KEY_STEP_INTERVALS, null) ?: return emptyList()
-        val list = mutableListOf<StepInterval>()
-        try {
-            val array = JSONArray(jsonStr)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val ts = Instant.parse(obj.getString("timestamp"))
-                val steps = obj.getInt("steps")
-                val dist = obj.getDouble("distanceMeters").toFloat()
-                val kcal = obj.getDouble("caloriesKcal").toFloat()
-                list.add(StepInterval(ts, steps, dist, kcal))
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return list
-    }
-
-    fun getStepIntervalsToday(): List<StepInterval> {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        return getStepIntervals().filter { it.timestamp.atZone(zone).toLocalDate() == today }
     }
 
     fun setStandHoursToday(count: Int) {
-        val today = LocalDate.now()
-        preferences.edit().putInt(KEY_OVERRIDE_STAND_HOURS_PREFIX + today.toString(), count.coerceAtLeast(0)).apply()
+        prefs.edit().putInt(KEY_STAND_PREFIX + LocalDate.now(), count.coerceIn(0, 24)).apply()
     }
 
     fun getStandHoursToday(): Int? {
-        val key = KEY_OVERRIDE_STAND_HOURS_PREFIX + LocalDate.now().toString()
-        return if (preferences.contains(key)) preferences.getInt(key, 0) else null
+        val key = KEY_STAND_PREFIX + LocalDate.now()
+        return if (prefs.contains(key)) prefs.getInt(key, 0) else null
     }
 
-    fun clearTodayStepIntervals() {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        val otherDays = getStepIntervals().filter { it.timestamp.atZone(zone).toLocalDate() != today }
-        val array = JSONArray()
-        otherDays.forEach { item ->
-            val obj = JSONObject()
-            obj.put("timestamp", item.timestamp.toString())
-            obj.put("steps", item.steps)
-            obj.put("distanceMeters", item.distanceMeters.toDouble())
-            obj.put("caloriesKcal", item.caloriesKcal.toDouble())
-            array.put(obj)
-        }
-        preferences.edit().putString(KEY_STEP_INTERVALS, array.toString()).apply()
-    }
-
-    fun replaceTodayStepIntervals(newIntervals: List<StepInterval>) {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        val otherDays = getStepIntervals().filter { it.timestamp.atZone(zone).toLocalDate() != today }
-        val combined = (otherDays + newIntervals).distinctBy { it.timestamp }.sortedBy { it.timestamp }
-        val trimmed = if (combined.size > 1000) combined.takeLast(1000) else combined
-        val array = JSONArray()
-        trimmed.forEach { item ->
-            val obj = JSONObject()
-            obj.put("timestamp", item.timestamp.toString())
-            obj.put("steps", item.steps)
-            obj.put("distanceMeters", item.distanceMeters.toDouble())
-            obj.put("caloriesKcal", item.caloriesKcal.toDouble())
-            array.put(obj)
-        }
-        preferences.edit().putString(KEY_STEP_INTERVALS, array.toString()).apply()
-    }
-
+    /**
+     * Active hours today: hours with at least 250 steps, unless the user calibrated the value
+     * against the watch for today.
+     */
     fun computeStandHoursToday(): Int {
-        val manual = getStandHoursToday()
-        if (manual != null) return manual
-
-        val todayIntervals = getStepIntervalsToday()
-        if (todayIntervals.isEmpty()) return 0
-        val totalSteps = todayIntervals.sumOf { it.steps }
-        if (totalSteps < 250) return 0
+        getStandHoursToday()?.let { return it }
         val zone = ZoneId.systemDefault()
-        val hourlySteps = IntArray(24)
-        todayIntervals.forEach { interval ->
-            val hour = interval.timestamp.atZone(zone).hour
-            hourlySteps[hour] += interval.steps
-        }
-        val standCount = hourlySteps.count { it >= 250 }
-        return minOf(standCount, totalSteps / 250)
+        val hourly = IntArray(24)
+        getStepIntervalsToday().forEach { hourly[it.timestamp.atZone(zone).hour] += it.steps }
+        return hourly.count { it >= 250 }
     }
 
-    fun pruneInvalidStepIntervals(currentKnownTotalSteps: Int) {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        val all = getStepIntervals()
-        val todaySum = all.filter { it.timestamp.atZone(zone).toLocalDate() == today }.sumOf { it.steps }
-        if (currentKnownTotalSteps == 0 && todaySum > 0) {
-            val pruned = all.filter { it.timestamp.atZone(zone).toLocalDate() != today }
-            val array = JSONArray()
-            pruned.forEach { item ->
-                val obj = JSONObject()
-                obj.put("timestamp", item.timestamp.toString())
-                obj.put("steps", item.steps)
-                obj.put("distanceMeters", item.distanceMeters.toDouble())
-                obj.put("caloriesKcal", item.caloriesKcal.toDouble())
-                array.put(obj)
+    // ------------------------------------------------------------------------------------
+    // Workouts
+    // ------------------------------------------------------------------------------------
+
+    fun getSavedWorkouts(): List<SavedWorkout> = synchronized(lock) { workouts }
+
+    fun getSavedWorkoutsToday(): List<SavedWorkout> = getSavedWorkouts().filter { it.startTime.isToday() }
+
+    /** Upsert: records starting within 10 s of an existing one replace it. */
+    fun saveWorkouts(newWorkouts: List<SavedWorkout>) {
+        if (newWorkouts.isEmpty()) return
+        synchronized(lock) {
+            val list = workouts.toMutableList()
+            newWorkouts.forEach { w ->
+                val idx = list.indexOfFirst { Duration.between(it.startTime, w.startTime).abs().seconds < 10 }
+                if (idx >= 0) list[idx] = w else list.add(w)
             }
-            preferences.edit().putString(KEY_STEP_INTERVALS, array.toString()).apply()
+            val cutoff = Instant.now().minus(WORKOUT_RETENTION)
+            workouts = list.filter { it.startTime.isAfter(cutoff) }.sortedBy { it.startTime }
+            schedule("workouts.json") { serializeWorkouts(workouts) }
         }
     }
 
-    fun saveWorkout(workout: SavedWorkout) {
-        val list = getSavedWorkouts().toMutableList()
-        val existingIndex = list.indexOfFirst {
-            java.time.Duration.between(it.startTime, workout.startTime).abs().seconds < 10
-        }
-        if (existingIndex >= 0) {
-            list[existingIndex] = workout
-        } else {
-            list.add(workout)
-        }
-        val trimmed = if (list.size > 100) list.takeLast(100) else list
+    fun saveWorkout(workout: SavedWorkout) = saveWorkouts(listOf(workout))
 
-        val array = JSONArray()
-        trimmed.forEach { item ->
-            val obj = JSONObject()
-            obj.put("type", item.type)
-            obj.put("startTime", item.startTime.toString())
-            obj.put("durationMinutes", item.durationMinutes)
-            obj.put("durationSeconds", item.durationSeconds)
-            obj.put("distanceKm", item.distanceKm.toDouble())
-            obj.put("caloriesKcal", item.caloriesKcal)
-            obj.put("avgHr", item.avgHr)
-            obj.put("maxHr", item.maxHr)
-            obj.put("avgPaceSec", item.avgPaceSec)
-            array.put(obj)
-        }
+    // ------------------------------------------------------------------------------------
+    // Sleep
+    // ------------------------------------------------------------------------------------
 
-        preferences.edit().putString(KEY_WORKOUTS, array.toString()).apply()
-    }
+    fun getSleepSessions(): List<SleepSession> = synchronized(lock) { sleep }
 
-    fun getSavedWorkouts(): List<SavedWorkout> {
-        val jsonStr = preferences.getString(KEY_WORKOUTS, null) ?: return emptyList()
-        val list = mutableListOf<SavedWorkout>()
-        var needResave = false
-        try {
-            val array = JSONArray(jsonStr)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                var durMin = obj.getInt("durationMinutes")
-                var durSec = obj.optInt("durationSeconds", durMin * 60)
-                // Auto-heal corrupt duration from old 32-bit unpack bug
-                if (durMin > 1440) {
-                    val rawSec = (durMin.toLong() * 60L) and 0xFFFFL
-                    durSec = if (rawSec in 1..86400L) rawSec.toInt() else 96
-                    durMin = (durSec / 60).coerceAtLeast(1)
-                    needResave = true
-                }
-                list.add(
-                    SavedWorkout(
-                        type = obj.getString("type"),
-                        startTime = Instant.parse(obj.getString("startTime")),
-                        durationMinutes = durMin,
-                        distanceKm = obj.getDouble("distanceKm").toFloat(),
-                        caloriesKcal = obj.getInt("caloriesKcal"),
-                        avgHr = obj.optInt("avgHr", 0),
-                        maxHr = obj.optInt("maxHr", 0),
-                        avgPaceSec = obj.optInt("avgPaceSec", 0),
-                        durationSeconds = durSec
-                    )
-                )
-            }
-            if (needResave) {
-                val updatedArray = JSONArray()
-                list.forEach { item ->
-                    val obj = JSONObject()
-                    obj.put("type", item.type)
-                    obj.put("startTime", item.startTime.toString())
-                    obj.put("durationMinutes", item.durationMinutes)
-                    obj.put("durationSeconds", item.durationSeconds)
-                    obj.put("distanceKm", item.distanceKm.toDouble())
-                    obj.put("caloriesKcal", item.caloriesKcal)
-                    obj.put("avgHr", item.avgHr)
-                    obj.put("maxHr", item.maxHr)
-                    obj.put("avgPaceSec", item.avgPaceSec)
-                    updatedArray.put(obj)
-                }
-                preferences.edit().putString(KEY_WORKOUTS, updatedArray.toString()).apply()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return list.sortedBy { it.startTime }
-    }
+    fun getLatestSleepSession(): SleepSession? = getSleepSessions().maxByOrNull { it.endTime }
 
-    fun getSavedWorkoutsToday(): List<SavedWorkout> {
-        val today = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        return getSavedWorkouts().filter { it.startTime.atZone(zone).toLocalDate() == today }
-    }
-
+    /** Upsert by start time: a re-synced night (possibly with more stages) replaces the old copy. */
     fun saveSleepSession(session: SleepSession) {
-        val sessions = getSleepSessions().toMutableList()
-        // Deduplicate: skip if a session with the exact same start time already exists
-        if (sessions.any { it.startTime == session.startTime }) {
+        synchronized(lock) {
+            val cutoff = Instant.now().minus(SLEEP_RETENTION)
+            sleep = (sleep.filterNot { it.startTime == session.startTime } + session)
+                .filter { it.endTime.isAfter(cutoff) }
+                .sortedBy { it.startTime }
+            schedule("sleep.json") { serializeSleep(sleep) }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // SpO2 and stress (one value per timestamp, upserted)
+    // ------------------------------------------------------------------------------------
+
+    fun getSpO2Samples(): List<SpO2Sample> = synchronized(lock) { spo2 }
+
+    fun saveSpO2Samples(newSamples: List<SpO2Sample>) {
+        val valid = newSamples.filter { it.percentage in 70..100 }
+        if (valid.isEmpty()) return
+        synchronized(lock) {
+            spo2 = upsert(spo2, valid, { it.timestamp })
+            schedule("spo2.json") { serializePairs(spo2.map { it.timestamp to it.percentage }) }
+        }
+    }
+
+    fun getStressSamples(): List<StressSample> = synchronized(lock) { stress }
+
+    fun saveStressSamples(newSamples: List<StressSample>) {
+        val valid = newSamples.filter { it.score in 1..100 }
+        if (valid.isEmpty()) return
+        synchronized(lock) {
+            stress = upsert(stress, valid, { it.timestamp })
+            schedule("stress.json") { serializePairs(stress.map { it.timestamp to it.score }) }
+        }
+    }
+
+    private fun <T> upsert(old: List<T>, new: List<T>, time: (T) -> Instant): List<T> {
+        val cutoff = Instant.now().minus(VITALS_RETENTION)
+        val merged = LinkedHashMap<Instant, T>(old.size + new.size)
+        old.forEach { merged[time(it)] = it }
+        new.forEach { merged[time(it)] = it }
+        return merged.values.filter { time(it).isAfter(cutoff) }.sortedBy(time)
+    }
+
+    // [[epochSec, value], ...]
+    private fun serializePairs(list: List<Pair<Instant, Int>>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONArray().put(it.first.epochSecond).put(it.second)) }
+        return arr.toString()
+    }
+
+    private fun parsePairs(arr: JSONArray): List<Pair<Instant, Int>> = (0 until arr.length()).mapNotNull { i ->
+        val r = arr.optJSONArray(i) ?: return@mapNotNull null
+        Instant.ofEpochSecond(r.getLong(0)) to r.getInt(1)
+    }.sortedBy { it.first }
+
+    // ------------------------------------------------------------------------------------
+    // Housekeeping
+    // ------------------------------------------------------------------------------------
+
+    fun clearAll() {
+        synchronized(lock) {
+            heartRate = emptyList()
+            steps = emptyList()
+            workouts = emptyList()
+            sleep = emptyList()
+            spo2 = emptyList()
+            stress = emptyList()
+            pendingWrites.values.forEach { it.cancel() }
+            pendingWrites.clear()
+            io.launch { dir.listFiles()?.forEach { it.delete() } }
+        }
+        prefs.edit().clear().apply()
+    }
+
+    private fun Instant.isToday(): Boolean {
+        val zone = ZoneId.systemDefault()
+        return atZone(zone).toLocalDate() == LocalDate.now(zone)
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Persistence
+    // ------------------------------------------------------------------------------------
+
+    /** Coalesce writes: the newest snapshot of a file is written ~400 ms after the last change. */
+    private fun schedule(fileName: String, serialize: () -> String) {
+        pendingWrites[fileName]?.cancel()
+        pendingWrites[fileName] = io.launch {
+            delay(400)
+            val text = synchronized(lock) { serialize() }
+            writeAtomic(fileName, text)
+        }
+    }
+
+    private fun writeAtomic(fileName: String, text: String) {
+        val file = AtomicFile(File(dir, fileName))
+        val out = try {
+            file.startWrite()
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot open $fileName for writing", e)
             return
         }
-        sessions.add(session)
-        val trimmed = if (sessions.size > 50) sessions.takeLast(50) else sessions
-
-        val array = JSONArray()
-        trimmed.forEach { item ->
-            val obj = JSONObject()
-            obj.put("startTime", item.startTime.toString())
-            obj.put("endTime", item.endTime.toString())
-            obj.put("totalSleepMinutes", item.totalSleepMinutes)
-            val epochArray = JSONArray()
-            item.epochs.forEach { ep ->
-                val epObj = JSONObject()
-                epObj.put("stage", ep.stage.name)
-                epObj.put("startTime", ep.startTime.toString())
-                epObj.put("durationMinutes", ep.durationMinutes)
-                epochArray.put(epObj)
-            }
-            obj.put("epochs", epochArray)
-            array.put(obj)
-        }
-
-        preferences.edit().putString(KEY_SLEEP_SESSIONS, array.toString()).apply()
-    }
-
-    fun getSleepSessions(): List<SleepSession> {
-        val jsonStr = preferences.getString(KEY_SLEEP_SESSIONS, null) ?: return emptyList()
-        val list = mutableListOf<SleepSession>()
         try {
-            val array = JSONArray(jsonStr)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val startTime = Instant.parse(obj.getString("startTime"))
-                val endTime = Instant.parse(obj.getString("endTime"))
-                val totalMins = obj.getInt("totalSleepMinutes")
-                val epochs = mutableListOf<SleepEpoch>()
-                val epochArray = obj.optJSONArray("epochs")
-                if (epochArray != null) {
-                    for (j in 0 until epochArray.length()) {
-                        val epObj = epochArray.getJSONObject(j)
-                        epochs.add(
-                            SleepEpoch(
-                                stage = SleepStage.valueOf(epObj.getString("stage")),
-                                startTime = Instant.parse(epObj.getString("startTime")),
-                                durationMinutes = epObj.getInt("durationMinutes")
-                            )
-                        )
-                    }
-                }
-                list.add(SleepSession(startTime, endTime, totalMins, epochs))
-            }
+            out.write(text.toByteArray(Charsets.UTF_8))
+            file.finishWrite(out)
         } catch (e: Exception) {
-            e.printStackTrace()
+            file.failWrite(out)
+            Log.e(TAG, "Failed writing $fileName", e)
         }
-        return list
     }
 
-    fun getLatestSleepSession(): SleepSession? {
-        return getSleepSessions().lastOrNull()
+    private fun <T> load(fileName: String, parse: (JSONArray) -> List<T>, legacy: () -> List<T>?): List<T> {
+        val file = File(dir, fileName)
+        if (file.exists()) {
+            return try {
+                parse(JSONArray(AtomicFile(file).readFully().toString(Charsets.UTF_8)))
+            } catch (e: Exception) {
+                Log.e(TAG, "Corrupt $fileName; starting empty", e)
+                emptyList()
+            }
+        }
+        val migrated = runCatching { legacy() }.getOrNull().orEmpty()
+        if (migrated.isNotEmpty()) {
+            when (fileName) {
+                "heart_rate.json" -> writeAtomic(fileName, serializeHr(@Suppress("UNCHECKED_CAST") (migrated as List<HeartRateSample>)))
+                "steps.json" -> writeAtomic(fileName, serializeSteps(@Suppress("UNCHECKED_CAST") (migrated as List<StepInterval>)))
+                "workouts.json" -> writeAtomic(fileName, serializeWorkouts(@Suppress("UNCHECKED_CAST") (migrated as List<SavedWorkout>)))
+                "sleep.json" -> writeAtomic(fileName, serializeSleep(@Suppress("UNCHECKED_CAST") (migrated as List<SleepSession>)))
+            }
+        }
+        return migrated
     }
 
-    private companion object {
-        const val KEY_HR_SAMPLES = "hr_samples_list"
-        const val KEY_STEP_INTERVALS = "step_intervals_list"
-        const val KEY_WORKOUTS = "saved_workouts_list"
-        const val KEY_SLEEP_SESSIONS = "sleep_sessions_list"
-        const val KEY_OVERRIDE_STAND_HOURS_PREFIX = "override_stand_hours_"
-        const val KEY_STAND_HEALED_OCT25 = "stand_healed_oct25_v2"
+    private fun legacyArray(key: String): JSONArray? = prefs.getString(key, null)?.let { runCatching { JSONArray(it) }.getOrNull() }
+
+    // Heart rate: [[epochSec, bpm, "opcode"], ...]
+    private fun serializeHr(list: List<HeartRateSample>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONArray().put(it.timestamp.epochSecond).put(it.bpm).put(it.opcode)) }
+        return arr.toString()
     }
+
+    private fun parseHr(arr: JSONArray): List<HeartRateSample> = (0 until arr.length()).mapNotNull { i ->
+        val r = arr.optJSONArray(i) ?: return@mapNotNull null
+        HeartRateSample(Instant.ofEpochSecond(r.getLong(0)), r.getInt(1), r.optString(2, "0x0053"))
+    }.sortedBy { it.timestamp }
+
+    private fun parseLegacyHr(arr: JSONArray): List<HeartRateSample> = (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        HeartRateSample(Instant.parse(o.getString("timestamp")), o.getInt("bpm"), o.optString("opcode", "0x0053"))
+    }.filter { it.bpm in 30..240 }.distinctBy { it.timestamp }.sortedBy { it.timestamp }
+
+    // Steps: [[epochSec, steps, meters, kcal], ...]
+    private fun serializeSteps(list: List<StepInterval>): String {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(JSONArray().put(it.timestamp.epochSecond).put(it.steps).put(it.distanceMeters.toDouble()).put(it.caloriesKcal.toDouble()))
+        }
+        return arr.toString()
+    }
+
+    private fun parseSteps(arr: JSONArray): List<StepInterval> = (0 until arr.length()).mapNotNull { i ->
+        val r = arr.optJSONArray(i) ?: return@mapNotNull null
+        StepInterval(Instant.ofEpochSecond(r.getLong(0)), r.getInt(1), r.getDouble(2).toFloat(), r.getDouble(3).toFloat())
+    }.sortedBy { it.timestamp }
+
+    /**
+     * Older builds divided the watch's distance by 1000 and its calories by 100 regardless of
+     * unit. Repair that on migration using the same plausibility test as the decoder: a stride
+     * below 5 cm or more than 0.3 kcal per step cannot be real.
+     */
+    private fun parseLegacySteps(arr: JSONArray): List<StepInterval> {
+        val raw = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            StepInterval(
+                Instant.parse(o.getString("timestamp")),
+                o.getInt("steps"),
+                o.getDouble("distanceMeters").toFloat(),
+                o.getDouble("caloriesKcal").toFloat()
+            )
+        }.distinctBy { it.timestamp }.sortedBy { it.timestamp }
+        val totalSteps = raw.sumOf { it.steps.toLong() }
+        if (totalSteps < 100) return raw
+        val metersPerStep = raw.sumOf { it.distanceMeters.toDouble() } / totalSteps
+        val kcalPerStep = raw.sumOf { it.caloriesKcal.toDouble() } / totalSteps
+        val distFix = if (metersPerStep in 1e-6..0.05) 1000f else 1f
+        val kcalFix = if (kcalPerStep > 0.3) 0.1f else 1f
+        if (distFix == 1f && kcalFix == 1f) return raw
+        Log.i(TAG, "Repairing legacy activity units (distance x$distFix, calories x$kcalFix)")
+        return raw.map { it.copy(distanceMeters = it.distanceMeters * distFix, caloriesKcal = it.caloriesKcal * kcalFix) }
+    }
+
+    private fun serializeWorkouts(list: List<SavedWorkout>): String {
+        val arr = JSONArray()
+        list.forEach { w ->
+            arr.put(
+                JSONObject()
+                    .put("type", w.type)
+                    .put("startTime", w.startTime.toString())
+                    .put("durationMinutes", w.durationMinutes)
+                    .put("durationSeconds", w.durationSeconds)
+                    .put("distanceKm", w.distanceKm.toDouble())
+                    .put("caloriesKcal", w.caloriesKcal)
+                    .put("avgHr", w.avgHr)
+                    .put("maxHr", w.maxHr)
+                    .put("avgPaceSec", w.avgPaceSec)
+                    .put("sportCode", w.sportCode)
+                    .put("hasGps", w.hasGps)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseWorkouts(arr: JSONArray): List<SavedWorkout> = (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val durMin = o.optInt("durationMinutes", 0)
+        val durSec = o.optInt("durationSeconds", durMin * 60)
+        // Records corrupted by an old 32-bit unpack bug have absurd durations; drop them rather than invent one.
+        if (durSec <= 0 || durSec > 24 * 3600) return@mapNotNull null
+        SavedWorkout(
+            type = o.optString("type", "Workout"),
+            startTime = Instant.parse(o.getString("startTime")),
+            durationMinutes = (durSec / 60).coerceAtLeast(1),
+            distanceKm = o.optDouble("distanceKm", 0.0).toFloat(),
+            caloriesKcal = o.optInt("caloriesKcal", 0),
+            avgHr = o.optInt("avgHr", 0),
+            maxHr = o.optInt("maxHr", 0),
+            avgPaceSec = o.optInt("avgPaceSec", 0),
+            durationSeconds = durSec,
+            sportCode = o.optInt("sportCode", -1),
+            hasGps = o.optBoolean("hasGps", false)
+        )
+    }.sortedBy { it.startTime }
+
+    private fun serializeSleep(list: List<SleepSession>): String {
+        val arr = JSONArray()
+        list.forEach { s ->
+            val epochs = JSONArray()
+            s.epochs.forEach { e ->
+                epochs.put(JSONObject().put("stage", e.stage.name).put("startTime", e.startTime.toString()).put("durationMinutes", e.durationMinutes))
+            }
+            arr.put(
+                JSONObject()
+                    .put("startTime", s.startTime.toString())
+                    .put("endTime", s.endTime.toString())
+                    .put("totalSleepMinutes", s.totalSleepMinutes)
+                    .put("epochs", epochs)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseSleep(arr: JSONArray): List<SleepSession> = (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val epochsJson = o.optJSONArray("epochs") ?: JSONArray()
+        val epochs = (0 until epochsJson.length()).mapNotNull { j ->
+            val e = epochsJson.optJSONObject(j) ?: return@mapNotNull null
+            val stage = runCatching { SleepStage.valueOf(e.getString("stage")) }.getOrNull() ?: return@mapNotNull null
+            SleepEpoch(stage, Instant.parse(e.getString("startTime")), e.getInt("durationMinutes"))
+        }
+        SleepSession(Instant.parse(o.getString("startTime")), Instant.parse(o.getString("endTime")), o.getInt("totalSleepMinutes"), epochs)
+    }.distinctBy { it.startTime }.sortedBy { it.startTime }
 }

@@ -58,3 +58,7 @@ stride/
 
 
 
+
+# Android release signing (keep a private backup; never commit)
+android/keystore/
+android/keystore.properties

@@ -1,31 +1,64 @@
-# CMF Watch Companion App Implementation Status & End-to-End Audit
+# Android app: implementation status
 
-This document tracks feature status against the Python CMF Watch Client reference (`cmf_watch_client`):
+Status as of 2026-11-29, tested against a CMF Watch Pro 2 (firmware 1.0.0.73) and a Nothing Phone (2a).
 
-$$\text{CMF Watch Pro 2} \xrightarrow{\text{BLE}} \text{Protocol Driver} \xrightarrow{\text{Android App}} \text{Room Local DB} \xrightarrow{\text{Sync Engine}} \text{Backend API} \xrightarrow{\text{MongoDB}} \text{Analytics} \xrightarrow{\text{Compose UI}}$$
+- **Verified**: observed working on the watch, or the watch acknowledged the command.
+- **Built**: implemented to the documented byte format but not yet exercised end to end on the watch.
+- **Not available**: the protocol isn't known yet; there's no UI for it.
 
----
+Protocol facts come from Gadgetbridge's CMF Watch Pro driver (byte formats only; this is an
+independent implementation) and from traffic logged on the watch.
 
-## 1. Feature Implementation Matrix
+## Connection
 
-Status Legend:
-- ✅ **Fully functional**: Implemented, verified against real physical CMF Watch Pro 2.
-- 🟡 **Partially implemented**: Protocol driver code written; hardware field verification in progress.
-- 🔴 **UI / placeholder only**: UI layout created; backend or real data connection pending.
-- ⚠️ **Blocked by unavailable watch capability**: Hardware/firmware does not stream raw waveform over BLE.
+| Feature | Status | Notes |
+|---|---|---|
+| QR pairing | Verified | QR payload → MAC → first-time key exchange (`AT GETSECRET`) |
+| Nearby-watch pairing | Built | Same flow without the QR code |
+| Session sign-in | Verified | About 7 s from connect to signed in |
+| Auto-reconnect | Built | Direct retries, then `autoConnect` |
+| Background connection | Built | Foreground service (`connectedDevice`) |
 
-| Feature / Metric | UI Layer | Python Reference (`cmf_watch_client`) | Android Driver (`CmfBleManager`) | Physical Hardware Verified | Current Status |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **Dynamic BLE Scan & Selection** | 🔴 Pending | ✅ Working (`CmfWatchClient.discover`) | 🟡 Implementing | 🟡 In Progress | 🟡 **Partially implemented** |
-| **GATT Connection & CCCD** | 🟡 UI | ✅ Working (`CmfWatchClient.connect`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Session Key Handshake** | 🟡 UI | ✅ Working (`authenticate_session`)| 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Mandatory Post-Auth Set Time**| N/A | ✅ Working (`set_device_time`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Battery Query (0x005C)** | 🟡 UI | ✅ Working (`fetch_battery`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Heart Rate Stream (0x0053)** | 🟡 UI | ✅ Working (`decode_heart_rate`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Step Interval Counts (0x0056)**| 🟡 UI | ✅ Working (`decode_activity_data`)| 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Sleep Sessions (0x0058)** | 🟡 UI | ✅ Working (`decode_sleep_data`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Stress Index (0x009D)** | 🟡 UI | ✅ Working (`decode_stress`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **SpO₂ Saturation (0x0055)** | 🟡 UI | ✅ Working (`decode_spo2`) | 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
-| **Workout Summaries & GPS** | 🔴 UI | ✅ Working (`decode_workout_gps`)| 🟡 Implemented | 🟡 In Progress | 🟡 **Partially implemented** |
+## Health data (watch → phone, via fetch)
 
-*Note: No feature is marked as fully functional (✅) until verified against the physical CMF Watch Pro 2.*
+| Data | Status | Notes |
+|---|---|---|
+| Heart rate (all-day, resting, workout) | Verified | |
+| Steps / distance / calories | Built | Units picked from the data; compare with the watch |
+| Sleep stages | Built | |
+| SpO₂, stress | Built | |
+| Workout summaries | Built | Sport names from Gadgetbridge's sport codes |
+| Live workout status | Not available | Fetch returns no data during a workout. Needs the "exercise linkage" protocol |
+
+## Phone → watch
+
+| Feature | Opcode | Status |
+|---|---|---|
+| Find my watch | 0x005D/0x0001 | Verified |
+| Time and time zone | 0xFFFF/0x8004 | Verified |
+| 12/24-hour time | 0x005F/0x0001 | Verified (acked) |
+| Continuous HR / SpO₂ / stress monitoring | 0x009B/0x0001 | Verified (acked) |
+| Raise to wake | 0x0062/0x0001 | Verified (acked) |
+| Move reminder | 0x0060/0x0001 | Verified (acked) |
+| Water reminder | 0x0061/0x0001 | Verified (acked) |
+| Goals | 0x005E/0x0001 | Verified (acked) |
+| Alarms | 0x0063/0x0001 | Verified (acked) |
+| Music info | 0xFFFF/0x905C | Verified (acked) |
+| Notifications and incoming calls | 0x0065/0x0001 | Built |
+| Heart-rate / SpO₂ alerts | 0xFFFF/0x9059 | Built |
+| Units | 0xFFFF/0x9067, 0x9068 | Built |
+| Favourite contacts | 0x00D5/0x0001 | Built |
+| Workout list order | 0x00DC/0x0001 | Built |
+| Watch faces | 0xFFFF/0x8052 … | Built |
+
+## Watch → phone requests
+
+| Feature | Opcode | Status |
+|---|---|---|
+| Find my phone | 0x005B/0x0001 | Built (rings on the alarm stream with a Stop action) |
+| Music buttons | 0xFFFF/0xA05D | Built (needs notification access) |
+
+## Not available yet
+
+Do-not-disturb schedule, quick replies, camera remote, weather (needs network access),
+live workouts and starting workouts from the phone. Their payloads aren't documented.

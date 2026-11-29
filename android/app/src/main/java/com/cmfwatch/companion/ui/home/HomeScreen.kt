@@ -95,11 +95,12 @@ fun HomeScreen(
     onHeartRateClick: () -> Unit = {},
     onSleepClick: () -> Unit = {},
     onWatchCardClick: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onSetStandHours: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val goals = remember(context) { UserGoalStore(context).getGoals() }
-    val telemetryStore = remember(context) { com.cmfwatch.companion.storage.LocalTelemetryStore(context) }
     var showStandCalibrateDialog by remember { mutableStateOf(false) }
 
     val moveVal = summary.todayCaloriesKcal ?: 0
@@ -135,8 +136,8 @@ fun HomeScreen(
     val latestWorkout = summary.workoutsToday.maxByOrNull { it.startTime }
     val remainingKcal = max(0, moveGoal - moveVal)
 
-    val readiness = remember(sleepScore, summary.latestHeartRate, summary.latestStressScore) {
-        deriveReadiness(sleepScore, summary.latestHeartRate, summary.latestStressScore)
+    val readiness = remember(sleepScore, summary.restingHeartRate, summary.latestStressScore) {
+        deriveReadiness(sleepScore, summary.restingHeartRate, summary.latestStressScore)
     }
 
     Column(
@@ -161,7 +162,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             item {
-                DateGreetingRow(lastSyncedAt = summary.lastSyncedAt)
+                DateGreetingRow(lastSyncedAt = summary.lastSyncedAt, onSyncNow = onSyncNow)
             }
 
             if (summary.isWorkoutActive) {
@@ -203,6 +204,7 @@ fun HomeScreen(
                     sleepMinutes = sleepMinutes,
                     spo2 = summary.latestSpO2,
                     stress = summary.latestStressScore,
+                    lastSyncedAt = summary.lastSyncedAt,
                     onHeartRateClick = onHeartRateClick,
                     onSleepClick = onSleepClick
                 )
@@ -284,7 +286,7 @@ fun HomeScreen(
                 confirmButton = {
                     Button(
                         onClick = {
-                            telemetryStore.setStandHoursToday(tempStand)
+                            onSetStandHours(tempStand)
                             showStandCalibrateDialog = false
                         }
                     ) {
@@ -302,7 +304,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun DateGreetingRow(lastSyncedAt: Instant?) {
+private fun DateGreetingRow(lastSyncedAt: Instant?, onSyncNow: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -333,6 +335,7 @@ private fun DateGreetingRow(lastSyncedAt: Instant?) {
                 .shadow(1.dp, PillShape)
                 .clip(PillShape)
                 .background(CmfSurfaceLowest)
+                .clickable(onClick = onSyncNow)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -595,6 +598,7 @@ private fun VitalsGlanceSection(
     sleepMinutes: Int?,
     spo2: Int?,
     stress: Int?,
+    lastSyncedAt: Instant?,
     onHeartRateClick: () -> Unit,
     onSleepClick: () -> Unit
 ) {
@@ -614,7 +618,7 @@ private fun VitalsGlanceSection(
                 color = CmfOnSurface
             )
             Text(
-                text = "Live stream",
+                text = com.cmfwatch.companion.ui.device.formatLastSynced(lastSyncedAt),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,

@@ -63,6 +63,10 @@ class HealthSnapshotStore(context: Context) {
             .apply()
     }
 
+    fun clear() {
+        preferences.edit().clear().apply()
+    }
+
     fun savePreferredDevice(address: String) {
         preferences.edit().putString(KEY_DEVICE_ADDRESS, address).apply()
     }

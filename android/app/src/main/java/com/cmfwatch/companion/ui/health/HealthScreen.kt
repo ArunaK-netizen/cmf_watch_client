@@ -174,7 +174,7 @@ fun HealthScreen(
                         CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Live Telemetry",
+                            text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt),
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,
@@ -310,7 +310,7 @@ private fun HeartTelemetryCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "HEART RATE & VARIABILITY",
+                        text = "HEART RATE",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -622,7 +622,7 @@ private fun SleepArchitectureCard(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = sleepScore?.let { "$it% Restorative" } ?: "-- Restorative",
+                    text = sleepScore?.let { "$it% of 8h" } ?: "-- of 8h",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -684,9 +684,9 @@ private fun SleepArchitectureCard(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Respiratory", value = "--", unit = "br/min", note = "Optimal", noteColor = CmfTertiary)
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Sleep HRV", value = "--", unit = "ms RMSSD", note = "Awaiting night", noteColor = CmfTertiary)
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Skin Temp", value = "--", unit = "Deviation", note = "Stable", noteColor = CmfOnSurfaceVariant)
+            SleepMiniStat(modifier = Modifier.weight(1f), label = "Respiratory", value = "--", unit = "br/min", note = "Not reported")
+            SleepMiniStat(modifier = Modifier.weight(1f), label = "Sleep HRV", value = "--", unit = "ms RMSSD", note = "Not reported")
+            SleepMiniStat(modifier = Modifier.weight(1f), label = "Skin Temp", value = "--", unit = "Deviation", note = "Not reported")
         }
     }
 }
@@ -939,7 +939,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Weekly Biometrics Report",
+                        text = "Health summary",
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -954,7 +954,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "Ready for clinical review",
+                    text = "Share a text summary of your latest readings",
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = CmfOnSurfaceVariant
@@ -1088,7 +1088,7 @@ private fun formatMins(total: Int): String {
 }
 
 private fun buildWeeklyReport(summary: DashboardSummary): String = buildString {
-    appendLine("CMF Watch Pro — Weekly Biometrics")
+    appendLine("CMF Watch — latest readings")
     appendLine("Heart rate: ${summary.latestHeartRate ?: "--"} BPM")
     appendLine("Resting: ${summary.restingHeartRate ?: "--"} BPM")
     appendLine("SpO2: ${summary.latestSpO2 ?: "--"}%")

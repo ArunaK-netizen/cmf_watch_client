@@ -54,6 +54,7 @@ import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepSession
 import com.cmfwatch.companion.domain.models.SleepStage
 import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -130,41 +131,16 @@ fun SleepDetailScreen(
     }
     val trend = remember(trendWindow) { SleepAnalytics.trend(trendWindow, zone) }
 
-    LazyColumn(
+    CmfDetailScaffold(
+        title = "Sleep",
+        eyebrow = backLabel,
+        backLabel = backLabel,
+        onBack = onBackClick,
         modifier = modifier
-            .fillMaxSize()
-            .background(CmfBackground)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(CmfPillShape)
-                    .clickable(onClick = onBackClick)
-                    .padding(vertical = 4.dp, horizontal = 2.dp)
-            ) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(backLabel, fontFamily = InterFontFamily, fontSize = 16.sp, color = CmfOnSurfaceVariant)
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "Sleep",
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
-                letterSpacing = (-0.56).sp,
-                color = CmfOnSurface
-            )
-        }
-
         if (night == null || summary == null) {
             item { EmptySleepCard() }
-            return@LazyColumn
+            return@CmfDetailScaffold
         }
 
         item {
@@ -222,7 +198,7 @@ private fun NightSelector(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .cmfCard(radius = 24.dp)
+            .cmfCard()
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

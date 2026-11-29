@@ -56,7 +56,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.CmfSectionLabel
+import com.cmfwatch.companion.ui.components.CmfSegmented
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -136,55 +139,30 @@ fun VitalDetailScreen(
     val timeFmt = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", Locale.getDefault()) }
     val dayFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().background(CmfBackground).statusBarsPadding().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Back + title
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clip(CmfPillShape).clickable(onClick = onBack).padding(vertical = 4.dp, horizontal = 2.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(backLabel, fontFamily = InterFontFamily, fontSize = 16.sp, color = CmfOnSurfaceVariant)
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).clip(CircleShape).background(vital.color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                    Icon(vital.icon, null, tint = vital.color, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(vital.title, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = CmfOnSurface)
+    CmfDetailScaffold(
+        title = vital.title,
+        eyebrow = backLabel,
+        backLabel = backLabel,
+        onBack = onBack,
+        modifier = modifier,
+        titleTrailing = {
+            Box(Modifier.padding(bottom = 6.dp).size(36.dp).clip(CircleShape).background(vital.color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(vital.icon, null, tint = vital.color, modifier = Modifier.size(20.dp))
             }
         }
-
-        // Period picker
+    ) {
         item {
-            Row(Modifier.fillMaxWidth().clip(CmfPillShape).background(CmfSurfaceLowest).padding(4.dp)) {
-                Period.entries.forEach { p ->
-                    val on = p == period
-                    Box(
-                        Modifier.weight(1f).height(36.dp).clip(CmfPillShape)
-                            .background(if (on) CmfOnSurface else Color.Transparent)
-                            .clickable { period = p },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            when (p) { Period.DAY -> "Day"; Period.WEEK -> "Week"; Period.MONTH -> "Month" },
-                            fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                            color = if (on) CmfSurfaceLowest else CmfOnSurfaceVariant
-                        )
-                    }
-                }
-            }
+            CmfSegmented(
+                options = Period.entries,
+                selected = period,
+                label = { when (it) { Period.DAY -> "Day"; Period.WEEK -> "Week"; Period.MONTH -> "Month" } },
+                onSelect = { period = it }
+            )
         }
 
         // Headline + chart
         item {
-            Column(Modifier.fillMaxWidth().cmfCard(radius = 28.dp).padding(18.dp)) {
+            Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ArrowButton(Icons.Filled.ChevronLeft, "Earlier", enabled = true) { offset-- }
                     Text(
@@ -242,7 +220,7 @@ fun VitalDetailScreen(
         if (focus.isNotEmpty()) {
             item {
                 val values = focus.map { it.value }
-                Column(Modifier.fillMaxWidth().cmfCard(radius = 28.dp).padding(horizontal = 18.dp, vertical = 8.dp)) {
+                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 8.dp)) {
                     StatRow("Average", "${values.average().toInt()}${unitSuffix(vital)}")
                     Divider()
                     StatRow("Lowest", "${values.min()}${unitSuffix(vital)}")
@@ -262,12 +240,10 @@ fun VitalDetailScreen(
             }
 
             // Readings, newest first
-            item {
-                Text("READINGS", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.6.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 4.dp))
-            }
+            item { CmfSectionLabel("Readings") }
             item {
                 val shown = focus.sortedByDescending { it.time }.take(MAX_READINGS)
-                Column(Modifier.fillMaxWidth().cmfCard(radius = 28.dp).padding(horizontal = 18.dp, vertical = 6.dp)) {
+                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
                     shown.forEachIndexed { i, r ->
                         if (i > 0) Divider()
                         val z = r.time.atZone(zone)
@@ -292,7 +268,7 @@ fun VitalDetailScreen(
 
         // About + the setting that controls how often the watch measures
         item {
-            Column(Modifier.fillMaxWidth().cmfCard(radius = 28.dp).padding(18.dp)) {
+            Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp)) {
                 Text("About ${vital.title.lowercase(Locale.getDefault())}", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
                 Spacer(Modifier.height(6.dp))
                 Text(about(vital), fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant)

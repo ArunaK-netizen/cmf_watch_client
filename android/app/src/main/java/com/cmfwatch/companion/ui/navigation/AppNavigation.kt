@@ -2,6 +2,15 @@ package com.cmfwatch.companion.ui.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -180,108 +189,89 @@ fun AppNavigationShell(
             .fillMaxSize()
             .background(CmfBackground)
     ) {
-        when {
-            showWorkoutFullScreen && summary.isWorkoutActive -> {
-                val since = Instant.now().minusSeconds(summary.liveWorkoutDurationSec.toLong() + 60)
-                ActiveWorkoutScreen(
-                    workoutType = summary.activeWorkoutType,
-                    bpm = summary.liveWorkoutBpm,
-                    durationSec = summary.liveWorkoutDurationSec,
-                    workoutHr = summary.hrSamplesToday.filter { it.opcode == "0x00E0" && it.timestamp.isAfter(since) },
-                    onMinimize = {
-                        showWorkoutFullScreen = false
-                        isWorkoutMinimized = true
+        // Which screen is showing, as one key, so moving between screens can animate.
+        val screen = when {
+            showWorkoutFullScreen && summary.isWorkoutActive -> "workout"
+            settingsPage != null && summary.isPairedWithWatch -> "settings:${settingsPage!!.name}"
+            isViewingSleepDetail -> "sleep"
+            vitalDetail != null -> "vital:${vitalDetail!!.name}"
+            else -> "tab:${currentDestination.name}"
+        }
+        val parentLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals"
+
+        AnimatedContent(
+            targetState = screen,
+            transitionSpec = {
+                val from = screenDepth(initialState)
+                val to = screenDepth(targetState)
+                when {
+                    targetState == "workout" -> slideInVertically(tween(320)) { it } togetherWith fadeOut(tween(200))
+                    initialState == "workout" -> fadeIn(tween(200)) togetherWith slideOutVertically(tween(280)) { it }
+                    to > from -> (slideInHorizontally(tween(300)) { it } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(300)) { -it / 5 } + fadeOut(tween(250)))
+                    to < from -> (slideInHorizontally(tween(300)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(300)) { it } + fadeOut(tween(250)))
+                    else -> fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                }
+            },
+            label = "screen"
+        ) { target ->
+            when {
+                target == "workout" -> {
+                    val since = Instant.now().minusSeconds(summary.liveWorkoutDurationSec.toLong() + 60)
+                    ActiveWorkoutScreen(
+                        workoutType = summary.activeWorkoutType,
+                        bpm = summary.liveWorkoutBpm,
+                        durationSec = summary.liveWorkoutDurationSec,
+                        workoutHr = summary.hrSamplesToday.filter { it.opcode == "0x00E0" && it.timestamp.isAfter(since) },
+                        onMinimize = {
+                            showWorkoutFullScreen = false
+                            isWorkoutMinimized = true
+                        }
+                    )
+                }
+                target.startsWith("settings:") -> WatchSettingsScreen(
+                    page = SettingsPage.valueOf(target.removePrefix("settings:")),
+                    connected = summary.connectionState.isReady(),
+                    onNavigate = { settingsPage = it },
+                    onBack = { settingsPage = null }
+                )
+                target == "sleep" -> SleepDetailScreen(
+                    sessions = summary.sleepSessionsAll,
+                    hrSamples = summary.hrSamplesAll,
+                    backLabel = parentLabel,
+                    onBackClick = { isViewingSleepDetail = false }
+                )
+                target.startsWith("vital:") -> VitalDetailScreen(
+                    vital = Vital.valueOf(target.removePrefix("vital:")),
+                    summary = summary,
+                    backLabel = parentLabel,
+                    onBack = { vitalDetail = null },
+                    onOpenWatchSettings = {
+                        vitalDetail = null
+                        currentDestination = NavDestination.DEVICE
+                        settingsPage = SettingsPage.MAIN
+                    }
+                )
+                else -> TabContent(
+                    destination = NavDestination.valueOf(target.removePrefix("tab:")),
+                    summary = summary,
+                    hasPermissions = hasPermissions,
+                    actions = actions,
+                    onNavigate = { currentDestination = it },
+                    onOpenSleep = { isViewingSleepDetail = true },
+                    onOpenVital = { vitalDetail = it },
+                    onOpenLiveWorkout = { showWorkoutFullScreen = true },
+                    onOpenWatchSettings = { settingsPage = SettingsPage.MAIN },
+                    onPair = {
+                        pairingDismissed = false
+                        pairingFlowOpen = true
                     }
                 )
             }
-            settingsPage != null && summary.isPairedWithWatch -> WatchSettingsScreen(
-                page = settingsPage!!,
-                connected = summary.connectionState.isReady(),
-                onNavigate = { settingsPage = it },
-                onBack = { settingsPage = null }
-            )
-            isViewingSleepDetail -> SleepDetailScreen(
-                sessions = summary.sleepSessionsAll,
-                hrSamples = summary.hrSamplesAll,
-                backLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals",
-                onBackClick = { isViewingSleepDetail = false }
-            )
-            vitalDetail != null -> VitalDetailScreen(
-                vital = vitalDetail!!,
-                summary = summary,
-                backLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals",
-                onBack = { vitalDetail = null },
-                onOpenWatchSettings = {
-                    vitalDetail = null
-                    currentDestination = NavDestination.DEVICE
-                    settingsPage = SettingsPage.MAIN
-                }
-            )
-            else -> {
-                val bannerVisible = summary.isPairedWithWatch && needsBanner(summary, hasPermissions)
-                Column(Modifier.fillMaxSize()) {
-                    if (summary.isPairedWithWatch) {
-                        ConnectionBanner(
-                            summary = summary,
-                            onEnableBluetooth = actions.onEnableBluetooth,
-                            onReconnect = actions.onReconnect,
-                            onGrantPermissions = actions.onGrantPermissions,
-                            hasPermissions = hasPermissions
-                        )
-                    }
-                    // The banner already sits below the status bar; don't let screens pad for it again.
-                    Box(Modifier.weight(1f).then(if (bannerVisible) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
-                        when (currentDestination) {
-                            NavDestination.TODAY -> HomeScreen(
-                                summary = summary,
-                                onSyncNow = actions.onSyncNow,
-                                onSetStandHours = actions.onSetStandHours,
-                                onActivityClick = { currentDestination = NavDestination.WORKOUTS },
-                                onSleepClick = { isViewingSleepDetail = true },
-                                onHeartRateClick = { vitalDetail = Vital.HEART_RATE },
-                                onSpO2Click = { vitalDetail = Vital.SPO2 },
-                                onStressClick = { vitalDetail = Vital.STRESS },
-                                onWatchCardClick = { currentDestination = NavDestination.DEVICE }
-                            )
-                            NavDestination.VITALS -> HealthScreen(
-                                summary = summary,
-                                onHeartRateClick = { vitalDetail = Vital.HEART_RATE },
-                                onSpO2Click = { vitalDetail = Vital.SPO2 },
-                                onStressClick = { vitalDetail = Vital.STRESS },
-                                onSleepClick = { isViewingSleepDetail = true },
-                                onAvatarClick = { currentDestination = NavDestination.DEVICE }
-                            )
-                            NavDestination.WORKOUTS -> ActivityScreen(
-                                summary = summary,
-                                onAvatarClick = { currentDestination = NavDestination.DEVICE },
-                                onOpenLiveWorkout = { showWorkoutFullScreen = true },
-                                onSyncNow = actions.onSyncNow
-                            )
-                            NavDestination.DEVICE -> if (summary.isPairedWithWatch) {
-                                DeviceScreen(
-                                    summary = summary,
-                                    onReconnect = actions.onReconnect,
-                                    onEnableBluetooth = actions.onEnableBluetooth,
-                                    onDisconnectDevice = actions.onDisconnect,
-                                    onUnpairWatch = actions.onUnpair,
-                                    onSyncNow = actions.onSyncNow,
-                                    onFindWatch = actions.onFindWatch,
-                                    onFlashWatchface = actions.onFlashWatchface,
-                                    onOpenWatchSettings = { settingsPage = SettingsPage.MAIN }
-                                )
-                            } else {
-                                NoWatchPlaceholder(onPair = {
-                                    pairingDismissed = false
-                                    pairingFlowOpen = true
-                                })
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        if (!showWorkoutFullScreen && vitalDetail == null && !isViewingSleepDetail) {
+        if (screen != "workout") {
             CmfBottomNav(
                 currentDestination = currentDestination,
                 onDestinationSelected = {
@@ -293,6 +283,87 @@ fun AppNavigationShell(
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
+        }
+    }
+}
+
+/** 0 = a tab's main screen, 1 = a page opened from it, 2 = a page opened from that. */
+private fun screenDepth(key: String): Int = when {
+    key.startsWith("tab:") -> 0
+    key == "settings:MAIN" -> 1
+    key.startsWith("settings:") -> 2
+    key == "workout" -> 3
+    else -> 1
+}
+
+@Composable
+private fun TabContent(
+    destination: NavDestination,
+    summary: DashboardSummary,
+    hasPermissions: Boolean,
+    actions: AppActions,
+    onNavigate: (NavDestination) -> Unit,
+    onOpenSleep: () -> Unit,
+    onOpenVital: (Vital) -> Unit,
+    onOpenLiveWorkout: () -> Unit,
+    onOpenWatchSettings: () -> Unit,
+    onPair: () -> Unit
+) {
+    val bannerVisible = summary.isPairedWithWatch && needsBanner(summary, hasPermissions)
+    Column(Modifier.fillMaxSize()) {
+        if (summary.isPairedWithWatch) {
+            ConnectionBanner(
+                summary = summary,
+                onEnableBluetooth = actions.onEnableBluetooth,
+                onReconnect = actions.onReconnect,
+                onGrantPermissions = actions.onGrantPermissions,
+                hasPermissions = hasPermissions
+            )
+        }
+        // The banner already sits below the status bar; don't let screens pad for it again.
+        Box(Modifier.weight(1f).then(if (bannerVisible) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+            when (destination) {
+                NavDestination.TODAY -> HomeScreen(
+                    summary = summary,
+                    onSyncNow = actions.onSyncNow,
+                    onSetStandHours = actions.onSetStandHours,
+                    onActivityClick = { onNavigate(NavDestination.WORKOUTS) },
+                    onSleepClick = onOpenSleep,
+                    onHeartRateClick = { onOpenVital(Vital.HEART_RATE) },
+                    onSpO2Click = { onOpenVital(Vital.SPO2) },
+                    onStressClick = { onOpenVital(Vital.STRESS) },
+                    onWatchCardClick = { onNavigate(NavDestination.DEVICE) }
+                )
+                NavDestination.VITALS -> HealthScreen(
+                    summary = summary,
+                    onHeartRateClick = { onOpenVital(Vital.HEART_RATE) },
+                    onSpO2Click = { onOpenVital(Vital.SPO2) },
+                    onStressClick = { onOpenVital(Vital.STRESS) },
+                    onSleepClick = onOpenSleep,
+                    onAvatarClick = { onNavigate(NavDestination.DEVICE) }
+                )
+                NavDestination.WORKOUTS -> ActivityScreen(
+                    summary = summary,
+                    onAvatarClick = { onNavigate(NavDestination.DEVICE) },
+                    onOpenLiveWorkout = onOpenLiveWorkout,
+                    onSyncNow = actions.onSyncNow
+                )
+                NavDestination.DEVICE -> if (summary.isPairedWithWatch) {
+                    DeviceScreen(
+                        summary = summary,
+                        onReconnect = actions.onReconnect,
+                        onEnableBluetooth = actions.onEnableBluetooth,
+                        onDisconnectDevice = actions.onDisconnect,
+                        onUnpairWatch = actions.onUnpair,
+                        onSyncNow = actions.onSyncNow,
+                        onFindWatch = actions.onFindWatch,
+                        onFlashWatchface = actions.onFlashWatchface,
+                        onOpenWatchSettings = onOpenWatchSettings
+                    )
+                } else {
+                    NoWatchPlaceholder(onPair = onPair)
+                }
+            }
         }
     }
 }

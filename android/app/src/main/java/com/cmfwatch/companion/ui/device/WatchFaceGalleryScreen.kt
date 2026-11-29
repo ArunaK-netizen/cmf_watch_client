@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,6 +124,7 @@ fun WatchFaceGalleryScreen(
     }
 
     CmfDetailScaffold(title = "Watch faces", eyebrow = "Device", backLabel = "Device", onBack = onBack) {
+        item { OnYourWatch(canInstall) }
         item {
             CmfSegmented(
                 options = FaceSource.entries,
@@ -365,5 +367,87 @@ private fun PillButton(text: String, enabled: Boolean, icon: androidx.compose.ui
             Spacer(Modifier.width(8.dp))
         }
         Text(text, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (enabled) Color.White else CmfOnSurfaceVariant)
+    }
+}
+
+/**
+ * The faces currently on the watch, with Remove. The watch holds a fixed number of faces and
+ * refuses new ones when full, so this is where room is made.
+ */
+@Composable
+private fun OnYourWatch(connected: Boolean) {
+    val context = LocalContext.current
+    val ble = remember { com.cmfwatch.companion.ble.CmfBleManager.getInstance(context) }
+    val faces by ble.installedFaces.collectAsState()
+    val busy by ble.faceTransferBusy.collectAsState()
+    var confirm by remember { mutableStateOf<com.cmfwatch.companion.ble.InstalledFace?>(null) }
+    var removingId by remember { mutableStateOf<Int?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val capacity = com.cmfwatch.companion.ble.CmfBleManager.FACE_CAPACITY
+
+    Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("On your watch", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
+            faces?.let { list ->
+                val free = (capacity - list.size).coerceAtLeast(0)
+                Text(
+                    if (free == 0) "Full · ${list.size} faces" else "${list.size} faces · $free free",
+                    fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+                    color = if (free == 0) CmfError else CmfOnSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        when {
+            faces == null -> Text(
+                if (connected) "Waiting for the watch to list its faces…" else "Connect your watch to see its faces.",
+                fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp)
+            )
+            faces!!.isEmpty() -> Text("No faces reported.", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            else -> faces!!.forEachIndexed { i, face ->
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.35f)))
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(face.name, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
+                        Text(face.detail, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                    }
+                    if (removingId == face.id) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CmfPrimaryContainer)
+                    } else {
+                        val enabled = connected && !busy
+                        Text(
+                            "Remove",
+                            fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                            color = if (enabled) CmfError else CmfOnSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.clip(CmfPillShape).clickable(enabled = enabled) { confirm = face }.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+        message?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+        }
+    }
+
+    confirm?.let { face ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Remove ${face.name}?", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
+            text = { Text("It's deleted from the watch and frees a slot for a new face. You can install it again later.", fontFamily = InterFontFamily, fontSize = 14.sp) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirm = null
+                    removingId = face.id
+                    message = null
+                    ble.deleteWatchface(face.id) { ok, why ->
+                        removingId = null
+                        message = if (ok) "Removed ${face.name}." else why
+                    }
+                }) { Text("Remove", color = CmfError, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text("Cancel") } }
+        )
     }
 }

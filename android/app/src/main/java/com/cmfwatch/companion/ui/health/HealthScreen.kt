@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.TrendingDown
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -102,6 +103,8 @@ private data class HrBar(
 fun HealthScreen(
     summary: DashboardSummary,
     onHeartRateClick: () -> Unit = {},
+    onSpO2Click: () -> Unit = {},
+    onStressClick: () -> Unit = {},
     onSleepClick: () -> Unit = {},
     onAvatarClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -174,7 +177,7 @@ fun HealthScreen(
                         CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Live Telemetry",
+                            text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt),
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,
@@ -212,8 +215,8 @@ fun HealthScreen(
 
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Spo2Card(modifier = Modifier.weight(1f), spo2 = spo2)
-                    Vo2Card(modifier = Modifier.weight(1f))
+                    Spo2Card(modifier = Modifier.weight(1f), spo2 = spo2, onClick = onSpO2Click)
+                    StressVitalCard(modifier = Modifier.weight(1f), score = summary.latestStressScore, onClick = onStressClick)
                 }
             }
 
@@ -310,7 +313,7 @@ private fun HeartTelemetryCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "HEART RATE & VARIABILITY",
+                        text = "HEART RATE",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -622,7 +625,7 @@ private fun SleepArchitectureCard(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = sleepScore?.let { "$it% Restorative" } ?: "-- Restorative",
+                    text = sleepScore?.let { "$it% of 8h" } ?: "-- of 8h",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -683,11 +686,6 @@ private fun SleepArchitectureCard(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Respiratory", value = "--", unit = "br/min", note = "Optimal", noteColor = CmfTertiary)
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Sleep HRV", value = "--", unit = "ms RMSSD", note = "Awaiting night", noteColor = CmfTertiary)
-            SleepMiniStat(modifier = Modifier.weight(1f), label = "Skin Temp", value = "--", unit = "Deviation", note = "Stable", noteColor = CmfOnSurfaceVariant)
-        }
     }
 }
 
@@ -777,11 +775,12 @@ private fun SleepMiniStat(
 }
 
 @Composable
-private fun Spo2Card(spo2: Int?, modifier: Modifier = Modifier) {
+private fun Spo2Card(spo2: Int?, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     Column(
         modifier = modifier
             .height(210.dp)
             .cmfCard()
+            .clickable(onClick = onClick)
             .padding(16.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -857,18 +856,19 @@ private fun Spo2Card(spo2: Int?, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Vo2Card(modifier: Modifier = Modifier) {
+private fun StressVitalCard(score: Int?, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     Column(
         modifier = modifier
             .height(210.dp)
             .cmfCard()
+            .clickable(onClick = onClick)
             .padding(16.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "VO2 MAX",
+                    text = "STRESS",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -876,14 +876,14 @@ private fun Vo2Card(modifier: Modifier = Modifier) {
                     color = CmfOnSurfaceVariant
                 )
                 Icon(
-                    imageVector = Icons.Outlined.ShowChart,
+                    imageVector = Icons.Outlined.SelfImprovement,
                     contentDescription = null,
                     tint = CmfTertiaryContainer,
                     modifier = Modifier.size(18.dp)
                 )
             }
             Text(
-                text = "--",
+                text = score?.toString() ?: "--",
                 fontFamily = HeadlineFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 36.sp,
@@ -896,16 +896,27 @@ private fun Vo2Card(modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
+                .height(8.dp)
                 .clip(PillShape)
                 .background(CmfSurfaceHigh)
-        )
+        ) {
+            if (score != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((score / 100f).coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .clip(PillShape)
+                        .background(CmfTertiaryContainer)
+                )
+            }
+        }
         Text(
-            text = "Not reported by CMF Watch",
+            text = score?.let { com.cmfwatch.companion.ui.vitals.stressLevel(it) } ?: "Waiting for a reading",
             fontFamily = InterFontFamily,
-            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
             color = CmfOnSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp)
+            modifier = Modifier.padding(top = 12.dp)
         )
     }
 }
@@ -939,7 +950,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Weekly Biometrics Report",
+                        text = "Health summary",
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -954,7 +965,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "Ready for clinical review",
+                    text = "Share a text summary of your latest readings",
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = CmfOnSurfaceVariant
@@ -1088,7 +1099,7 @@ private fun formatMins(total: Int): String {
 }
 
 private fun buildWeeklyReport(summary: DashboardSummary): String = buildString {
-    appendLine("CMF Watch Pro — Weekly Biometrics")
+    appendLine("CMF Watch — latest readings")
     appendLine("Heart rate: ${summary.latestHeartRate ?: "--"} BPM")
     appendLine("Resting: ${summary.restingHeartRate ?: "--"} BPM")
     appendLine("SpO2: ${summary.latestSpO2 ?: "--"}%")

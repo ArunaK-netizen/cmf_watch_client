@@ -71,7 +71,8 @@ import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
 import com.cmfwatch.companion.ui.theme.InterFontFamily
-import com.cmfwatch.companion.ui.vitals.HeartRateDetailScreen
+import com.cmfwatch.companion.ui.vitals.Vital
+import com.cmfwatch.companion.ui.vitals.VitalDetailScreen
 import java.time.Instant
 
 enum class NavDestination(val label: String, val icon: ImageVector) {
@@ -107,7 +108,7 @@ fun AppNavigationShell(
     modifier: Modifier = Modifier
 ) {
     var currentDestination by rememberSaveable { mutableStateOf(NavDestination.TODAY) }
-    var isViewingHeartRateDetail by rememberSaveable { mutableStateOf(false) }
+    var vitalDetail by rememberSaveable { mutableStateOf<Vital?>(null) }
     var isViewingSleepDetail by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var isWorkoutMinimized by rememberSaveable { mutableStateOf(false) }
@@ -131,14 +132,14 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = settingsPage != null || isViewingHeartRateDetail || isViewingSleepDetail || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = settingsPage != null || vitalDetail != null || isViewingSleepDetail || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
             settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
             showWorkoutFullScreen -> {
                 showWorkoutFullScreen = false
                 isWorkoutMinimized = true
             }
-            isViewingHeartRateDetail -> isViewingHeartRateDetail = false
+            vitalDetail != null -> vitalDetail = null
             isViewingSleepDetail -> isViewingSleepDetail = false
             else -> currentDestination = NavDestination.TODAY
         }
@@ -205,9 +206,16 @@ fun AppNavigationShell(
                 backLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals",
                 onBackClick = { isViewingSleepDetail = false }
             )
-            isViewingHeartRateDetail -> HeartRateDetailScreen(
-                allSamples = summary.hrSamplesAll,
-                onBackClick = { isViewingHeartRateDetail = false }
+            vitalDetail != null -> VitalDetailScreen(
+                vital = vitalDetail!!,
+                summary = summary,
+                backLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals",
+                onBack = { vitalDetail = null },
+                onOpenWatchSettings = {
+                    vitalDetail = null
+                    currentDestination = NavDestination.DEVICE
+                    settingsPage = SettingsPage.MAIN
+                }
             )
             else -> {
                 val bannerVisible = summary.isPairedWithWatch && needsBanner(summary, hasPermissions)
@@ -230,12 +238,16 @@ fun AppNavigationShell(
                                 onSetStandHours = actions.onSetStandHours,
                                 onActivityClick = { currentDestination = NavDestination.WORKOUTS },
                                 onSleepClick = { isViewingSleepDetail = true },
-                                onHeartRateClick = { isViewingHeartRateDetail = true },
+                                onHeartRateClick = { vitalDetail = Vital.HEART_RATE },
+                                onSpO2Click = { vitalDetail = Vital.SPO2 },
+                                onStressClick = { vitalDetail = Vital.STRESS },
                                 onWatchCardClick = { currentDestination = NavDestination.DEVICE }
                             )
                             NavDestination.VITALS -> HealthScreen(
                                 summary = summary,
-                                onHeartRateClick = { isViewingHeartRateDetail = true },
+                                onHeartRateClick = { vitalDetail = Vital.HEART_RATE },
+                                onSpO2Click = { vitalDetail = Vital.SPO2 },
+                                onStressClick = { vitalDetail = Vital.STRESS },
                                 onSleepClick = { isViewingSleepDetail = true },
                                 onAvatarClick = { currentDestination = NavDestination.DEVICE }
                             )
@@ -269,10 +281,16 @@ fun AppNavigationShell(
             }
         }
 
-        if (!showWorkoutFullScreen && !isViewingHeartRateDetail && !isViewingSleepDetail) {
+        if (!showWorkoutFullScreen && vitalDetail == null && !isViewingSleepDetail) {
             CmfBottomNav(
                 currentDestination = currentDestination,
-                onDestinationSelected = { currentDestination = it },
+                onDestinationSelected = {
+                    // A tab always shows that tab's main screen, whatever was open on top.
+                    settingsPage = null
+                    vitalDetail = null
+                    isViewingSleepDetail = false
+                    currentDestination = it
+                },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }

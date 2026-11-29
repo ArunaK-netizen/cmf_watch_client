@@ -93,6 +93,8 @@ fun HomeScreen(
     summary: DashboardSummary,
     onActivityClick: () -> Unit = {},
     onHeartRateClick: () -> Unit = {},
+    onSpO2Click: () -> Unit = {},
+    onStressClick: () -> Unit = {},
     onSleepClick: () -> Unit = {},
     onWatchCardClick: () -> Unit = {},
     onSyncNow: () -> Unit = {},
@@ -136,9 +138,6 @@ fun HomeScreen(
     val latestWorkout = summary.workoutsToday.maxByOrNull { it.startTime }
     val remainingKcal = max(0, moveGoal - moveVal)
 
-    val readiness = remember(sleepScore, summary.restingHeartRate, summary.latestStressScore) {
-        deriveReadiness(sleepScore, summary.restingHeartRate, summary.latestStressScore)
-    }
 
     Column(
         modifier = modifier
@@ -206,12 +205,10 @@ fun HomeScreen(
                     stress = summary.latestStressScore,
                     lastSyncedAt = summary.lastSyncedAt,
                     onHeartRateClick = onHeartRateClick,
+                    onSpO2Click = onSpO2Click,
+                    onStressClick = onStressClick,
                     onSleepClick = onSleepClick
                 )
-            }
-
-            item {
-                ReadinessCard(readiness = readiness, onSuggestedClick = onActivityClick)
             }
 
             item {
@@ -600,6 +597,8 @@ private fun VitalsGlanceSection(
     stress: Int?,
     lastSyncedAt: Instant?,
     onHeartRateClick: () -> Unit,
+    onSpO2Click: () -> Unit,
+    onStressClick: () -> Unit,
     onSleepClick: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -643,8 +642,8 @@ private fun VitalsGlanceSection(
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BloodOxygenCard(modifier = Modifier.weight(1f), spo2 = spo2)
-            StressCard(modifier = Modifier.weight(1f), score = stress)
+            BloodOxygenCard(modifier = Modifier.weight(1f), spo2 = spo2, onClick = onSpO2Click)
+            StressCard(modifier = Modifier.weight(1f), score = stress, onClick = onStressClick)
         }
     }
 }
@@ -815,8 +814,8 @@ private fun SleepCard(
 }
 
 @Composable
-private fun BloodOxygenCard(spo2: Int?, modifier: Modifier = Modifier) {
-    VitalCardScaffold(modifier = modifier) {
+private fun BloodOxygenCard(spo2: Int?, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
+    VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "BLOOD OXYGEN",
@@ -869,8 +868,8 @@ private fun BloodOxygenCard(spo2: Int?, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun StressCard(score: Int?, modifier: Modifier = Modifier) {
-    VitalCardScaffold(modifier = modifier) {
+private fun StressCard(score: Int?, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
+    VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = "STRESS",
@@ -982,105 +981,6 @@ private fun Sparkline(points: List<Float>, color: Color, modifier: Modifier = Mo
         fill.close()
         drawPath(fill, color.copy(alpha = 0.12f))
         drawPath(line, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-    }
-}
-
-@Composable
-private fun ReadinessCard(readiness: Readiness, onSuggestedClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(1.dp, CardShape, ambientColor = CardShadow, spotColor = CardShadow)
-            .clip(CardShape)
-            .background(CmfSurfaceLowest)
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(CmfTertiaryContainer.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BatteryChargingFull,
-                        contentDescription = null,
-                        tint = CmfTertiary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "DAILY READINESS",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        letterSpacing = 0.6.sp,
-                        color = CmfOnSurfaceVariant
-                    )
-                    Text(
-                        text = if (readiness.score != null) "Score: ${readiness.score} · ${readiness.band}" else "Score: -- · ${readiness.band}",
-                        fontFamily = HeadlineFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = CmfOnSurface
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(PillShape)
-                    .background(CmfTertiaryContainer.copy(alpha = 0.15f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = readiness.badge,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.6.sp,
-                    color = CmfTertiary
-                )
-            }
-        }
-        Text(
-            text = readiness.blurb,
-            fontFamily = InterFontFamily,
-            fontSize = 15.sp,
-            lineHeight = 21.sp,
-            color = CmfOnSurfaceVariant
-        )
-        Row(
-            modifier = Modifier
-                .clip(PillShape)
-                .background(CmfSurfaceContainer)
-                .clickable(onClick = onSuggestedClick)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.FitnessCenter,
-                contentDescription = null,
-                tint = CmfPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = readiness.suggestion,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                color = CmfOnSurface
-            )
-        }
     }
 }
 
@@ -1345,71 +1245,6 @@ private fun formatDuration(totalMinutes: Int): String {
     }
 }
 
-private data class Readiness(
-    val score: Int?,
-    val band: String,
-    val badge: String,
-    val blurb: String,
-    val suggestion: String
-)
-
-private fun deriveReadiness(sleepScore: Int?, hr: Int?, stress: Int?): Readiness {
-    if (sleepScore == null && hr == null && stress == null) {
-        return Readiness(
-            score = null,
-            band = "--",
-            badge = "NO DATA",
-            blurb = "No health telemetry recorded for today yet. Wear your watch to track recovery and readiness.",
-            suggestion = "Wear watch to track readiness"
-        )
-    }
-
-    var weightedSum = 0f
-    var weightTotal = 0f
-
-    if (sleepScore != null) {
-        weightedSum += sleepScore * 0.45f
-        weightTotal += 0.45f
-    }
-    if (hr != null) {
-        val hrPart = when {
-            hr < 60 -> 95
-            hr < 70 -> 88
-            hr < 80 -> 72
-            else -> 58
-        }
-        weightedSum += hrPart * 0.30f
-        weightTotal += 0.30f
-    }
-    if (stress != null) {
-        val stressPart = when {
-            stress <= 24 -> 94
-            stress <= 40 -> 80
-            stress <= 60 -> 62
-            else -> 45
-        }
-        weightedSum += stressPart * 0.25f
-        weightTotal += 0.25f
-    }
-
-    val score = (weightedSum / weightTotal).roundToInt().coerceIn(0, 100)
-    val (band, badge) = when {
-        score >= 85 -> "High" to "READY"
-        score >= 70 -> "Steady" to "GO"
-        else -> "Low" to "REST"
-    }
-    val blurb = when {
-        score >= 85 -> "Your resting heart rate is lower than baseline and deep sleep was restorative. Great day for a high-intensity session."
-        score >= 70 -> "Recovery looks solid. Keep intensity moderate and stay hydrated through the afternoon."
-        else -> "Recovery is lagging. Prioritize easy movement, daylight, and an earlier wind-down tonight."
-    }
-    val suggestion = when {
-        score >= 85 -> "Suggested: 5km Outdoor Run"
-        score >= 70 -> "Suggested: Zone 2 Walk"
-        else -> "Suggested: Recovery Stretch"
-    }
-    return Readiness(score, band, badge, blurb, suggestion)
-}
 
 @Composable
 private fun ActiveWorkoutBanner(

@@ -78,7 +78,9 @@ import com.cmfwatch.companion.features.WatchAlarm
 import com.cmfwatch.companion.features.WatchContact
 import com.cmfwatch.companion.features.WatchFeatureController
 import com.cmfwatch.companion.features.WatchNotificationListener
+import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
@@ -328,7 +330,7 @@ private fun NotificationSettings(connected: Boolean, onBack: () -> Unit, modifie
         if (!access) {
             item {
                 Column(
-                    Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest).padding(20.dp)
+                    Modifier.fillMaxWidth().cmfCard().padding(20.dp)
                 ) {
                     Text("Allow notification access", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = CmfOnSurface)
                     Spacer(Modifier.height(6.dp))
@@ -457,14 +459,14 @@ private fun AlarmSettings(connected: Boolean, onBack: () -> Unit, modifier: Modi
         }
         if (alarms.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest).padding(28.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().cmfCard().padding(28.dp), contentAlignment = Alignment.Center) {
                     Text("No alarms", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
                 }
             }
         }
         items(alarms.size) { index ->
             val alarm = alarms[index]
-            Column(Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest).padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         LocalTime.of(alarm.hour, alarm.minute).format(timeFormat),
@@ -555,7 +557,7 @@ private fun ContactSettings(connected: Boolean, onBack: () -> Unit, modifier: Mo
         }
         if (contacts.isEmpty()) {
             item {
-                Box(Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest).padding(28.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().cmfCard().padding(28.dp), contentAlignment = Alignment.Center) {
                     Text("No contacts", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
                 }
             }
@@ -614,7 +616,7 @@ private fun WorkoutListSettings(connected: Boolean, onBack: () -> Unit, modifier
         }
         if (saved == null) {
             item {
-                Column(Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest).padding(20.dp)) {
+                Column(Modifier.fillMaxWidth().cmfCard().padding(20.dp)) {
                     Text("Not arranged from this phone yet", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
                     Spacer(Modifier.height(4.dp))
                     Text("Your watch keeps its current list until you save one here.", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
@@ -712,25 +714,7 @@ private fun SettingsList(
     modifier: Modifier,
     content: LazyListScope.() -> Unit
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize().background(CmfBackground).statusBarsPadding().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clip(CmfPillShape).clickable(onClick = onBack).padding(vertical = 4.dp, horizontal = 2.dp)
-            ) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(backLabel, fontFamily = InterFontFamily, fontSize = 16.sp, color = CmfOnSurfaceVariant)
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(title, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = CmfOnSurface)
-        }
-        content()
-    }
+    CmfDetailScaffold(title = title, eyebrow = backLabel, backLabel = backLabel, onBack = onBack, modifier = modifier, content = content)
 }
 
 @Composable
@@ -747,7 +731,7 @@ private fun ConnectionNote(connected: Boolean) {
 
 @Composable
 private fun Group(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(GroupShape).background(CmfSurfaceLowest), content = content)
+    Column(Modifier.fillMaxWidth().cmfCard(), content = content)
 }
 
 @Composable

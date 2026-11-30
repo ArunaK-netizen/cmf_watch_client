@@ -132,13 +132,23 @@ class CmfBleManager private constructor(private val context: Context) {
         private val OP_FIND_PHONE = 0x005B to 0x0001
         private val OP_MUSIC_INFO_ACK = 0xFFFF to 0xA05C
         private val OP_MUSIC_BUTTON = 0xFFFF to 0xA05D
+        /**
+         * Pushed by the watch on its own right after sign-in and whenever a workout starts or
+         * stops (payload 0x5A). Seen on hardware; meaning inferred from timing. We use it as a
+         * "something changed, sync now" nudge.
+         */
+        private val OP_WORKOUT_SIGNAL = 0xFFFF to 0xA06A
+        /** After a start/stop signal, a workout with no new heart rate this long has ended. */
+        private val WORKOUT_END_GRACE: Duration = Duration.ofMinutes(2)
+        /** Hard cap: a start marker older than this is never treated as a running workout. */
+        private val WORKOUT_MAX_LENGTH: Duration = Duration.ofHours(8)
 
         private const val DEFAULT_MTU = 23
         private const val PREFERRED_MTU = 247
 
         private val SYNC_INTERVAL_WORKOUT: Duration = Duration.ofSeconds(15)
         private val SYNC_INTERVAL_FOREGROUND: Duration = Duration.ofSeconds(60)
-        private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(30)
+        private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(10)
         private val SYNC_IDLE_TIMEOUT: Duration = Duration.ofSeconds(20)
         private val WORKOUT_HR_FRESHNESS: Duration = Duration.ofMinutes(3)
 
@@ -147,6 +157,12 @@ class CmfBleManager private constructor(private val context: Context) {
         private const val KEY_NAME = "paired_device_name"
         private const val KEY_AUTH = "auth_key_hex"
         private const val KEY_FACE_ID = "last_custom_watchface_id"
+        private const val KEY_APPENDED_FACES = "app_installed_face_ids"
+        private const val KEY_APPENDED_FACE_NAMES = "app_installed_face_names"
+        /** Faces the watch holds (FMC, verified on hardware; the 0xA055 header claims 7). */
+        const val FACE_CAPACITY = 6
+        private const val FINISH_OK = 0x01
+        private const val FINISH_NOT_ACTIVATED = 0x0A
     }
 
     // ------------------------------------------------------------------------------------
@@ -192,6 +208,14 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private val _isPairedWithWatch = MutableStateFlow(hasSavedPairing())
     val isPairedWithWatch: StateFlow<Boolean> = _isPairedWithWatch.asStateFlow()
+
+    /** Faces on the watch; null until the watch has reported its list this session. */
+    private val _installedFaces = MutableStateFlow<List<InstalledFace>?>(null)
+    val installedFaces: StateFlow<List<InstalledFace>?> = _installedFaces.asStateFlow()
+
+    /** True while a face is being installed or removed (one transfer at a time). */
+    private val _faceTransferBusy = MutableStateFlow(false)
+    val faceTransferBusy: StateFlow<Boolean> = _faceTransferBusy.asStateFlow()
 
     /** Requests the watch makes on its own (find phone, music buttons). */
     private val _watchEvents = MutableSharedFlow<WatchEvent>(extraBufferCapacity = 16)
@@ -286,6 +310,11 @@ class CmfBleManager private constructor(private val context: Context) {
     // Workout detection
     private var newestWorkoutHr: Instant? = null
     private var workoutMarker: TelemetryDecoders.WorkoutStartMarker? = null
+    /** When the watch last signalled a workout change while one was running (possible stop). */
+    private var endSignalAt: Instant? = null
+    /** A sync was asked for while one was running; run another as soon as it finishes. */
+    private var resyncRequested = false
+    private var signalSyncJob: Job? = null
 
     // Scan
     private var scanTimeoutJob: Job? = null
@@ -1011,10 +1040,10 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun handleMessage(opcode: Pair<Int, Int>, payload: ByteArray) {
         val (cmd1, cmd2) = opcode
-        Log.d(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
-        if (cmd1 == 0x0057 || cmd1 == 0x0160 || cmd1 == 0x00E0 || cmd1 == 0xFFFF) {
-            Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
-        }
+        // Opcode-level log kept in release builds (no payload contents) so watch behaviour can be
+        // traced with `adb logcat -s CmfBleManager`; the battery push every ~40 s is left out.
+        if (opcode != OP_BATTERY) Log.i(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
+        Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
 
         if (opcode == OP_AUTH_FAILED) {
             val ex = AuthRejected()
@@ -1038,6 +1067,8 @@ class CmfBleManager private constructor(private val context: Context) {
 
             opcode == OP_MUSIC_INFO_ACK -> Unit
 
+            opcode == OP_WORKOUT_SIGNAL -> onWorkoutSignal()
+
             cmd1 == 0x0053 && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x0053")
                 if (samples.isNotEmpty()) _heartRateBatches.tryEmit(samples)
@@ -1048,7 +1079,9 @@ class CmfBleManager private constructor(private val context: Context) {
                 if (samples.isNotEmpty()) {
                     _heartRateBatches.tryEmit(samples)
                     val newest = samples.last()
-                    if (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr)) {
+                    val fresh = Duration.between(newest.timestamp, Instant.now()) < WORKOUT_HR_FRESHNESS
+                    // Old workouts' heart rate arrives in every first sync; only fresh readings mean "live".
+                    if (fresh && (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr))) {
                         newestWorkoutHr = newest.timestamp
                         _liveWorkoutHeartRate.value = newest.bpm
                         if (_workoutStartedAt.value == null) {
@@ -1098,8 +1131,11 @@ class CmfBleManager private constructor(private val context: Context) {
     }
 
     private fun handleWorkoutSummary(payload: ByteArray, isV3: Boolean) {
-        TelemetryDecoders.decodeWorkoutStartMarker(payload)?.let { marker ->
+        TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)?.let { marker ->
+            // A marker for the same session again means it is still running.
+            if (workoutMarker?.startTime != marker.startTime) Log.i(TAG, "Workout started on watch: ${marker.sport.displayName}")
             workoutMarker = marker
+            endSignalAt = null
             _activeWorkoutType.value = marker.sport.displayName
             _workoutStartedAt.value = marker.startTime
             evaluateWorkoutState()
@@ -1108,25 +1144,60 @@ class CmfBleManager private constructor(private val context: Context) {
         val workouts = TelemetryDecoders.decodeWorkoutSummaryBatch(payload, isV3)
         if (workouts.isEmpty()) return
         _workouts.tryEmit(workouts)
-        val marker = workoutMarker
-        if (marker != null && workouts.any { Duration.between(it.startTime, marker.startTime).abs() < Duration.ofMinutes(2) }) {
-            workoutMarker = null
-        }
-        // A finished summary newer than the latest workout HR means the session is over.
-        val latestEnd = workouts.maxOf { it.startTime.plusSeconds(it.durationSeconds.toLong()) }
-        if (newestWorkoutHr == null || !latestEnd.isBefore(newestWorkoutHr!!.minusSeconds(60))) newestWorkoutHr = null
+        val started = _workoutStartedAt.value ?: workoutMarker?.startTime
+        // The finished summary of the running session: it's over.
+        val finished = started != null &&
+            workouts.any { Duration.between(it.startTime, started).abs() < Duration.ofMinutes(2) }
+        if (finished) endWorkout("summary received")
         evaluateWorkoutState()
     }
 
+    /**
+     * The watch says something about a workout changed (started, paused, stopped). Sync right
+     * away so a start shows up in seconds rather than at the next scheduled sync; if one was
+     * running, remember the time so it can end if nothing confirms it's still going.
+     */
+    private fun onWorkoutSignal() {
+        if (_isWorkoutActive.value) endSignalAt = Instant.now()
+        signalSyncJob?.cancel()
+        signalSyncJob = scope.launch {
+            delay(1_500) // the watch sends several frames around the change; sync once
+            requestSync()
+            // Re-check once the grace period has passed, even if the scheduler is asleep.
+            delay(WORKOUT_END_GRACE.toMillis() + 2_000)
+            evaluateWorkoutState()
+            if (_isWorkoutActive.value) requestSync()
+        }
+    }
+
+    private fun endWorkout(reason: String) {
+        if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended ($reason).")
+        workoutMarker = null
+        newestWorkoutHr = null
+        endSignalAt = null
+        _isWorkoutActive.value = false
+        _workoutStartedAt.value = null
+        _liveWorkoutHeartRate.value = null
+    }
+
     private fun evaluateWorkoutState(now: Instant = Instant.now()) {
-        val hrFresh = newestWorkoutHr?.let { Duration.between(it, now) < WORKOUT_HR_FRESHNESS } == true
-        val markerLive = workoutMarker?.let { Duration.between(it.startTime, now) < Duration.ofHours(6) } == true
-        val active = hrFresh || markerLive
-        if (!active) {
-            if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended.")
-            workoutMarker = null
-            _workoutStartedAt.value = null
-            _liveWorkoutHeartRate.value = null
+        val marker = workoutMarker
+        if (marker != null && Duration.between(marker.startTime, now) > WORKOUT_MAX_LENGTH) {
+            endWorkout("too old")
+            return
+        }
+        val hr = newestWorkoutHr
+        val hrFresh = hr != null && Duration.between(hr, now) < WORKOUT_HR_FRESHNESS
+        val signal = endSignalAt
+        // Stopped: the watch signalled a change and no workout heart rate came after it.
+        if (signal != null && Duration.between(signal, now) >= WORKOUT_END_GRACE && (hr == null || !hr.isAfter(signal))) {
+            endWorkout("no activity after stop signal")
+            return
+        }
+        val active = hrFresh || marker != null
+        if (!active && _isWorkoutActive.value) {
+            endWorkout("no recent workout data")
+            return
         }
         _isWorkoutActive.value = active
     }
@@ -1137,7 +1208,12 @@ class CmfBleManager private constructor(private val context: Context) {
 
     /** Ask the watch for new history now (no-op unless connected). */
     fun triggerSync() {
-        scope.launch { syncNow() }
+        scope.launch { requestSync() }
+    }
+
+    /** Sync now, or straight after the sync that is already running. */
+    private suspend fun requestSync() {
+        if (_connectionState.value == DeviceConnectionState.SYNCING) resyncRequested = true else syncNow()
     }
 
     /** Foreground apps sync every minute; background every 30 minutes. */
@@ -1176,6 +1252,11 @@ class CmfBleManager private constructor(private val context: Context) {
         if (_connectionState.value == DeviceConnectionState.SYNCING) {
             _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
             _syncCompleted.tryEmit(Instant.now())
+            evaluateWorkoutState()
+            if (resyncRequested) {
+                resyncRequested = false
+                scope.launch { delay(500); syncNow() }
+            }
         }
     }
 
@@ -1286,24 +1367,89 @@ class CmfBleManager private constructor(private val context: Context) {
     // Watch faces
     // ------------------------------------------------------------------------------------
 
+    /** Ids the watch listed in its last 0xA055 (stock and gallery faces; side-loaded ones are left out). */
+    private var reportedFaceIds: List<Int> = emptyList()
+
     private fun handleInstalledWatchfaceIds(payload: ByteArray) {
-        if (payload.size < 8) return
+        if (payload.size < 4) return
+        // 4-byte header (…, active?, count, capacity) then u32 LE ids; 0xFFFFFFFF separates groups.
         val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         buffer.position(4)
-        var inCustomIds = false
-        var latestCustomId: Int? = null
+        val ids = mutableListOf<Int>()
         while (buffer.remaining() >= 4) {
             val id = buffer.int
-            if (id == -1) inCustomIds = true else if (inCustomIds) latestCustomId = id
+            if (id != -1 && id != 0) ids += id
         }
-        currentCustomWatchfaceId = latestCustomId
+        reportedFaceIds = ids
         watchfaceIdListReceived = true
-        prefs.edit().apply {
-            if (latestCustomId == null) remove(KEY_FACE_ID) else putInt(KEY_FACE_ID, latestCustomId)
-        }.apply()
+        Log.i(TAG, "Watch faces on watch: $ids (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }})")
+        publishFaces()
     }
 
-    /** Install a watch-face .bin. Callbacks are delivered on the main thread. */
+    private fun publishFaces() {
+        val names = appInstalledFaceNames()
+        val merged = reportedFaceIds + appendedFaceIds().filter { it !in reportedFaceIds }
+        _installedFaces.value = merged.map { id ->
+            val stock = StockFaces.of(id)
+            InstalledFace(
+                id = id,
+                name = stock?.name ?: names[id] ?: "Custom face",
+                detail = stock?.group?.let { "$it face" } ?: if (id in names) "Installed from this app" else "Installed earlier",
+                fromThisApp = id in names
+            )
+        }
+    }
+
+    /**
+     * Removes a face from the watch. [onDone] runs on the main thread with whether it worked
+     * and, if not, why.
+     */
+    fun deleteWatchface(id: Int, onDone: (Boolean, String?) -> Unit) {
+        scope.launch {
+            suspend fun done(ok: Boolean, why: String?) = withContext(Dispatchers.Main) { onDone(ok, why) }
+            if (watchfaceTransferActive) return@launch done(false, "Another watch face change is still running.")
+            if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
+            if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null) {
+                return@launch done(false, "Your watch isn't connected.")
+            }
+            while (watchfaceEvents.tryReceive().isSuccess) Unit
+            watchfaceTransferActive = true
+            _faceTransferBusy.value = true
+            try {
+                val code = deleteFace(id)
+                if (code == FINISH_OK) {
+                    reportedFaceIds = reportedFaceIds.filter { it != id }
+                    publishFaces()
+                    done(true, null)
+                } else {
+                    done(false, "The watch wouldn't remove this face (code 0x%02X). Faces built into the watch can't always be removed.".format(code))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Removing watch face $id failed: ${e.message}")
+                done(false, "The connection dropped. Keep the watch close and try again.")
+            } finally {
+                watchfaceTransferActive = false
+                _faceTransferBusy.value = false
+            }
+        }
+    }
+
+    /** Why the last watch-face install failed, worded for the user; null after a success. */
+    @Volatile
+    var lastWatchfaceError: String? = null
+        private set
+
+    /**
+     * Install a watch-face .bin. Callbacks are delivered on the main thread.
+     *
+     * Follows the upload rules verified on a Watch Pro 2 (fw 1.0.0.73) by the FMC project
+     * (cmf-watch-utils, protocol/ble.md §4.1): faces are always *appended* (old id 0) under a
+     * positive id derived from the face's name; replacing in place is unreliable on this
+     * firmware. A full watch only says no at the very end (finish 0x0A), so then the oldest
+     * face this app added is deleted and the upload runs once more.
+     */
     fun flashWatchface(
         binBytes: ByteArray,
         onProgress: (Float) -> Unit,
@@ -1312,78 +1458,156 @@ class CmfBleManager private constructor(private val context: Context) {
         scope.launch {
             suspend fun progress(p: Float) = withContext(Dispatchers.Main) { onProgress(p) }
             suspend fun complete(ok: Boolean) = withContext(Dispatchers.Main) { onComplete(ok) }
+            fun fail(message: String): Nothing = throw WatchfaceFailure(message)
 
-            if (watchfaceTransferActive) return@launch complete(false)
+            lastWatchfaceError = null
+            if (watchfaceTransferActive) {
+                lastWatchfaceError = "Another watch face is still installing."
+                return@launch complete(false)
+            }
+            val name = WatchfaceFile.nameOf(binBytes)
+            if (name == null) {
+                lastWatchfaceError = "This file isn't a watch face for the Watch Pro 2."
+                return@launch complete(false)
+            }
             if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
             if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null || dataNotifyChar == null) {
-                Log.e(TAG, "Watch-face transfer requires an authenticated watch and the bulk data service.")
+                lastWatchfaceError = "Your watch isn't connected."
                 return@launch complete(false)
             }
 
             while (watchfaceEvents.tryReceive().isSuccess) Unit
             watchfaceTransferActive = true
+            _faceTransferBusy.value = true
             try {
-                progress(0.05f)
-                val inventory = withTimeoutOrNull(10_000) {
-                    while (!watchfaceIdListReceived) delay(50)
-                    true
-                } ?: false
-                if (!inventory && currentCustomWatchfaceId == null) {
-                    error("The watch did not report its installed-face list.")
+                val newId = WatchfaceFile.dialId(name)
+                Log.i(TAG, "Installing watch face \"$name\" (${binBytes.size} B) as id $newId")
+
+                // The watch refuses a face replacing itself, so an earlier copy goes first.
+                if (newId in appendedFaceIds() || newId in reportedFaceIds) {
+                    progress(0.02f)
+                    deleteFace(newId)
                 }
-                val oldId = currentCustomWatchfaceId ?: 0
-                var newId = ByteBuffer.wrap(CryptoEngine.generateRandomBytes(4)).order(ByteOrder.LITTLE_ENDIAN).int
-                if (newId == oldId || newId == -1) newId = oldId + 1
 
-                check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "INIT_1 write failed" }
-                val init1 = awaitWatchfaceEvent(0x0052, 15_000)
-                check(init1.payload.firstOrNull() == 0x01.toByte()) { "Watch rejected INIT_1" }
-                progress(0.15f)
-
-                // Captured Pro 2 flow: 0x9075, then serve the byte ranges the watch requests.
-                val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
-                    .put(3).putInt(oldId).putInt(newId).putInt(binBytes.size).array()
-                check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "INIT_2 write failed" }
-                val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
-                check(init2Reply.payload.firstOrNull() == 0x01.toByte()) { "Watch rejected INIT_2" }
-                progress(0.25f)
-
-                while (true) {
-                    val event = withTimeout(30_000) { watchfaceEvents.receive() }
-                    when (event.cmd2) {
-                        0xA064 -> {
-                            check(event.payload.size >= 9) { "Invalid chunk request" }
-                            val req = ByteBuffer.wrap(event.payload).order(ByteOrder.BIG_ENDIAN)
-                            val offset = req.int.toLong() and 0xFFFFFFFFL
-                            val length = req.int.toLong() and 0xFFFFFFFFL
-                            val pct = req.get().toInt() and 0xFF
-                            check(length > 0 && offset + length <= binBytes.size) { "Invalid byte range requested" }
-                            val chunk = binBytes.copyOfRange(offset.toInt(), (offset + length).toInt())
-                            check(send(0xFFFF to 0x9064, chunk, encrypted = false, dataChannel = true)) { "Chunk write failed" }
-                            progress(0.25f + 0.70f * (pct.coerceAtMost(100) / 100f))
-                        }
-                        0xA065 -> {
-                            val accepted = event.payload.firstOrNull() == 0x01.toByte()
-                            check(send(0xFFFF to 0x9065, A5, dataChannel = true)) { "Finish ACK failed" }
-                            check(accepted) { "Watch rejected the watch face" }
-                            currentCustomWatchfaceId = newId
-                            prefs.edit().putInt(KEY_FACE_ID, newId).apply()
-                            progress(1f)
-                            complete(true)
-                            return@launch
-                        }
+                progress(0.05f)
+                var finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                if (finish == FINISH_NOT_ACTIVATED) {
+                    // All slots taken: make room by removing the oldest face this app added.
+                    val oldest = appendedFaceIds().firstOrNull()
+                        ?: fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
+                    Log.i(TAG, "Watch face slots full; removing oldest app-installed face $oldest")
+                    if (deleteFace(oldest) != FINISH_OK) forgetAppendedFace(oldest)
+                    progress(0.05f)
+                    finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                }
+                Log.i(TAG, "Watch face finish code 0x%02X".format(finish))
+                when (finish) {
+                    FINISH_OK -> {
+                        rememberAppendedFace(newId, name)
+                        publishFaces()
+                        progress(1f)
+                        complete(true)
                     }
+                    FINISH_NOT_ACTIVATED -> fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
+                    else -> fail("The watch didn't accept this face (code 0x%02X). It may not be made for the Watch Pro 2.".format(finish))
                 }
             } catch (e: CancellationException) {
+                lastWatchfaceError = "The install was interrupted."
                 complete(false)
                 throw e
+            } catch (e: WatchfaceFailure) {
+                Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = e.message
+                complete(false)
             } catch (e: Exception) {
                 Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = "The connection dropped during the install. Keep the watch close and try again."
                 complete(false)
             } finally {
                 watchfaceTransferActive = false
+                _faceTransferBusy.value = false
             }
         }
+    }
+
+    private class WatchfaceFailure(message: String) : Exception(message)
+
+    /**
+     * One upload exchange on the data channel. Returns the watch's finish code: 0x01 accepted,
+     * 0x0A stored but not activated (no free slot, or [oldId] isn't installed).
+     */
+    private suspend fun uploadFace(oldId: Int, newId: Int, data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
+        check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "init 1 write failed" }
+        val init1 = awaitWatchfaceEvent(0x0052, 15_000)
+        if (init1.payload.firstOrNull() != 0x01.toByte()) {
+            throw WatchfaceFailure("The watch isn't ready to receive a face. Open the watch face screen on the watch and try again.")
+        }
+
+        // type 3 | old id | new id | size — little-endian
+        val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+            .put(3).putInt(oldId).putInt(newId).putInt(data.size).array()
+        check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "init 2 write failed" }
+        val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
+        if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
+            Log.w(TAG, "init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
+            return FINISH_NOT_ACTIVATED
+        }
+
+        // The watch pulls the file: it asks for byte ranges, we answer each with that slice.
+        while (true) {
+            val event = withTimeout(30_000) { watchfaceEvents.receive() }
+            if (event.cmd1 != 0xFFFF) continue
+            when (event.cmd2) {
+                0xA064 -> {
+                    check(event.payload.size >= 9) { "short chunk request" }
+                    val req = ByteBuffer.wrap(event.payload).order(ByteOrder.BIG_ENDIAN)
+                    val offset = req.int.toLong() and 0xFFFFFFFFL
+                    val length = req.int.toLong() and 0xFFFFFFFFL
+                    val pct = req.get().toInt() and 0xFF
+                    check(length > 0 && offset + length <= data.size) { "chunk request out of range: $offset+$length" }
+                    check(send(0xFFFF to 0x9064, data.copyOfRange(offset.toInt(), (offset + length).toInt()), encrypted = false, dataChannel = true)) {
+                        "chunk write failed"
+                    }
+                    onPercent(pct.coerceAtMost(100))
+                }
+                0xA065 -> {
+                    runCatching { send(0xFFFF to 0x9065, A5, dataChannel = true) } // best effort
+                    return event.payload.firstOrNull()?.toInt()?.and(0xFF) ?: -1
+                }
+            }
+        }
+    }
+
+    /** Removes a face this app added: an upload with new id 0 deletes [id] (data is filler). */
+    private suspend fun deleteFace(id: Int): Int {
+        val code = uploadFace(oldId = id, newId = 0, data = ByteArray(4096)) {}
+        Log.i(TAG, "Delete watch face $id: finish 0x%02X".format(code))
+        if (code == FINISH_OK) {
+            forgetAppendedFace(id)
+            reportedFaceIds = reportedFaceIds.filter { it != id }
+        }
+        return code
+    }
+
+    private fun appendedFaceIds(): List<Int> =
+        prefs.getString(KEY_APPENDED_FACES, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
+
+    private fun rememberAppendedFace(id: Int, name: String) {
+        val list = appendedFaceIds().filter { it != id } + id
+        val names = org.json.JSONObject(appInstalledFaceNames().mapKeys { it.key.toString() }).put(id.toString(), name)
+        prefs.edit()
+            .putString(KEY_APPENDED_FACES, list.joinToString(","))
+            .putString(KEY_APPENDED_FACE_NAMES, names.toString())
+            .apply()
+    }
+
+    private fun appInstalledFaceNames(): Map<Int, String> = runCatching {
+        val o = org.json.JSONObject(prefs.getString(KEY_APPENDED_FACE_NAMES, null) ?: "{}")
+        o.keys().asSequence().mapNotNull { k -> k.toIntOrNull()?.let { it to o.getString(k) } }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun forgetAppendedFace(id: Int) {
+        prefs.edit().putString(KEY_APPENDED_FACES, appendedFaceIds().filter { it != id }.joinToString(",")).apply()
     }
 
     private suspend fun awaitWatchfaceEvent(cmd2: Int, timeoutMs: Long): DataTransferEvent = withTimeout(timeoutMs) {
@@ -1415,3 +1639,6 @@ sealed interface WatchEvent {
     /** Raw button code from the watch's music screen; see [com.cmfwatch.companion.ble.WatchCommands.MusicButton]. */
     data class MusicButton(val code: Int) : WatchEvent
 }
+
+/** A face on the watch, as shown in the app. */
+data class InstalledFace(val id: Int, val name: String, val detail: String, val fromThisApp: Boolean)

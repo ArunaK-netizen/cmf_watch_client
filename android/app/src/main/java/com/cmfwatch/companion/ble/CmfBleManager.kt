@@ -1509,6 +1509,12 @@ class CmfBleManager private constructor(private val context: Context) {
                     }
                 }
 
+                // Fail fast before transferring ~300 KB if all slots are occupied by non-app faces.
+                val currentCount = _reportedFaceCount.value ?: (reportedFaceIds.size + appendedFaceIds().count { it !in reportedFaceIds })
+                if (currentCount >= FACE_CAPACITY && appendedFaceIds().isEmpty()) {
+                    fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
+                }
+
                 progress(0.05f)
                 var finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
                 if (finish == FINISH_NOT_ACTIVATED) {

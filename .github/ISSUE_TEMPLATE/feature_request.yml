@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest an improvement to the Android companion app or its documentation
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. For significant changes, please discuss the approach before starting implementation.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Android companion app
+        - BLE protocol support
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to accomplish, and what is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional approaches or workarounds you have considered.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add mockups or other context. Do not include personal health data, credentials, or device identifiers.

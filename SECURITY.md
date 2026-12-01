@@ -1,28 +1,15 @@
-# Security & Privacy Policy
+# Security Policy
 
-## 1. Scope & Intent
+This policy covers the CMF Watch Companion Android app and protocol documentation in this repository. The separately maintained [Python client](https://github.com/ArunaK-netizen/cmf_watch_python_client) has its own security policy.
 
-The **CMF Watch Client** is an independent, open-source library designed for personal interoperability and ownership of user-generated wearable health data.
+## Supported versions
 
-This project **does not**:
-- Bypass cloud authorization or defeat DRM.
-- Circumvent user-facing security prompts on the device screen.
-- Exfiltrate private data to unauthorized third-party services.
+Security fixes are prioritized for the latest published Android release and the `main` branch.
 
----
+## Reporting a vulnerability
 
-## 2. Sensitive Data & Privacy Assurance
+Do not disclose vulnerability details in a public issue or pull request. Use GitHub's **Report a vulnerability** option in the repository's Security tab when it is available. If private vulnerability reporting is unavailable, contact the repository owner through their GitHub profile to arrange a private disclosure channel.
 
-This repository is strictly configured to protect user privacy:
-- Real Bluetooth MAC addresses, secret credentials, and session keys are ignored via `.gitignore` and never committed.
-- Unit tests run against sanitized synthetic binary payloads (`tests/fixtures/sample_payloads.py`).
-- No personal health telemetry or location data is checked into revision control.
+Include the affected app version, Android version, impact, and concise reproduction steps. Use synthetic data; do not send pairing keys, credentials, real device addresses, health or location data, or raw private BLE captures.
 
----
-
-## 3. Reporting Security Vulnerabilities
-
-If you discover a security vulnerability or privacy flaw within this library:
-1. Please do **NOT** open a public GitHub issue detailing the vulnerability.
-2. Report the vulnerability privately to the project maintainers.
-3. Provide a clear description and steps to reproduce using synthetic test vectors.
+Please allow maintainers reasonable time to investigate and coordinate a fix before public disclosure. No response-time guarantee is implied.

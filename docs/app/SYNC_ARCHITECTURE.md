@@ -1,44 +1,27 @@
-# CMF Watch Companion Sync & Offline Architecture
+# Android Data Sync and Offline Behavior
 
-This document defines the offline-first synchronization pipeline, background BLE worker lifecycle, local Room DB caching, queue management, and MongoDB cloud sync.
-
----
-
-## 1. Offline-First Architecture Blueprint
-
-The application guarantees full operational capability regardless of internet connectivity:
+The Android app syncs with the watch directly over Bluetooth LE. There is no project-operated API, cloud ingestion queue, or automatic cloud sync.
 
 ```text
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                            CMF WATCH PRO 2                                  │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       │ BLE GATT Telemetry Sync (ACTIVITY_FETCH_1/2)
-                                       ▼
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                         LOCAL ROOM SQLITE DATABASE                          │
- │  - Stores all received raw telemetry records immediately                     │
- │  - Application UI renders directly from Room DB Flows                       │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       │ Enqueue Pending Records
-                                       ▼
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                          OFFLINE SYNC QUEUE                                 │
- │  - WorkManager background task monitors network availability               │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       │ HTTPS REST POST (When Online)
-                                       ▼
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                           MONGODB BACKEND API                               │
- └─────────────────────────────────────────────────────────────────────────────┘
+CMF / Nothing watch
+        │ Bluetooth LE
+        ▼
+Kotlin BLE connection and protocol handling
+        │ decoded health records
+        ▼
+App-private local telemetry storage
+        │
+        ├── Compose screens read local and current connection state
+        │
+        └── Optional user-initiated Google Drive backup
 ```
 
----
+## Watch sync
 
-## 2. Key Synchronization Guarantees
+Connecting to the watch and transferring supported health data use Bluetooth LE. Internet access is not required for this transfer. The app persists supported telemetry locally and can show saved history when the watch is disconnected.
 
-1. **Zero Data Loss on Offline Execution**: Syncing with the watch over Bluetooth requires **zero internet connection**. Telemetry is cached locally in Room DB first.
-2. **Background Auto-Reconnect**: Android `WorkManager` monitors GATT connection status and handles background reconnection without blocking the main UI looper.
-3. **Idempotent Cloud Ingestion**: Cloud sync endpoints process payloads using deterministic record UUIDs/timestamps to prevent duplicate record insertion.
+Connection and background behavior are Android-managed and subject to OS permissions and device power-management policies. This is not a WorkManager-based telemetry upload pipeline.
+
+## Optional network features
+
+The app uses network access for community watch-face data, weather, release update checks, and optional Google Drive backup. Drive backup is initiated by the user and uses the private app-data area of their Google account. See [PRIVACY.md](PRIVACY.md).

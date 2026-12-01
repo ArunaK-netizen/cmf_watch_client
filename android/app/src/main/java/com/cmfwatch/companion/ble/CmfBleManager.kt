@@ -159,7 +159,6 @@ class CmfBleManager private constructor(private val context: Context) {
         private const val PREFS = "cmf_watch_prefs"
         private const val KEY_MAC = "paired_device_mac"
         private const val KEY_NAME = "paired_device_name"
-        private const val KEY_AUTH = "auth_key_hex"
         private const val KEY_FACE_ID = "last_custom_watchface_id"
         private const val KEY_APPENDED_FACES = "app_installed_face_ids"
         private const val KEY_APPENDED_FACE_NAMES = "app_installed_face_names"
@@ -183,6 +182,7 @@ class CmfBleManager private constructor(private val context: Context) {
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val pairingKeyStorage = PairingKeyStorage(prefs)
 
     // ------------------------------------------------------------------------------------
     // Public state
@@ -423,30 +423,27 @@ class CmfBleManager private constructor(private val context: Context) {
     // Pairing persistence
     // ------------------------------------------------------------------------------------
 
-    fun hasSavedPairing(): Boolean = loadAuthKey() != null && prefs.getString(KEY_MAC, null) != null
+    fun hasSavedPairing(): Boolean = pairingKeyStorage.hasSavedKey() && prefs.getString(KEY_MAC, null) != null
 
     fun getSavedDeviceMac(): String? = prefs.getString(KEY_MAC, null)
 
-    private fun loadAuthKey(): ByteArray? {
-        val hex = prefs.getString(KEY_AUTH, null) ?: return null
-        return runCatching { hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 16 }
-    }
+    private fun loadAuthKey(): ByteArray? = pairingKeyStorage.load()
 
     private fun savePairing(mac: String, name: String?, authKey: ByteArray) {
+        pairingKeyStorage.save(authKey)
         prefs.edit()
             .putString(KEY_MAC, mac)
             .putString(KEY_NAME, name ?: "CMF Watch")
-            .putString(KEY_AUTH, authKey.joinToString("") { "%02x".format(it.toInt() and 0xFF) })
             .apply()
         _isPairedWithWatch.value = true
         _connectedDeviceName.value = name ?: "CMF Watch"
     }
 
     private fun clearPairing() {
+        pairingKeyStorage.clear()
         prefs.edit()
             .remove(KEY_MAC)
             .remove(KEY_NAME)
-            .remove(KEY_AUTH)
             .remove(KEY_FACE_ID)
             .remove(KEY_APPENDED_FACES)
             .remove(KEY_APPENDED_FACE_NAMES)
@@ -631,12 +628,15 @@ class CmfBleManager private constructor(private val context: Context) {
             while (true) {
                 if (events.receive() is LinkEvent.Disconnected) break
             }
-            Log.i(TAG, "Link to $mac lost.")
+            Log.i(TAG, "BLE link disconnected.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: AuthRejected) {
             authRejected = true
             failure = "Your watch no longer recognises this phone. Pair it again from the watch's QR code."
+        } catch (e: PairingKeyStorageException) {
+            Log.e(TAG, "Saved watch pairing data could not be accessed.", e)
+            failure = e.message
         } catch (e: ConnectionFailure) {
             failure = e.message
         } catch (e: Exception) {
@@ -750,7 +750,7 @@ class CmfBleManager private constructor(private val context: Context) {
         reconnectAttempt = 0
         _connectionMessage.value = null
         _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
-        Log.i(TAG, "Authenticated with ${name ?: mac}.")
+        Log.i(TAG, "Watch session authenticated.")
 
         postAuthInit(device)
     }
@@ -1092,10 +1092,8 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun handleMessage(opcode: Pair<Int, Int>, payload: ByteArray) {
         val (cmd1, cmd2) = opcode
-        // Opcode-level log kept in release builds (no payload contents) so watch behaviour can be
-        // traced with `adb logcat -s CmfBleManager`; the battery push every ~40 s is left out.
+        // Keep payloads and decoded health data out of logs.
         if (opcode != OP_BATTERY) Log.i(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
-        Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
 
         if (opcode == OP_AUTH_FAILED) {
             val ex = AuthRejected()
@@ -1164,12 +1162,7 @@ class CmfBleManager private constructor(private val context: Context) {
             }
 
             cmd1 == 0x0056 && cmd2 == 0x0001 -> {
-                val hexHead = payload.take(128).joinToString("") { "%02x".format(it) }
                 val intervals = TelemetryDecoders.decodeStepIntervalBatch(payload)
-                Log.i(TAG, "0x0056 step batch: bytes=${payload.size}, decoded=${intervals.size}, hex=$hexHead")
-                intervals.take(10).forEach {
-                    Log.i(TAG, "  0x0056 rec: ts=${it.timestamp} steps=${it.steps} dist=${it.distanceMeters}m cal=${it.caloriesKcal}")
-                }
                 if (intervals.isNotEmpty()) _stepBatches.tryEmit(intervals)
             }
 

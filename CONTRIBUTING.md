@@ -1,50 +1,51 @@
-# Contributing to CMF Watch Client
+# Contributing
 
-Thank you for your interest in contributing to the **CMF Watch Client**!
+Thanks for helping improve the CMF Watch Companion. Contributions to the Android app, BLE protocol documentation, tests, and examples are welcome.
 
-This project is an open-source Python library and BLE driver for CMF and Nothing Smartwatches. We welcome contributions including bug fixes, protocol analysis, new feature support, and documentation improvements.
+All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
----
+## Before opening an issue or pull request
 
-## 1. Development Setup
+- Search existing issues and pull requests for related work.
+- Use the issue forms for bug reports, feature requests, and protocol or compatibility reports.
+- For larger changes, open an issue first to agree on scope and approach.
+- Keep pull requests focused and describe what changed, why, and how it was tested.
 
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/joshuapassos/CMF-Watch-Pro-2-BLE-Protocol.git
-   cd CMF-Watch-Pro-2-BLE-Protocol
-   ```
+## Development setup
 
-2. **Create a Virtual Environment**:
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
+### Android companion app
 
-3. **Install Package in Editable Mode with Dev Dependencies**:
-   ```bash
-   pip install -e ".[dev]"
-   ```
+Requires JDK 17 or newer and the Android SDK configured for this project. CI currently uses JDK 21.
 
-4. **Run Test Suite**:
-   ```bash
-   python -m pytest tests/
-   ```
+```bash
+cd android
+./gradlew testDebugUnitTest
+./gradlew lintDebug
+./gradlew assembleDebug
+./gradlew assembleRelease
+```
 
----
+On Windows, use `.\gradlew.bat` instead of `./gradlew`.
 
-## 2. Privacy & Security Rules (STRICT)
+The GitHub Actions CI workflow runs Android unit tests, lint, and a release build for pull requests and pushes to `main` and `companion-overhaul`. The separate [Python client repository](https://github.com/ArunaK-netizen/cmf_watch_python_client) has its own setup and contribution instructions.
 
-When submitting Pull Requests or Issues:
+## Release signing
 
-- **NEVER submit real health, biometric, or GPS location data**.
-- **NEVER submit real device MAC addresses or authentication key secrets**.
-- **NEVER submit proprietary APK files, DEX binaries, or private packet captures**.
-- Always use sanitized synthetic fixtures (`tests/fixtures/sample_payloads.py`) for tests and protocol demonstrations.
+The release workflow requires the persistent signing key configured as the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` GitHub Actions secrets. It will not publish an APK signed with a temporary key, because that would prevent reliable in-place updates. Never commit a keystore or its passwords.
 
----
+## Privacy and security
 
-## 3. Pull Request Guidelines
+- Never include real health, biometric, GPS/location, or personal telemetry data in issues, pull requests, tests, or screenshots.
+- Never publish watch MAC addresses, pairing keys, credentials, or other authentication secrets.
+- Do not upload proprietary app binaries or raw private packet captures.
+- Use synthetic fixtures and redact personal details from logs and screenshots.
+- Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
-1. Ensure all new features or bug fixes include corresponding unit tests in `tests/`.
-2. Maintain type hints and Google/PEP-8 style docstrings across all modules.
-3. Verify that `pytest` passes with 100% success before opening a PR.
+## Pull requests
+
+Use the pull request template and:
+
+- Add or update tests when behavior changes.
+- Update relevant documentation.
+- Run the applicable test suite locally when possible; explain any checks you could not run.
+- Include screenshots for UI changes, with personal information removed.

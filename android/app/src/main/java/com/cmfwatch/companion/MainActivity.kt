@@ -181,7 +181,6 @@ class MainActivity : ComponentActivity() {
             .startScan()
             .addOnSuccessListener { barcode ->
                 val raw = barcode.rawValue.orEmpty()
-                if (BuildConfig.DEBUG) Log.i(TAG, "Pairing QR payload: $raw")
                 if (!viewModel.onPairingQrScanned(raw)) {
                     Toast.makeText(
                         this,

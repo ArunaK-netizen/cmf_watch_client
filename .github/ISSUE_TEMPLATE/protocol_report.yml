@@ -1,0 +1,43 @@
+name: Protocol or compatibility report
+description: Share a sanitized watch compatibility observation or protocol finding
+title: "[Protocol]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share only observations you are authorized to collect. **Do not attach proprietary app binaries, raw BLE captures, pairing secrets, MAC addresses, or real health/location data.** Summarize findings using redacted, synthetic examples.
+  - type: input
+    id: watch-model
+    attributes:
+      label: Watch model
+      placeholder: For example, CMF Watch Pro 2
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Watch firmware version
+  - type: input
+    id: feature
+    attributes:
+      label: Feature or command area
+      placeholder: For example, watch-face listing or sleep data
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: Observation
+      description: Explain what you observed, how it differs from current behavior, and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: sanitized-evidence
+    attributes:
+      label: Sanitized evidence
+      description: Provide redacted notes, synthetic payloads, or relevant protocol references. Never attach raw personal captures.
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Links to public documentation or other relevant sources.

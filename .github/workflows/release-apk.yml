@@ -36,12 +36,11 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
-      - name: Run unit tests
+      - name: Run unit tests and lint
         working-directory: android
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: ./gradlew testDebugUnitTest lintDebug --no-daemon
 
       - name: Configure APK signing
-        id: signing
         working-directory: android
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -49,37 +48,24 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
-            mkdir -p keystore
-            echo "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
-            PASS_KEY="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-            cat > keystore.properties <<EOF
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD before publishing a release." >&2
+            exit 1
+          fi
+
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/release.jks
+          if [ ! -s keystore/release.jks ]; then
+            echo "The configured release keystore is empty or invalid." >&2
+            exit 1
+          fi
+          cat > keystore.properties <<EOF
           storeFile=keystore/release.jks
           storePassword=$KEYSTORE_PASSWORD
           keyAlias=$KEY_ALIAS
-          keyPassword=$PASS_KEY
+          keyPassword=$KEY_PASSWORD
           EOF
-            echo "mode=release-secret" >> "$GITHUB_OUTPUT"
-          else
-            mkdir -p keystore
-            keytool -genkeypair -v \
-              -keystore keystore/ci-release.p12 \
-              -storetype PKCS12 \
-              -storepass ci-release-pass \
-              -keypass ci-release-pass \
-              -alias ci-release \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 3650 \
-              -dname "CN=CMF Watch Companion CI, O=CMF Watch, C=US"
-            cat > keystore.properties <<EOF
-          storeFile=keystore/ci-release.p12
-          storePassword=ci-release-pass
-          keyAlias=ci-release
-          keyPassword=ci-release-pass
-          EOF
-            echo "mode=ephemeral-ci" >> "$GITHUB_OUTPUT"
-          fi
+          keytool -list -keystore keystore/release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
 
       - name: Build release APK
         working-directory: android
@@ -93,7 +79,7 @@ jobs:
           SHORT_SHA="${GITHUB_SHA::7}"
           TAG="v${VERSION_NAME}-build.${GITHUB_RUN_NUMBER}"
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="$RUNNER_TEMP/CMF-Watch-Companion-v${VERSION_NAME}-b${GITHUB_RUN_NUMBER}-${SHORT_SHA}.apk"
+          APK_OUT="$RUNNER_TEMP/CMF-Watch-Companion-v${VERSION_NAME}-${SHORT_SHA}.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "Expected signed release APK not found at $APK_SRC" >&2
             ls -la android/app/build/outputs/apk/release/ >&2
@@ -119,18 +105,13 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
           APK_PATH: ${{ steps.meta.outputs.apk_path }}
         run: |
-          if [ "$SIGNING_MODE" = "release-secret" ]; then
-            SIGN_NOTE="This APK is signed with the repository release key, so it can update existing installations signed with the same key."
-          else
-            SIGN_NOTE="This APK uses a temporary CI signing key. It may not install as an in-place update over a build signed with a different key. Configure the \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` repository secrets for consistent update signatures."
-          fi
+          SIGN_NOTE="This APK is signed with the repository's persistent release key, so it can update compatible installations signed with the same key."
 
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           # CMF Watch Companion v${VERSION_NAME}
@@ -144,9 +125,9 @@ jobs:
 
           ## Build details
 
-          | Version | Version code | Build | Source |
-          | --- | ---: | ---: | --- |
-          | ${VERSION_NAME} | ${VERSION_CODE} | ${GITHUB_RUN_NUMBER} | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |
+          | Version | Version code | Source |
+          | --- | ---: | --- |
+          | ${VERSION_NAME} | ${VERSION_CODE} | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |
 
           ## Signing
 
@@ -159,6 +140,6 @@ jobs:
 
           gh release create "$TAG" "$APK_PATH" \
             --target "$GITHUB_SHA" \
-            --title "CMF Watch Companion v${VERSION_NAME} - Build ${GITHUB_RUN_NUMBER}" \
+            --title "CMF Watch Companion v${VERSION_NAME}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             --generate-notes

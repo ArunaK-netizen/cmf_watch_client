@@ -272,6 +272,10 @@ fun AppNavigationShell(
                     onOpenVital = { vitalDetail = it },
                     onOpenLiveWorkout = { showWorkoutFullScreen = true },
                     onOpenWatchSettings = { settingsPage = SettingsPage.MAIN },
+                    onOpenWomensHealth = {
+                        currentDestination = NavDestination.DEVICE
+                        settingsPage = SettingsPage.WOMENS_HEALTH
+                    },
                     onOpenWatchFaces = { watchFacesOpen = true },
                     onPair = {
                         pairingDismissed = false
@@ -318,6 +322,7 @@ private fun TabContent(
     onOpenVital: (Vital) -> Unit,
     onOpenLiveWorkout: () -> Unit,
     onOpenWatchSettings: () -> Unit,
+    onOpenWomensHealth: () -> Unit,
     onOpenWatchFaces: () -> Unit,
     onPair: () -> Unit
 ) {
@@ -352,6 +357,7 @@ private fun TabContent(
                     onSpO2Click = { onOpenVital(Vital.SPO2) },
                     onStressClick = { onOpenVital(Vital.STRESS) },
                     onSleepClick = onOpenSleep,
+                    onWomensHealthClick = onOpenWomensHealth,
                     onAvatarClick = { onNavigate(NavDestination.DEVICE) }
                 )
                 NavDestination.WORKOUTS -> ActivityScreen(

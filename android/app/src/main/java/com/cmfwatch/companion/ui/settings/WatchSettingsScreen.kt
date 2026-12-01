@@ -1,9 +1,12 @@
 package com.cmfwatch.companion.ui.settings
 
+import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import android.content.Intent
@@ -33,17 +36,27 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -56,14 +69,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,6 +94,12 @@ import com.cmfwatch.companion.features.WatchAlarm
 import com.cmfwatch.companion.features.WatchContact
 import com.cmfwatch.companion.features.WatchFeatureController
 import com.cmfwatch.companion.features.WatchNotificationListener
+import com.cmfwatch.companion.features.WatchTaskReminder
+import com.cmfwatch.companion.features.WeatherLocation
+import com.cmfwatch.companion.features.WeatherSync
+import com.cmfwatch.companion.features.WomensHealthConfig
+import com.cmfwatch.companion.features.WorldClockCatalog
+import kotlinx.coroutines.launch
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.cmfCard
@@ -92,13 +114,25 @@ import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 private val GroupShape = RoundedCornerShape(24.dp)
 
 /** Which settings page is open. */
-enum class SettingsPage { MAIN, NOTIFICATIONS, ALARMS, CONTACTS, WORKOUTS }
+enum class SettingsPage {
+    MAIN,
+    NOTIFICATIONS,
+    ALARMS,
+    CONTACTS,
+    WORKOUTS,
+    WEATHER,
+    WORLD_CLOCK,
+    REMINDERS,
+    WOMENS_HEALTH
+}
 
 @Composable
 fun WatchSettingsScreen(
@@ -114,6 +148,10 @@ fun WatchSettingsScreen(
         SettingsPage.ALARMS -> AlarmSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.CONTACTS -> ContactSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.WORKOUTS -> WorkoutListSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.WEATHER -> WeatherSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.WORLD_CLOCK -> WorldClockSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.REMINDERS -> TaskReminderSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.WOMENS_HEALTH -> WomensHealthSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
     }
 }
 
@@ -141,6 +179,11 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
     val notifPrefs by controller.store.notifications.collectAsState()
     val contacts by controller.store.contacts.collectAsState()
     val sports by controller.store.sports.collectAsState()
+    val weatherLoc by controller.store.weatherLocation.collectAsState()
+    val weatherStatus by controller.store.weatherStatus.collectAsState()
+    val worldClockCities by controller.store.worldClockCities.collectAsState()
+    val womensHealth by controller.store.womensHealth.collectAsState()
+    val taskReminders by controller.store.taskReminders.collectAsState()
     val access = rememberNotificationAccess()
     val toast = rememberResultToast()
 
@@ -149,6 +192,19 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
 
         item {
             Group {
+                NavRow(
+                    icon = Icons.Outlined.WbSunny,
+                    title = "Weather",
+                    subtitle = when {
+                        !settings.weatherEnabled -> "Off"
+                        weatherStatus?.locationName?.isNotBlank() == true ->
+                            "${weatherStatus!!.locationName} · ${weatherStatus!!.tempC}°C · ${weatherStatus!!.conditionLabel}"
+                        weatherLoc != null -> weatherLoc!!.name
+                        else -> "Auto-detects city on sync"
+                    },
+                    onClick = { onNavigate(SettingsPage.WEATHER) }
+                )
+                Divider()
                 NavRow(
                     icon = Icons.Outlined.Notifications,
                     title = "Notifications & calls",
@@ -187,6 +243,27 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     title = "Workouts on the watch",
                     subtitle = sports?.let { "${it.size} workouts" } ?: "Not arranged from this phone",
                     onClick = { onNavigate(SettingsPage.WORKOUTS) }
+                )
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.Public,
+                    title = "World clock",
+                    subtitle = when {
+                        !controller.store.worldClockManaged -> "Add cities to show on watch"
+                        worldClockCities.isEmpty() -> "No cities added"
+                        else -> "${worldClockCities.size} ${if (worldClockCities.size == 1) "city" else "cities"} synced"
+                    },
+                    onClick = { onNavigate(SettingsPage.WORLD_CLOCK) }
+                )
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.CalendarMonth,
+                    title = "Women's health",
+                    subtitle = womensHealth?.let { cfg ->
+                        if (!cfg.enabled) "Off"
+                        else "${cfg.currentPhaseLabel()} · ${cfg.cycleLengthDays}-day cycle"
+                    } ?: "Period & cycle tracking",
+                    onClick = { onNavigate(SettingsPage.WOMENS_HEALTH) }
                 )
             }
         }
@@ -241,6 +318,17 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
         item { GroupTitle("Reminders") }
         item {
             Group {
+                NavRow(
+                    icon = Icons.Outlined.EventNote,
+                    title = "Reminders",
+                    subtitle = when {
+                        !controller.store.taskRemindersManaged -> "Schedule reminders on the watch"
+                        taskReminders.isEmpty() -> "No reminders"
+                        else -> "${taskReminders.count { it.enabled }} active of ${taskReminders.size}"
+                    },
+                    onClick = { onNavigate(SettingsPage.REMINDERS) }
+                )
+                Divider()
                 ReminderRows(
                     title = "Move reminder",
                     subtitle = "Nudge after sitting still",
@@ -875,5 +963,749 @@ private fun SecondaryButton(text: String, icon: ImageVector? = null, enabled: Bo
             Spacer(Modifier.width(6.dp))
         }
         Text(text, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = color)
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Weather
+// ----------------------------------------------------------------------------------------
+
+@Composable
+private fun WeatherSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val settings by controller.store.settings.collectAsState()
+    val location by controller.store.weatherLocation.collectAsState()
+    val status by controller.store.weatherStatus.collectAsState()
+    val scope = rememberCoroutineScope()
+    val toast = rememberResultToast()
+
+    var syncing by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<WeatherLocation>>(emptyList()) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+
+    SettingsList(title = "Weather", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+
+        item {
+            Group {
+                ToggleRow(
+                    title = "Weather on watch",
+                    subtitle = "Syncs current weather, 7-day forecast, 24h outlook, and sunrise/sunset",
+                    value = settings.weatherEnabled
+                ) { controller.setWeatherEnabled(it, toast) }
+            }
+        }
+
+        item {
+            Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    location?.let { "${it.name}${if (it.subtitle.isNotBlank()) " · ${it.subtitle}" else ""}" } ?: "City not set yet (auto-detect on sync)",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = CmfOnSurface
+                )
+                status?.let { s ->
+                    if (s.locationName.isNotBlank()) {
+                        Text(
+                            "${s.tempC}°C · ${s.conditionLabel} (H ${s.maxTempC}° / L ${s.minTempC}°)",
+                            fontFamily = InterFontFamily,
+                            fontSize = 14.sp,
+                            color = CmfOnSurfaceVariant
+                        )
+                    }
+                    s.error?.let { err ->
+                        Text(err, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfError)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton(
+                        text = if (syncing) "Syncing…" else "Sync now",
+                        icon = Icons.Outlined.Refresh,
+                        enabled = connected && !syncing
+                    ) {
+                        syncing = true
+                        controller.syncWeatherNow { ok ->
+                            syncing = false
+                            if (ok) Toast.makeText(context, "Weather sent to watch", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    SecondaryButton(
+                        text = "Auto-detect",
+                        icon = Icons.Outlined.MyLocation,
+                        enabled = !syncing
+                    ) {
+                        syncing = true
+                        controller.setWeatherLocation(null) {
+                            syncing = false
+                            toast(it)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { GroupTitle("Choose city") }
+        item {
+            Column(Modifier.fillMaxWidth().cmfCard().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(CmfPillShape)
+                        .background(CmfSurfaceLowest)
+                        .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (query.isEmpty()) Text("Search city name (e.g. Bengaluru)", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                            cursorBrush = SolidColor(CmfPrimaryContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (searching) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CmfPrimaryContainer)
+                    } else {
+                        TextButton(
+                            enabled = query.trim().length >= 2,
+                            onClick = {
+                                searching = true
+                                searchError = null
+                                scope.launch {
+                                    runCatching { WeatherSync.searchCities(query) }
+                                        .onSuccess {
+                                            searchResults = it
+                                            if (it.isEmpty()) searchError = "No matching cities found."
+                                        }
+                                        .onFailure { searchError = "Search failed. Check internet connection." }
+                                    searching = false
+                                }
+                            }
+                        ) { Text("Search") }
+                    }
+                }
+                searchError?.let { Text(it, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfError) }
+                searchResults.forEachIndexed { idx, city ->
+                    if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.35f)))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                syncing = true
+                                controller.setWeatherLocation(city) { ok ->
+                                    syncing = false
+                                    if (ok) Toast.makeText(context, "Weather set to ${city.name}", Toast.LENGTH_SHORT).show()
+                                    else toast(false)
+                                }
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(city.name, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                            if (city.subtitle.isNotBlank()) {
+                                Text(city.subtitle, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                            }
+                        }
+                        if (location?.name == city.name && location?.latitude == city.latitude) {
+                            Text("Selected", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Footnote("Forecast and air quality data provided by Open-Meteo.") }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// World clock
+// ----------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorldClockSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val selectedIds by controller.store.worldClockCities.collectAsState()
+    val toast = rememberResultToast()
+    val is24h = DateFormat.is24HourFormat(context)
+    val now = remember(selectedIds) { Instant.now() }
+
+    var query by remember { mutableStateOf("") }
+    val filteredCities = remember(query) { WorldClockCatalog.search(query) }
+    val popular = remember { WorldClockCatalog.popularCities() }
+
+    fun save(ids: List<Int>) = controller.saveWorldClockCities(ids, toast)
+
+    SettingsList(title = "World clock", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+        item {
+            Footnote(
+                "Cities you add here sync to your watch's World Clock app (up to ${WatchCommands.MAX_WORLD_CLOCK_CITIES} cities) " +
+                    "along with local daylight-saving rules."
+            )
+        }
+
+        if (selectedIds.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().cmfCard().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        "No world clock cities added yet",
+                        fontFamily = InterFontFamily,
+                        fontSize = 14.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            item { GroupTitle("On your watch (${selectedIds.size}/${WatchCommands.MAX_WORLD_CLOCK_CITIES})") }
+            items(selectedIds.size) { idx ->
+                val city = WorldClockCatalog.byId(selectedIds[idx]) ?: return@items
+                Row(
+                    Modifier.fillMaxWidth().cmfCard().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(city.name, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
+                        Text(
+                            WorldClockCatalog.formatRelativeOffset(city, now),
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            color = CmfOnSurfaceVariant
+                        )
+                    }
+                    Text(
+                        WorldClockCatalog.formatLocalTime(city, is24h, now),
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = CmfPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (idx > 0) {
+                        Icon(
+                            Icons.Outlined.KeyboardArrowUp,
+                            contentDescription = "Move up",
+                            tint = CmfOnSurfaceVariant,
+                            modifier = Modifier.size(34.dp).clip(CircleShape).clickable {
+                                val next = selectedIds.toMutableList()
+                                next[idx] = next[idx - 1].also { next[idx - 1] = next[idx] }
+                                save(next)
+                            }.padding(6.dp)
+                        )
+                    }
+                    if (idx < selectedIds.lastIndex) {
+                        Icon(
+                            Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Move down",
+                            tint = CmfOnSurfaceVariant,
+                            modifier = Modifier.size(34.dp).clip(CircleShape).clickable {
+                                val next = selectedIds.toMutableList()
+                                next[idx] = next[idx + 1].also { next[idx + 1] = next[idx] }
+                                save(next)
+                            }.padding(6.dp)
+                        )
+                    }
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = "Remove city",
+                        tint = CmfOnSurfaceVariant,
+                        modifier = Modifier.size(34.dp).clip(CircleShape).clickable {
+                            save(selectedIds.filterNot { it == city.id })
+                        }.padding(6.dp)
+                    )
+                }
+            }
+        }
+
+        item { GroupTitle("Quick add") }
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                popular.forEach { city ->
+                    val added = city.id in selectedIds
+                    Row(
+                        Modifier
+                            .clip(CmfPillShape)
+                            .background(if (added) CmfPrimaryContainer.copy(alpha = 0.14f) else CmfSurfaceLowest)
+                            .border(1.dp, if (added) CmfPrimaryContainer else CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                            .clickable {
+                                if (added) save(selectedIds - city.id)
+                                else if (selectedIds.size < WatchCommands.MAX_WORLD_CLOCK_CITIES) save(selectedIds + city.id)
+                                else Toast.makeText(context, "Maximum 20 cities on watch.", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (added) {
+                            Icon(Icons.Outlined.Check, null, tint = CmfPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            city.name,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = if (added) CmfPrimary else CmfOnSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        item { GroupTitle("All cities (${filteredCities.size})") }
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CmfPillShape)
+                    .background(CmfSurfaceLowest)
+                    .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) Text("Filter 125 watch cities (e.g. Tokyo)", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                        cursorBrush = SolidColor(CmfPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        items(filteredCities, key = { it.id }) { city ->
+            val added = city.id in selectedIds
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CmfSurfaceLowest)
+                    .clickable {
+                        if (added) {
+                            save(selectedIds - city.id)
+                        } else if (selectedIds.size < WatchCommands.MAX_WORLD_CLOCK_CITIES) {
+                            save(selectedIds + city.id)
+                        } else {
+                            Toast.makeText(context, "Maximum 20 cities on watch.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(city.name, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                    Text(
+                        "${WorldClockCatalog.formatLocalTime(city, is24h, now)} · ${WorldClockCatalog.formatRelativeOffset(city, now)}",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                if (added) {
+                    Text("Added", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
+                } else {
+                    Icon(Icons.Outlined.Add, contentDescription = "Add city", tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Event / To-Do reminders (0x9072)
+// ----------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val reminders by controller.store.taskReminders.collectAsState()
+    val toast = rememberResultToast()
+    val is24h = DateFormat.is24HourFormat(context)
+    val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
+    val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
+
+    var editing by remember { mutableStateOf<WatchTaskReminder?>(null) }
+
+    fun save(list: List<WatchTaskReminder>) = controller.saveTaskReminders(list, toast)
+
+    fun openDatePicker(initial: LocalDate, onPicked: (LocalDate) -> Unit) {
+        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+    }
+
+    fun openTimePicker(h: Int, m: Int, onPicked: (Int, Int) -> Unit) {
+        TimePickerDialog(context, { _, nh, nm -> onPicked(nh, nm) }, h, m, is24h).show()
+    }
+
+    editing?.let { draft ->
+        var title by remember(draft.id) { mutableStateOf(draft.title) }
+        var day by remember(draft.id) { mutableStateOf(LocalDate.ofEpochDay(draft.epochDay)) }
+        var hour by remember(draft.id) { mutableStateOf(draft.hour) }
+        var minute by remember(draft.id) { mutableStateOf(draft.minute) }
+        var repeatMode by remember(draft.id) { mutableStateOf(draft.repeatMode) }
+        var daysMask by remember(draft.id) { mutableStateOf(draft.repeatDaysMask) }
+
+        val repeatOptions = listOf(
+            WatchCommands.ReminderRepeat.ONCE to "Once",
+            WatchCommands.ReminderRepeat.DAILY to "Daily",
+            WatchCommands.ReminderRepeat.WEEKLY to "Weekly",
+            WatchCommands.ReminderRepeat.MONTHLY to "Monthly",
+            WatchCommands.ReminderRepeat.YEARLY to "Yearly",
+            WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS to "Custom"
+        )
+
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text(if (reminders.any { it.id == draft.id }) "Edit reminder" else "New reminder", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CmfSurfaceLow)
+                            .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        if (title.isEmpty()) Text("What do you want to be reminded of?", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                        BasicTextField(
+                            value = title,
+                            onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= WatchCommands.MAX_TASK_REMINDER_BYTES) title = it },
+                            maxLines = 3,
+                            textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                            cursorBrush = SolidColor(CmfPrimaryContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(day.format(dateFormat)) {
+                            openDatePicker(day) { day = it }
+                        }
+                        SecondaryButton(LocalTime.of(hour, minute).format(timeFormat)) {
+                            openTimePicker(hour, minute) { nh, nm -> hour = nh; minute = nm }
+                        }
+                    }
+                    Text("Repeat", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        repeatOptions.forEach { (mode, label) ->
+                            val selected = repeatMode == mode
+                            Box(
+                                Modifier
+                                    .clip(CmfPillShape)
+                                    .background(if (selected) CmfPrimaryContainer else CmfSurfaceLow)
+                                    .clickable { repeatMode = mode }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(label, fontFamily = InterFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else CmfOnSurfaceVariant)
+                            }
+                        }
+                    }
+                    if (repeatMode == WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DAY_LABELS.forEach { (label, bit) ->
+                                val on = daysMask and bit != 0
+                                Box(
+                                    Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(if (on) CmfPrimaryContainer else CmfSurfaceLow)
+                                        .clickable { daysMask = daysMask xor bit },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = title.trim().isNotEmpty(),
+                    onClick = {
+                        val updated = draft.copy(
+                            title = title.trim(),
+                            epochDay = day.toEpochDay(),
+                            hour = hour,
+                            minute = minute,
+                            repeatMode = repeatMode,
+                            repeatDaysMask = if (repeatMode == WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS) daysMask else 0
+                        )
+                        val exists = reminders.any { it.id == updated.id }
+                        save(if (exists) reminders.map { if (it.id == updated.id) updated else it } else reminders + updated)
+                        editing = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    SettingsList(title = "Reminders", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+        item {
+            Footnote(
+                "These sync directly to your watch's Reminders app (up to ${WatchCommands.MAX_TASK_REMINDERS} reminders). " +
+                    "Saving replaces the reminder list on the watch."
+            )
+        }
+        if (reminders.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().cmfCard().padding(28.dp), contentAlignment = Alignment.Center) {
+                    Text("No reminders yet", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                }
+            }
+        }
+        items(reminders, key = { it.id }) { item ->
+            val date = LocalDate.ofEpochDay(item.epochDay)
+            val time = LocalTime.of(item.hour.coerceIn(0, 23), item.minute.coerceIn(0, 59))
+            val repeatLabel = when (item.repeatMode) {
+                WatchCommands.ReminderRepeat.DAILY -> "Daily"
+                WatchCommands.ReminderRepeat.WEEKLY -> "Weekly"
+                WatchCommands.ReminderRepeat.MONTHLY -> "Monthly"
+                WatchCommands.ReminderRepeat.YEARLY -> "Yearly"
+                WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS -> repeatSummary(item.repeatDaysMask)
+                else -> "Once"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .cmfCard()
+                    .clickable { editing = item }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        item.title,
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = if (item.enabled) CmfOnSurface else CmfOnSurfaceVariant
+                    )
+                    Text(
+                        "${date.format(dateFormat)} · ${time.format(timeFormat)} · $repeatLabel",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "Delete reminder",
+                    tint = CmfOnSurfaceVariant,
+                    modifier = Modifier.size(38.dp).clip(CircleShape).clickable {
+                        save(reminders.filterNot { it.id == item.id })
+                    }.padding(8.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                CmfSwitch(item.enabled) { on ->
+                    save(reminders.map { if (it.id == item.id) it.copy(enabled = on) else it })
+                }
+            }
+        }
+        item {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (reminders.size < WatchCommands.MAX_TASK_REMINDERS) {
+                    SecondaryButton("Add reminder", icon = Icons.Outlined.Add) {
+                        val nextId = ((1..255).firstOrNull { cand -> reminders.none { it.id == cand } }) ?: (reminders.size + 1)
+                        val nowTime = LocalTime.now().plusHours(1)
+                        editing = WatchTaskReminder(
+                            id = nextId,
+                            title = "",
+                            epochDay = LocalDate.now().toEpochDay(),
+                            hour = nowTime.hour,
+                            minute = 0
+                        )
+                    }
+                } else {
+                    Footnote("Maximum ${WatchCommands.MAX_TASK_REMINDERS} reminders reached.")
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Women's health / cycle tracking (0x9071)
+// ----------------------------------------------------------------------------------------
+
+@Composable
+private fun WomensHealthSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val saved by controller.store.womensHealth.collectAsState()
+    val toast = rememberResultToast()
+
+    val config = saved ?: WomensHealthConfig(enabled = false)
+    val startDate = LocalDate.ofEpochDay(config.lastPeriodStartEpochDay)
+    val endDate = config.markEndEpochDay?.let(LocalDate::ofEpochDay)
+    val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
+
+    fun save(next: WomensHealthConfig) = controller.saveWomensHealth(next, toast)
+
+    fun pickDate(initial: LocalDate, onPicked: (LocalDate) -> Unit) {
+        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+    }
+
+    SettingsList(title = "Women's health", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+
+        item {
+            val today = LocalDate.now()
+            val nextPeriod = config.nextPeriodStartDate(today)
+            val daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, nextPeriod).toInt().coerceAtLeast(0)
+            Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (saved != null && config.enabled) config.currentPhaseLabel(today) else "Set up cycle tracking",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    color = CmfOnSurface
+                )
+                Text(
+                    if (saved != null && config.enabled) {
+                        "Last period started ${startDate.format(dateFmt)}" +
+                            (endDate?.let { " (ended ${it.format(dateFmt)})" } ?: "") +
+                            " · Next expected ${nextPeriod.format(dateFmt)} (in $daysUntil d)"
+                    } else {
+                        "Enter your last period start date and cycle length so the watch's Women's Health app can display cycle predictions and reminders."
+                    },
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("Log start today") {
+                        save(
+                            config.copy(
+                                enabled = true,
+                                lastPeriodStartEpochDay = today.toEpochDay(),
+                                markEndEpochDay = null
+                            )
+                        )
+                    }
+                    SecondaryButton("Pick start date") {
+                        pickDate(startDate) { picked ->
+                            save(
+                                config.copy(
+                                    enabled = true,
+                                    lastPeriodStartEpochDay = picked.toEpochDay(),
+                                    markEndEpochDay = config.markEndEpochDay?.takeIf { it >= picked.toEpochDay() }
+                                )
+                            )
+                        }
+                    }
+                }
+                if (saved != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(if (endDate != null) "End: ${endDate.format(dateFmt)}" else "Log period end") {
+                            pickDate(endDate ?: startDate.plusDays((config.periodLengthDays - 1).coerceAtLeast(1).toLong())) { picked ->
+                                val clamped = if (picked.isBefore(startDate)) startDate else picked
+                                save(config.copy(enabled = true, markEndEpochDay = clamped.toEpochDay()))
+                            }
+                        }
+                        if (endDate != null) {
+                            SecondaryButton("Clear end") {
+                                save(config.copy(markEndEpochDay = null))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { GroupTitle("Cycle settings") }
+        item {
+            Group {
+                ToggleRow(
+                    title = "Enable on watch",
+                    subtitle = "Sync predictions and cycle calendar to the watch",
+                    value = config.enabled
+                ) { save(config.copy(enabled = it)) }
+                Divider()
+                ChoiceRow(
+                    title = "Period length",
+                    subtitle = "Typical number of bleeding days",
+                    options = (2..10).toList(),
+                    selected = config.periodLengthDays,
+                    label = { "$it days" }
+                ) { save(config.copy(enabled = true, periodLengthDays = it)) }
+                Divider()
+                ChoiceRow(
+                    title = "Cycle length",
+                    subtitle = "Days from the start of one period to the next",
+                    options = listOf(21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 38, 40),
+                    selected = config.cycleLengthDays,
+                    label = { "$it days" }
+                ) { save(config.copy(enabled = true, cycleLengthDays = it)) }
+            }
+        }
+
+        item { GroupTitle("Watch notifications") }
+        item {
+            val dayBeforeLabel: (Int) -> String = { if (it == 0) "On the day" else "$it day${if (it == 1) "" else "s"} before" }
+            val dayOptions = listOf(0, 1, 2, 3, 5)
+            Group {
+                ToggleRow(
+                    title = "Cycle alerts on watch",
+                    subtitle = "Show reminders directly on your wrist",
+                    value = config.notificationsEnabled
+                ) { save(config.copy(enabled = true, notificationsEnabled = it)) }
+                if (config.notificationsEnabled) {
+                    Divider()
+                    ToggleRow("Period start reminder", null, config.periodStartAlert) {
+                        save(config.copy(enabled = true, periodStartAlert = it))
+                    }
+                    if (config.periodStartAlert) {
+                        ChoiceRow("Remind before period", null, dayOptions, config.periodStartDaysBefore, dayBeforeLabel, indent = true) {
+                            save(config.copy(enabled = true, periodStartDaysBefore = it))
+                        }
+                    }
+                    Divider()
+                    ToggleRow("Ovulation day reminder", null, config.ovulationAlert) {
+                        save(config.copy(enabled = true, ovulationAlert = it))
+                    }
+                    if (config.ovulationAlert) {
+                        ChoiceRow("Remind before ovulation", null, dayOptions, config.ovulationDaysBefore, dayBeforeLabel, indent = true) {
+                            save(config.copy(enabled = true, ovulationDaysBefore = it))
+                        }
+                    }
+                    Divider()
+                    ToggleRow("Fertile window reminder", null, config.fertileWindowAlert) {
+                        save(config.copy(enabled = true, fertileWindowAlert = it))
+                    }
+                    if (config.fertileWindowAlert) {
+                        ChoiceRow("Remind before fertile window", null, dayOptions, config.fertileWindowDaysBefore, dayBeforeLabel, indent = true) {
+                            save(config.copy(enabled = true, fertileWindowDaysBefore = it))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

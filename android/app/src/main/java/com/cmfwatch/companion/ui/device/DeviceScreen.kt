@@ -264,7 +264,7 @@ fun DeviceScreen(
 
     if (showWatchFaces) {
         WatchFaceManagerDialog(
-            canInstall = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
+            canInstall = ready,
             onDismiss = { showWatchFaces = false },
             onFlashWatchface = onFlashWatchface
         )

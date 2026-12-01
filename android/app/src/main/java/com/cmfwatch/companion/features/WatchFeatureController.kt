@@ -6,10 +6,13 @@ import android.util.Log
 import com.cmfwatch.companion.ble.CmfBleManager
 import com.cmfwatch.companion.ble.WatchCommands
 import com.cmfwatch.companion.ble.WatchEvent
+import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.storage.UserGoalStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,7 +31,9 @@ class WatchFeatureController private constructor(context: Context) {
     val store = WatchSettingsStore.getInstance(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sendLock = Mutex()
+    private val weatherMutex = Mutex()
     @Volatile private var started = false
+    @Volatile private var cachedWeather: Pair<WeatherLocation, WeatherSnapshot>? = null
 
     fun start() {
         if (started) return
@@ -40,6 +45,14 @@ class WatchFeatureController private constructor(context: Context) {
                     is WatchEvent.FindPhone ->
                         if (event.start) FindPhoneRinger.start(app) else FindPhoneRinger.stop(app)
                     is WatchEvent.MusicButton -> MediaBridge.onWatchButton(app, event.code)
+                }
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(WEATHER_REFRESH_MS)
+                if (store.settings.value.weatherEnabled && ble.connectionState.value.isReady()) {
+                    runCatching { pushWeather(forceRefresh = true) }
                 }
             }
         }
@@ -90,7 +103,14 @@ class WatchFeatureController private constructor(context: Context) {
         if (store.alarmsManaged) send(WatchCommands.ALARMS, WatchCommands.alarms(store.alarms.value.map { it.toSpec() }), "alarms")
         if (store.contactsManaged) pushContacts()
         store.sports.value?.let { send(WatchCommands.SPORTS, WatchCommands.sports(it), "sports") }
+        if (store.worldClockManaged) pushWorldClock(store.worldClockCities.value)
+        store.womensHealth.value?.let { pushWomensHealth(it) }
+        if (store.taskRemindersManaged) pushTaskReminders(store.taskReminders.value)
+        MediaBridge.start(app)
         MediaBridge.pushCurrent(app)
+        if (s.weatherEnabled) {
+            scope.launch { runCatching { pushWeather(forceRefresh = false) } }
+        }
     }
 
     private suspend fun pushUnits(metric: Boolean): Boolean {
@@ -193,8 +213,122 @@ class WatchFeatureController private constructor(context: Context) {
         launchSend(onResult) { send(WatchCommands.SPORTS, WatchCommands.sports(store.sports.value.orEmpty()), "sports") }
     }
 
+    private suspend fun pushWorldClock(cityIds: List<Int>): Boolean {
+        val listSent = send(WatchCommands.WORLD_CLOCK, WatchCommands.worldClock(cityIds), "world clock")
+        val dstSpecs = cityIds.mapNotNull { WorldClockCatalog.byId(it)?.let(WorldClockCatalog::computeDstSpec) }
+        val dstSent = send(WatchCommands.WORLD_CLOCK_DST, WatchCommands.worldClockDst(dstSpecs), "world clock dst")
+        return listSent && dstSent
+    }
+
+    fun saveWorldClockCities(cityIds: List<Int>, onResult: (Boolean) -> Unit = {}) {
+        store.saveWorldClockCities(cityIds)
+        launchSend(onResult) { pushWorldClock(store.worldClockCities.value) }
+    }
+
+    private suspend fun pushWomensHealth(config: WomensHealthConfig): Boolean =
+        send(WatchCommands.FEMALE_CYCLE, WatchCommands.femaleCycle(config.toSpec()), "women's health")
+
+    fun saveWomensHealth(config: WomensHealthConfig, onResult: (Boolean) -> Unit = {}) {
+        store.saveWomensHealth(config)
+        launchSend(onResult) { pushWomensHealth(config) }
+    }
+
+    fun clearWomensHealth(onResult: (Boolean) -> Unit = {}) {
+        val disabled = (store.womensHealth.value ?: WomensHealthConfig(enabled = false)).copy(
+            enabled = false,
+            notificationsEnabled = false
+        )
+        store.saveWomensHealth(disabled)
+        launchSend(onResult) { pushWomensHealth(disabled) }
+    }
+
+    private suspend fun pushTaskReminders(list: List<WatchTaskReminder>): Boolean =
+        send(WatchCommands.TASK_REMINDER, WatchCommands.taskReminders(list.map { it.toSpec() }), "task reminders")
+
+    fun saveTaskReminders(list: List<WatchTaskReminder>, onResult: (Boolean) -> Unit = {}) {
+        store.saveTaskReminders(list)
+        launchSend(onResult) { pushTaskReminders(store.taskReminders.value) }
+    }
+
+    fun setWeatherEnabled(on: Boolean, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(weatherEnabled = on) }
+        if (on) launchSend(onResult) { pushWeather(forceRefresh = false) } else onResult(true)
+    }
+
+    fun setWeatherLocation(location: WeatherLocation?, onResult: (Boolean) -> Unit = {}) {
+        store.saveWeatherLocation(location)
+        cachedWeather = null
+        if (store.settings.value.weatherEnabled) {
+            launchSend(onResult) { pushWeather(forceRefresh = true) }
+        } else {
+            onResult(true)
+        }
+    }
+
+    fun syncWeatherNow(onResult: (Boolean) -> Unit = {}) {
+        launchSend(onResult) { pushWeather(forceRefresh = true) }
+    }
+
+    private suspend fun pushWeather(forceRefresh: Boolean): Boolean = weatherMutex.withLock {
+        val loc = store.weatherLocation.value ?: WeatherSync.detectCityByIp()?.also {
+            store.saveWeatherLocation(it)
+            Log.i(TAG, "Auto-detected weather city: ${it.name} (${it.latitude}, ${it.longitude})")
+        }
+        if (loc == null) {
+            store.saveWeatherStatus(
+                WeatherStatus(
+                    locationName = "",
+                    tempC = 0,
+                    maxTempC = 0,
+                    minTempC = 0,
+                    conditionLabel = "",
+                    updatedAtMs = System.currentTimeMillis(),
+                    error = "Couldn't detect city automatically. Pick your city below."
+                )
+            )
+            return@withLock false
+        }
+
+        val now = System.currentTimeMillis()
+        val cached = cachedWeather?.takeIf { (cLoc, snap) ->
+            !forceRefresh &&
+                cLoc.latitude == loc.latitude &&
+                cLoc.longitude == loc.longitude &&
+                now - snap.status.updatedAtMs < WEATHER_CACHE_MS
+        }?.second
+
+        val snapshot = cached ?: runCatching { WeatherSync.fetch(loc) }.getOrElse { e ->
+            Log.w(TAG, "Weather fetch failed: ${e.message}")
+            val prev = store.weatherStatus.value
+            store.saveWeatherStatus(
+                WeatherStatus(
+                    locationName = loc.name,
+                    tempC = prev?.tempC ?: 0,
+                    maxTempC = prev?.maxTempC ?: 0,
+                    minTempC = prev?.minTempC ?: 0,
+                    conditionLabel = prev?.conditionLabel ?: "",
+                    updatedAtMs = now,
+                    error = "Couldn't fetch weather: ${e.message ?: "check internet"}"
+                )
+            )
+            return@withLock false
+        }
+
+        cachedWeather = loc to snapshot
+        val ok = send(WatchCommands.WEATHER, snapshot.payload, "weather")
+        store.saveWeatherStatus(
+            if (ok) snapshot.status else snapshot.status.copy(error = "Watch isn't connected right now.")
+        )
+        if (ok) {
+            Log.i(TAG, "Weather synced to watch: ${loc.name} ${snapshot.status.tempC}°C (${snapshot.status.conditionLabel})")
+        }
+        return@withLock ok
+    }
+
     companion object {
         private const val TAG = "WatchFeatures"
+        private const val WEATHER_CACHE_MS = 30 * 60 * 1000L
+        private const val WEATHER_REFRESH_MS = 60 * 60 * 1000L
 
         /** Default metric/imperial guess from the phone's region, used only to pre-select the UI. */
         fun regionUsesMetric(): Boolean = Locale.getDefault().country.uppercase(Locale.ROOT) !in setOf("US", "LR", "MM")

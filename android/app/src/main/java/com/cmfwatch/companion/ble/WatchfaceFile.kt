@@ -34,17 +34,66 @@ object WatchfaceFile {
     }
 
     /**
-     * Minimal valid Watch Pro 2 `.bin` payload used as filler when deleting a watch face (`newId = 0`).
-     * Passing a valid header and matching trailer avoids sending all-zero garbage if the watch inspects it.
+     * Checks that a Watch Pro 2 `.bin` has no Watch 3 Pro graphics formats (A8/ETC2) or
+     * unsupported procedural widgets (`0x82` type > 3), which boot-loop a Watch Pro 2.
+     * Returns null when safe/compatible, or a user-facing reason if unsafe.
+     */
+    /**
+     * Checks that a `.bin` file is structurally sound and compatible with the Watch Pro 2
+     * before flashing (matching `fmctools/companion` + `fmctools/fmc` `compat.ts`).
+     */
+    fun checkPro2Compat(data: ByteArray): String? = WatchfaceFit.checkPro2Compat(data)
+
+    /**
+     * Minimal valid Watch Pro 2 `.bin` container used as filler when deleting a watch face (`newId = 0`).
+     * Includes a valid header, empty `0x20`/`0x21` scene TLV, raw CRC32, and matching 36-byte footer.
      */
     fun deleteFiller(size: Int = 4096): ByteArray {
-        require(size >= 64)
+        require(size >= 80)
         return ByteArray(size).also { b ->
             b[4] = 1
-            val tag = "delete".toByteArray(Charsets.UTF_8)
-            tag.copyInto(b, 8)
-            tag.copyInto(b, size - 28)
+            "delete".toByteArray(Charsets.UTF_8).copyInto(b, 8)
+            putU32Le(b, 0x18, (size - 36).toLong())
+            putU32Le(b, 0x1C, 0L)
+            putU32Le(b, 0x20, 0L)
+            // Empty scene TLV: root 0x20 (len 3) -> main 0x21 (len 0)
+            b[36] = 0x20
+            b[37] = 0x03
+            b[38] = 0x00
+            b[39] = 0x21
+            b[40] = 0x00
+            b[41] = 0x00
+            val crcTree = rawCrc32(b, 4, size - 36)
+            putU32Le(b, 0x00, crcTree)
+            b.copyInto(b, destinationOffset = size - 36, startIndex = 0, endIndex = 36)
         }
+    }
+
+    private fun u16le(data: ByteArray, offset: Int): Int =
+        (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun u32le(data: ByteArray, offset: Int): Long =
+        (data[offset].toLong() and 0xFF) or
+            ((data[offset + 1].toLong() and 0xFF) shl 8) or
+            ((data[offset + 2].toLong() and 0xFF) shl 16) or
+            ((data[offset + 3].toLong() and 0xFF) shl 24)
+
+    private fun putU32Le(data: ByteArray, offset: Int, value: Long) {
+        data[offset] = (value and 0xFF).toByte()
+        data[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        data[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+        data[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+    }
+
+    private fun rawCrc32(data: ByteArray, from: Int, to: Int): Long {
+        var crc = 0L
+        for (i in from until to) {
+            crc = crc xor (data[i].toLong() and 0xFF)
+            repeat(8) {
+                crc = if ((crc and 1L) != 0L) (crc ushr 1) xor 0xEDB88320L else crc ushr 1
+            }
+        }
+        return crc and 0xFFFFFFFFL
     }
 
     private fun cString(data: ByteArray, offset: Int): String? {
@@ -66,23 +115,34 @@ object WatchfaceFile {
 object WatchfaceInventory {
 
     data class Parsed(
+        val activeIndex: Int,
         val totalCount: Int,
         val capacity: Int,
-        val ids: List<Int>
+        val ids: List<Int>,
+        val rawIds: List<Int> = ids
     )
 
     fun parse(payload: ByteArray): Parsed? {
         if (payload.size < 4) return null
+        val activeIndex = payload[1].toInt() and 0xFF
         val totalCount = payload[2].toInt() and 0xFF
         val capacity = payload[3].toInt() and 0xFF
         val buffer = java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         buffer.position(4)
+        val rawIds = mutableListOf<Int>()
         val ids = mutableListOf<Int>()
         while (buffer.remaining() >= 4) {
             val id = buffer.int
+            rawIds += id
             if (id != -1 && id != 0) ids += id
         }
-        return Parsed(totalCount = totalCount, capacity = capacity, ids = ids)
+        return Parsed(
+            activeIndex = activeIndex,
+            totalCount = totalCount,
+            capacity = capacity,
+            ids = ids,
+            rawIds = rawIds
+        )
     }
 
     /**

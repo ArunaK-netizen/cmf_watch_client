@@ -166,7 +166,9 @@ class LocalTelemetryStore private constructor(context: Context) {
         getStandHoursToday()?.let { return it }
         val zone = ZoneId.systemDefault()
         val hourly = IntArray(24)
-        getStepIntervalsToday().forEach { hourly[it.timestamp.atZone(zone).hour] += it.steps }
+        com.cmfwatch.companion.domain.algorithms.StepAggregation
+            .toDeltas(getStepIntervalsToday(), zone)
+            .forEach { hourly[it.timestamp.atZone(zone).hour] += it.steps }
         return hourly.count { it >= 250 }
     }
 

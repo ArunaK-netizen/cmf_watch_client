@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Search
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.features.FmcCatalog
 import com.cmfwatch.companion.features.FmcFace
+import com.cmfwatch.companion.ui.components.CmfConfirmPopup
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfSegmented
@@ -112,7 +115,10 @@ fun WatchFaceGalleryScreen(
     LaunchedEffect(reload) {
         error = null
         runCatching { catalog.faces(refresh = reload > 0) }
-            .onSuccess { faces = it }
+            .onSuccess {
+                faces = it
+                com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).refreshKnownFaceNames()
+            }
             .onFailure { error = "Couldn't load the catalogue. Check your internet connection." }
     }
 
@@ -371,6 +377,7 @@ private fun FaceSheet(
                                 return@launch
                             }
                             state = GalleryInstall.Installing(0f)
+                            val cachedPreview = face.previewUrl?.let { catalog.image(it) }?.asAndroidBitmap()
                             val onDone: (Boolean) -> Unit = { ok ->
                                 state = if (ok) GalleryInstall.Done else GalleryInstall.Failed(ble.lastWatchfaceError ?: "The watch didn't accept this face. Keep the watch close and try again.")
                                 if (ok) scope.launch { catalog.countInstall(face) }
@@ -380,7 +387,9 @@ private fun FaceSheet(
                                 onProgress = { p -> state = GalleryInstall.Installing(p) },
                                 onComplete = onDone,
                                 replaceFaceId = chosenReplace,
-                                seed = face.id
+                                seed = face.id,
+                                previewBitmap = cachedPreview,
+                                displayName = face.name
                             )
                         }
                     }
@@ -490,22 +499,22 @@ private fun OnYourWatch(connected: Boolean) {
     }
 
     confirm?.let { face ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("Remove ${face.name}?", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
-            text = { Text("It's deleted from the watch and frees a slot for a new face. You can install it again later.", fontFamily = InterFontFamily, fontSize = 14.sp) },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirm = null
-                    removingId = face.id
-                    message = null
-                    ble.deleteWatchface(face.id) { ok, why ->
-                        removingId = null
-                        message = if (ok) "Removed ${face.name}." else why
-                    }
-                }) { Text("Remove", color = CmfError, fontWeight = FontWeight.Bold) }
+        CmfConfirmPopup(
+            title = "Remove ${face.name}?",
+            body = "Deletes this watch face from your watch to free up a dial slot. You can always install it again later.",
+            icon = Icons.Outlined.DeleteOutline,
+            confirmText = "Remove",
+            destructive = true,
+            onConfirm = {
+                confirm = null
+                removingId = face.id
+                message = null
+                ble.deleteWatchface(face.id) { ok, why ->
+                    removingId = null
+                    message = if (ok) "Removed ${face.name}." else why
+                }
             },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text("Cancel") } }
+            onDismiss = { confirm = null }
         )
     }
 }

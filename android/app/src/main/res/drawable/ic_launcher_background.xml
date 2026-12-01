@@ -4,7 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Deep matte charcoal background matching Nothing / CMF dark surface -->
     <path
-        android:fillColor="#000000"
+        android:fillColor="#111315"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle concentric depth glow -->
+    <path
+        android:fillColor="#191C21"
+        android:pathData="M54,54m-42,0a42,42 0 1,0 84,0a42,42 0 1,0 -84,0" />
 </vector>

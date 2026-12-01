@@ -12,6 +12,8 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+
 android {
     namespace = "com.cmfwatch.companion"
     compileSdk = 34
@@ -22,6 +24,8 @@ android {
         targetSdk = 34
         versionCode = 2
         versionName = "1.1.0"
+        buildConfigField("int", "CI_BUILD_NUMBER", ciBuildNumber.toString())
+        buildConfigField("String", "GITHUB_REPO", "\"ArunaK-netizen/cmf_watch_client\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -100,6 +104,8 @@ dependencies {
 
     // Pairing: scan the QR code shown on the watch (Google code scanner — no camera permission)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Optional Google Sign-In & Drive appDataFolder authorization for cloud backup
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     // Play services pulls in an old androidx.fragment; registerForActivityResult needs >= 1.3.
     implementation("androidx.fragment:fragment-ktx:1.8.2")
 

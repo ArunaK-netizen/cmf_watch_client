@@ -11,14 +11,12 @@ This project provides a complete ecosystem: a **native Android companion app** w
 
 ---
 
-## 📱 Screenshots
+## 📱 Showcase
 
 <p align="center">
-  <img src="docs/images/vitals_dashboard.png" width="31%" alt="Today Dashboard">
+  <img src="assets/high_grade_studio_production_product_render_and_3d_device_showcase_featuring.png" width="46%" alt="Today Dashboard Showcase">
   &nbsp;
-  <img src="docs/images/vitals_detail.png" width="31%" alt="Clinical Vitals & Sleep">
-  &nbsp;
-  <img src="docs/images/workout_sync.png" width="31%" alt="Workouts & Watch Sync">
+  <img src="assets/high_grade_studio_production_3d_product_showcase_mockup_render_featuring_the.png" width="46%" alt="Vitals & CMF Watch Pro 2 Hardware Showcase">
 </p>
 
 ---
@@ -26,13 +24,13 @@ This project provides a complete ecosystem: a **native Android companion app** w
 ## 🌟 Key Features
 
 ### 📱 Native Android Companion App (`android/`)
-- **Clinical Light Design System**: Clean off-white canvas with card-based surfaces, custom typography (Plus Jakarta Sans & Inter), and high-visibility status indicators.
-- **Activity Rings & Today View**: Real-time tracking of Move, Exercise, and Stand goals, Heart Rate (BPM), Sleep summary, and Daily Readiness scoring (e.g. 92 High).
-- **Clinical Vitals & Sleep Architecture**: Deep analysis of sleep stages (Deep, Core, REM, Awake), Sleep HRV (ms RMSSD), Respiratory rate, Skin temperature deviation, SpO₂ saturation, and VO₂ Max.
-- **Heart Rate & Variability Analysis**: Daily resting average, Dynamic Zone Analysis bar charts, Daily Floor, and Cardio Peak detection.
-- **Workouts & GPS Route Maps**: Weekly training volume, active session telemetry (pace, calories burned, duration), and verified outdoor run maps with elevation profiles.
-- **Device Management & BLE Sync**: Real-time CMF Watch Pro 2 BLE 5.3 connection status, firmware version, battery telemetry, haptic settings, and Find My Watch integration.
-- **Offline & Private**: Local-first storage powered by Android Room SQLite—zero mandatory cloud sync or third-party data tracking.
+- **Clinical Light Design System**: Clean off-white canvas with card-based surfaces, custom typography (Plus Jakarta Sans & Inter), custom popups & pickers, and adaptive/monochrome launcher icons.
+- **Activity Rings & Today View**: Real-time tracking of Move, Exercise, and Stand goals, Heart Rate (BPM), Sleep summary, and interactive metric breakdowns.
+- **Clinical Vitals & Sleep Architecture**: Deep analysis of sleep stages (Deep, Light, REM, Awake), Resting HR, SpO₂ saturation, Stress trends, and workout summaries synced directly from the watch.
+- **Live Watch Dial & Device Hub**: Compact front-facing CMF Watch Pro / Pro 2 / Watch 3 Pro bezel preview displaying your currently active watch face alongside battery, sync status, and firmware telemetry.
+- **Complete Watch Controls**: Weather (`0x906B` 7-day/24h forecast via Open-Meteo), World Clock (`0x906F`/`0x9083` with 125 watch cities), Women's Health cycle tracking (`0x9071`), Event Reminders (`0x9072`), notifications, calls, media controls, alarms, favourite contacts, workout ordering, and Find My Watch / Phone.
+- **Watch Face Gallery & Optimizer**: Browse & flash community watch faces from [fmc.tools](https://fmc.tools) or install local `.bin` files with built-in resource optimization and firmware safety checks.
+- **Optional Google Drive Backup & In-App Updates**: Privacy-first local storage by default, with optional private backup/restore to your own Google Drive (`drive.appdata`) and signed APK update prompts via GitHub Releases.
 
 ### 🐍 Python BLE Client & Protocol Engine (`cmf_watch_client/`)
 - **Direct GATT BLE Driver**: Local communication over custom GATT services via `Bleak`.
@@ -85,7 +83,7 @@ The Android app source is located in the [`android/`](android/) directory.
 
 #### Prerequisites
 - JDK 17+
-- Android SDK (API level 36 target, minimum API 26 / Android 8.0)
+- Android SDK (compile/target API 34, minimum API 26 / Android 8.0)
 
 #### Build and Install
 ```bash
@@ -192,9 +190,26 @@ pytest tests/
 
 ## 🔒 Security & Privacy
 
-- **100% Local Processing**: No personal data or health telemetry is uploaded to external third-party servers.
+- **Local-First Processing**: All watch telemetry stays on your phone by default; optional cloud backup saves directly to your own private Google Drive (`drive.appdata`), never third-party analytics servers.
 - **Sanitized Repositories**: Credentials, tokens, and hardware MAC addresses are kept out of git history.
 - See [SECURITY.md](SECURITY.md) for vulnerability reporting and security policies.
+
+---
+
+## 🙏 Credits & Acknowledgments
+
+This project stands on the shoulders of the open-source CMF / Nothing Watch reverse-engineering community:
+
+| Project / Contributor | Contribution | Link |
+|---|---|---|
+| **FMC Tools (`fmctools/fmc` & `fmctools/companion`)** | Community watch face catalog API (`fmc.tools`), `WatchfaceFit` `.bin` resource optimizer & firmware safety checks, `0x9055`/`0x9075` watch face transfer flow, and stock dial tables | [github.com/fmctools](https://github.com/fmctools) · [fmc.tools](https://fmc.tools) |
+| **`freethinkel/fmc_go`** | CMF Watch BLE protocol specification (`docs/cmf-protocol.md`), AT shell secret handshake, and payload encoders (weather `0x906B`, world clock `0x906F`/`0x9083`, cycle tracking `0x9071`, reminders `0x9072`, settings & telemetry) | [github.com/freethinkel/fmc_go](https://github.com/freethinkel/fmc_go) |
+| **`joshuapassos/CMF-Watch-Pro-2-BLE-Protocol`** | Initial GATT UUID layout, `0xF5` 11-byte framing, AES-128-CBC fixed IV cipher discovery, and dial authoring documentation | [github.com/joshuapassos/CMF-Watch-Pro-2-BLE-Protocol](https://github.com/joshuapassos/CMF-Watch-Pro-2-BLE-Protocol) |
+| **Gadgetbridge (`cmfwatchpro`)** | Open-source Android coordinator architecture, frame chunking, and watch telemetry reference | [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) |
+| **`whatotter/cmf-watch-firmware`** | ATS3089C Watch Pro 2 firmware analysis (`v1.0.0.73`) | [github.com/whatotter/cmf-watch-firmware](https://github.com/whatotter/cmf-watch-firmware) |
+| **ambraglow** | Nothing X companion app reverse-engineering research & methodology | [ambraglow.org](https://ambraglow.org/blog/nothing-x/a-look-into-the-nothing-x-smartwatch-app/) |
+| **Open-Meteo** | Free, API-keyless weather forecasting, geocoding, and air quality data | [open-meteo.com](https://open-meteo.com) |
+| **Nothing / CMF Community** | Testing, `.bin` watch faces, and hardware telemetry verification | [nothing.tech](https://nothing.tech/pages/product-data-information) |
 
 ---
 

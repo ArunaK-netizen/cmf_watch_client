@@ -79,7 +79,8 @@ class MainActivity : ComponentActivity() {
             onSyncNow = viewModel::triggerSync,
             onFindWatch = viewModel::findMyWatch,
             onSetStandHours = viewModel::setStandHours,
-            onFlashWatchface = viewModel::flashWatchface
+            onFlashWatchface = viewModel::flashWatchface,
+            onRefreshAfterRestore = viewModel::refreshAfterRestore
         )
 
         setContent {

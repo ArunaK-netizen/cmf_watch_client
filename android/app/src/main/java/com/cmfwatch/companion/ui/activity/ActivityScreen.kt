@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DirectionsBike
 import androidx.compose.material.icons.outlined.DirectionsRun
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.History
@@ -43,14 +44,11 @@ import androidx.compose.material.icons.outlined.Timelapse
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material.icons.outlined.WaterDrop
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +79,8 @@ import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.storage.UserGoals
 import com.cmfwatch.companion.ui.components.CmfAppHeader
+import com.cmfwatch.companion.ui.components.CmfDialogActions
+import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
@@ -127,6 +127,7 @@ private val OrangeGlow = Color(0x59FF5722)
 @Composable
 fun ActivityScreen(
     summary: DashboardSummary,
+    accountInitials: String? = null,
     onAvatarClick: () -> Unit = {},
     onOpenLiveWorkout: () -> Unit = {},
     onSyncNow: () -> Unit = {},
@@ -160,6 +161,7 @@ fun ActivityScreen(
         CmfAppHeader(
             connected = summary.connectionState.isCmfConnected(),
             battery = summary.deviceBatteryLevel,
+            accountInitials = accountInitials,
             onAvatarClick = onAvatarClick
         )
 
@@ -275,6 +277,8 @@ fun ActivityScreen(
             onSave = {
                 goalStore.saveGoals(it)
                 com.cmfwatch.companion.features.WatchFeatureController.getInstance(context).onGoalsChanged()
+                com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(context)
+                    .scheduleAutoBackup(minIntervalMs = 30_000L)
                 goals = it
                 showGoalDialog = false
             }
@@ -878,52 +882,22 @@ fun GoalSettingsDialog(
     var distInput by remember { mutableStateOf(currentGoals.distanceGoalKm.toString()) }
     var weeklyInput by remember { mutableStateOf(currentGoals.weeklyDistanceGoalKm.toString()) }
 
-    AlertDialog(
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = CmfPrimaryContainer,
+        unfocusedBorderColor = CmfOutlineVariant.copy(alpha = 0.55f),
+        focusedLabelColor = CmfPrimary,
+        cursorColor = CmfPrimaryContainer
+    )
+
+    CmfPopupDialog(
+        title = "Training goals",
+        subtitle = "Daily targets shown in your Activity Rings & watch",
+        icon = Icons.Outlined.EmojiEvents,
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Training goals",
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = CmfOnSurface
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = stepInput,
-                    onValueChange = { stepInput = it },
-                    label = { Text("Daily steps") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = calInput,
-                    onValueChange = { calInput = it },
-                    label = { Text("Daily calories (kcal)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = distInput,
-                    onValueChange = { distInput = it },
-                    label = { Text("Daily distance (km)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = weeklyInput,
-                    onValueChange = { weeklyInput = it },
-                    label = { Text("Weekly distance (km)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
+        footer = {
+            CmfDialogActions(
+                confirmText = "Save goals",
+                onConfirm = {
                     onSave(
                         currentGoals.copy(
                             stepGoal = stepInput.toIntOrNull() ?: currentGoals.stepGoal,
@@ -932,11 +906,59 @@ fun GoalSettingsDialog(
                             weeklyDistanceGoalKm = weeklyInput.toFloatOrNull() ?: currentGoals.weeklyDistanceGoalKm
                         )
                     )
-                }
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+                },
+                dismissText = "Cancel",
+                onDismiss = onDismiss
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = stepInput,
+                    onValueChange = { stepInput = it },
+                    label = { Text("Daily steps", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = calInput,
+                    onValueChange = { calInput = it },
+                    label = { Text("Calories (kcal)", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = distInput,
+                    onValueChange = { distInput = it },
+                    label = { Text("Daily (km)", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = weeklyInput,
+                    onValueChange = { weeklyInput = it },
+                    label = { Text("Weekly (km)", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
 }
 
 private data class DayBar(

@@ -106,7 +106,10 @@ data class DashboardSummary(
     val isScanning: Boolean = false,
     val deviceName: String? = null,
     val firmwareVersion: String? = null,
-    val isDeviceCharging: Boolean = false
+    val isDeviceCharging: Boolean = false,
+    val activeWatchfaceName: String? = null,
+    val activeWatchfaceGroup: String? = null,
+    val activeWatchfacePreviewPath: String? = null
 )
 
 /** True while the link is up and authenticated (including while a sync is running). */

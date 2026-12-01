@@ -44,9 +44,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,15 +57,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.backup.GoogleDriveBackupManager
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.ui.activity.ActiveWorkoutScreen
 import com.cmfwatch.companion.ui.activity.ActivityScreen
+import com.cmfwatch.companion.ui.components.AccountBackupPopup
+import com.cmfwatch.companion.ui.components.AppUpdatePopup
 import com.cmfwatch.companion.ui.device.DeviceScreen
 import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
@@ -83,6 +89,9 @@ import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import com.cmfwatch.companion.ui.vitals.Vital
 import com.cmfwatch.companion.ui.vitals.VitalDetailScreen
+import com.cmfwatch.companion.update.AppUpdateManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 
 enum class NavDestination(val label: String, val icon: ImageVector) {
@@ -107,7 +116,8 @@ data class AppActions(
     val onSyncNow: () -> Unit,
     val onFindWatch: ((Boolean) -> Unit) -> Unit,
     val onSetStandHours: (Int) -> Unit,
-    val onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit
+    val onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit,
+    val onRefreshAfterRestore: () -> Unit = {}
 )
 
 @Composable
@@ -127,6 +137,19 @@ fun AppNavigationShell(
     // The pairing flow stays up after pairing succeeds until the user taps Continue.
     var pairingFlowOpen by rememberSaveable { mutableStateOf(!summary.isPairedWithWatch) }
     var pairingDismissed by rememberSaveable { mutableStateOf(false) }
+    var showAccountPopup by rememberSaveable { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val updater = remember { AppUpdateManager.getInstance(context) }
+    val updateState by updater.state.collectAsState()
+    val driveManager = remember { GoogleDriveBackupManager.getInstance(context) }
+    val account by driveManager.account.collectAsState()
+
+    LaunchedEffect(Unit) {
+        delay(1_800)
+        updater.checkOnStartupIfNeeded()
+    }
 
     LaunchedEffect(summary.isPairedWithWatch) {
         if (!summary.isPairedWithWatch) {
@@ -266,6 +289,8 @@ fun AppNavigationShell(
                     destination = NavDestination.valueOf(target.removePrefix("tab:")),
                     summary = summary,
                     hasPermissions = hasPermissions,
+                    accountInitials = account?.initials,
+                    currentVersionLabel = updater.currentVersionLabel(),
                     actions = actions,
                     onNavigate = { currentDestination = it },
                     onOpenSleep = { isViewingSleepDetail = true },
@@ -277,6 +302,8 @@ fun AppNavigationShell(
                         settingsPage = SettingsPage.WOMENS_HEALTH
                     },
                     onOpenWatchFaces = { watchFacesOpen = true },
+                    onOpenAccount = { showAccountPopup = true },
+                    onCheckUpdates = { scope.launch { updater.checkManually() } },
                     onPair = {
                         pairingDismissed = false
                         pairingFlowOpen = true
@@ -299,6 +326,20 @@ fun AppNavigationShell(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+
+        if (showAccountPopup) {
+            AccountBackupPopup(
+                currentVersionLabel = updater.currentVersionLabel(),
+                onCheckUpdates = { scope.launch { updater.checkManually() } },
+                onDataRestored = actions.onRefreshAfterRestore,
+                onDismiss = { showAccountPopup = false }
+            )
+        }
+
+        AppUpdatePopup(
+            state = updateState,
+            updater = updater
+        )
     }
 }
 
@@ -316,6 +357,8 @@ private fun TabContent(
     destination: NavDestination,
     summary: DashboardSummary,
     hasPermissions: Boolean,
+    accountInitials: String?,
+    currentVersionLabel: String,
     actions: AppActions,
     onNavigate: (NavDestination) -> Unit,
     onOpenSleep: () -> Unit,
@@ -324,6 +367,8 @@ private fun TabContent(
     onOpenWatchSettings: () -> Unit,
     onOpenWomensHealth: () -> Unit,
     onOpenWatchFaces: () -> Unit,
+    onOpenAccount: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onPair: () -> Unit
 ) {
     val bannerVisible = summary.isPairedWithWatch && needsBanner(summary, hasPermissions)
@@ -342,6 +387,7 @@ private fun TabContent(
             when (destination) {
                 NavDestination.TODAY -> HomeScreen(
                     summary = summary,
+                    accountInitials = accountInitials,
                     onSyncNow = actions.onSyncNow,
                     onSetStandHours = actions.onSetStandHours,
                     onActivityClick = { onNavigate(NavDestination.WORKOUTS) },
@@ -349,26 +395,32 @@ private fun TabContent(
                     onHeartRateClick = { onOpenVital(Vital.HEART_RATE) },
                     onSpO2Click = { onOpenVital(Vital.SPO2) },
                     onStressClick = { onOpenVital(Vital.STRESS) },
-                    onWatchCardClick = { onNavigate(NavDestination.DEVICE) }
+                    onWatchCardClick = onOpenAccount
                 )
                 NavDestination.VITALS -> HealthScreen(
                     summary = summary,
+                    accountInitials = accountInitials,
                     onHeartRateClick = { onOpenVital(Vital.HEART_RATE) },
                     onSpO2Click = { onOpenVital(Vital.SPO2) },
                     onStressClick = { onOpenVital(Vital.STRESS) },
                     onSleepClick = onOpenSleep,
                     onWomensHealthClick = onOpenWomensHealth,
-                    onAvatarClick = { onNavigate(NavDestination.DEVICE) }
+                    onAvatarClick = onOpenAccount
                 )
                 NavDestination.WORKOUTS -> ActivityScreen(
                     summary = summary,
-                    onAvatarClick = { onNavigate(NavDestination.DEVICE) },
+                    accountInitials = accountInitials,
+                    onAvatarClick = onOpenAccount,
                     onOpenLiveWorkout = onOpenLiveWorkout,
                     onSyncNow = actions.onSyncNow
                 )
                 NavDestination.DEVICE -> if (summary.isPairedWithWatch) {
                     DeviceScreen(
                         summary = summary,
+                        accountInitials = accountInitials,
+                        currentVersionLabel = currentVersionLabel,
+                        onAvatarClick = onOpenAccount,
+                        onCheckUpdates = onCheckUpdates,
                         onReconnect = actions.onReconnect,
                         onEnableBluetooth = actions.onEnableBluetooth,
                         onDisconnectDevice = actions.onDisconnect,

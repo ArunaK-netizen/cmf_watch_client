@@ -43,6 +43,7 @@ import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
 import com.cmfwatch.companion.ui.theme.CmfPrimary
+import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceHigh
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
@@ -200,7 +201,8 @@ fun CmfPulseDot(color: Color, size: Dp = 6.dp) {
 fun CmfAppHeader(
     connected: Boolean,
     battery: Int?,
-    onAvatarClick: () -> Unit
+    onAvatarClick: () -> Unit,
+    accountInitials: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -274,19 +276,29 @@ fun CmfAppHeader(
 
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(34.dp)
                 .shadow(2.dp, CircleShape)
                 .clip(CircleShape)
-                .background(CmfSurfaceHigh)
+                .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh)
                 .clickable(onClick = onAvatarClick),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Person,
-                contentDescription = "Profile",
-                tint = CmfOnSurface,
-                modifier = Modifier.size(18.dp)
-            )
+            if (!accountInitials.isNullOrBlank()) {
+                Text(
+                    text = accountInitials,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = Color.White
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Person,
+                    contentDescription = "Account & backup",
+                    tint = CmfOnSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

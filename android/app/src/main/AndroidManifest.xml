@@ -23,8 +23,10 @@
     <!-- Find my phone: vibrate while ringing -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Internet is used only to browse and download community watch faces from fmc.tools. -->
+    <!-- Internet is used for community watch faces (fmc.tools), weather (Open-Meteo), optional Google Drive backup, and GitHub Releases updates. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Self-update from GitHub Releases APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Not needed: strip the one ML Kit merges in. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
@@ -71,6 +73,16 @@
         <receiver
             android:name=".features.FindPhoneStopReceiver"
             android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".MainActivity"

@@ -1,7 +1,6 @@
 package com.cmfwatch.companion.ui.device
 
 import android.widget.Toast
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -32,12 +30,11 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,17 +45,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.ui.components.CmfAppHeader
+import com.cmfwatch.companion.ui.components.CmfConfirmPopup
+import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
@@ -94,16 +92,20 @@ fun formatLastSynced(at: Instant?, now: Instant = Instant.now()): String {
     if (at == null) return "Not synced yet"
     val d = Duration.between(at, now)
     return when {
-        d.toMinutes() < 1 -> "Synced just now"
-        d.toMinutes() < 60 -> "Synced ${d.toMinutes()} min ago"
-        d.toHours() < 24 -> "Synced ${d.toHours()} h ago"
-        else -> "Synced ${d.toDays()} d ago"
+        d.toMinutes() < 1 -> "Just now"
+        d.toMinutes() < 60 -> "${d.toMinutes()}m ago"
+        d.toHours() < 24 -> "${d.toHours()}h ago"
+        else -> "${d.toDays()}d ago"
     }
 }
 
 @Composable
 fun DeviceScreen(
     summary: DashboardSummary,
+    accountInitials: String? = null,
+    currentVersionLabel: String = "",
+    onAvatarClick: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
     onReconnect: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onDisconnectDevice: () -> Unit,
@@ -122,185 +124,264 @@ fun DeviceScreen(
 
     val status = summary.connectionStatus()
     val ready = summary.connectionState.isReady()
-    val name = summary.deviceName ?: "CMF Watch"
+    val name = summary.deviceName ?: "CMF Watch Pro 2"
 
-    LazyColumn(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(CmfBackground)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
-            Text("Device", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = CmfOnSurface)
-        }
+        CmfAppHeader(
+            connected = summary.connectionState.isCmfConnected(),
+            battery = summary.deviceBatteryLevel,
+            accountInitials = accountInitials,
+            onAvatarClick = onAvatarClick
+        )
 
-        // Watch card
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CardShape)
-                    .background(CmfSurfaceLowest)
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.cmf_watch_pro2),
-                    contentDescription = name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(170.dp)
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(name, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = CmfOnSurface)
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (status.busy) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = status.color)
-                    } else {
-                        Box(Modifier.size(9.dp).clip(CircleShape).background(status.color))
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(status.label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
-                }
-                summary.connectionMessage?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Compact Watch Card with Front-View Watch & Live Active Dial
+            item {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(CmfSurfaceLow)
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                        .clip(CardShape)
+                        .background(CmfSurfaceLowest)
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Stat(
-                        icon = if (summary.isDeviceCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
-                        label = "Battery",
-                        value = summary.deviceBatteryLevel?.let { "$it%" } ?: "--",
-                        note = when {
-                            summary.deviceBatteryLevel == null -> "Unknown"
-                            summary.isDeviceCharging -> "Charging"
-                            !ready -> "Last known"
-                            else -> "Now"
-                        }
-                    )
-                    Stat(Icons.Outlined.Sync, "Sync", if (ready) "On" else "--", formatLastSynced(summary.lastSyncedAt).removePrefix("Synced "))
-                    Stat(Icons.Outlined.Info, "Firmware", summary.firmwareVersion ?: "--", if (summary.firmwareVersion != null) "Installed" else "Unknown")
-                }
-            }
-        }
-
-        // Primary actions
-        item {
-            when {
-                !summary.bluetoothEnabled -> ActionButton("Turn on Bluetooth", Icons.Outlined.BluetoothDisabled, primary = true, onClick = onEnableBluetooth)
-                !ready && !summary.connectionState.isConnecting() && !summary.isReconnecting ->
-                    ActionButton("Reconnect", Icons.Outlined.Refresh, primary = true, onClick = onReconnect)
-                else -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ActionButton(
-                        text = if (summary.connectionState == DeviceConnectionState.SYNCING) "Syncing…" else "Sync now",
-                        icon = Icons.Outlined.Sync,
-                        primary = true,
-                        enabled = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
-                        onClick = onSyncNow
-                    )
-                    ActionButton(
-                        text = if (findingWatch) "Ringing…" else "Find watch",
-                        icon = Icons.Outlined.Sensors,
-                        enabled = ready && !findingWatch,
-                        onClick = {
-                            findingWatch = true
-                            onFindWatch { sent ->
-                                findingWatch = false
-                                Toast.makeText(
-                                    context,
-                                    if (sent) "Sent — your watch should vibrate." else "Couldn't reach your watch.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                    // Compact title & live status row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = name,
+                                fontFamily = HeadlineFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp,
+                                color = CmfOnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (status.busy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.8.dp, color = status.color)
+                                } else {
+                                    Box(Modifier.size(7.dp).clip(CircleShape).background(status.color))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = summary.connectionMessage ?: status.label,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = CmfOnSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    WatchFrontHero(
+                        deviceName = summary.deviceName,
+                        faceName = summary.activeWatchfaceName,
+                        faceGroup = summary.activeWatchfaceGroup,
+                        facePreviewPath = summary.activeWatchfacePreviewPath,
+                        batteryLevel = summary.deviceBatteryLevel,
+                        todaySteps = summary.todaySteps,
+                        latestHr = summary.latestHeartRate,
+                        onOpenWatchFaces = onOpenWatchFaces,
+                        dialSize = 158.dp
                     )
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Compact labeled Battery · Sync · Firmware bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CmfSurfaceLow)
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CompactStat(
+                            icon = if (summary.isDeviceCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
+                            label = "Battery",
+                            value = when {
+                                summary.deviceBatteryLevel == null -> "--"
+                                summary.isDeviceCharging -> "${summary.deviceBatteryLevel}% ⚡"
+                                else -> "${summary.deviceBatteryLevel}%"
+                            },
+                            accent = if (summary.isDeviceCharging) CmfTertiaryContainer else CmfPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(Modifier.width(1.dp).height(26.dp).background(CmfOutlineVariant.copy(alpha = 0.45f)))
+                        CompactStat(
+                            icon = Icons.Outlined.Sync,
+                            label = "Sync",
+                            value = formatLastSynced(summary.lastSyncedAt),
+                            accent = if (ready) CmfTertiaryContainer else CmfOnSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(Modifier.width(1.dp).height(26.dp).background(CmfOutlineVariant.copy(alpha = 0.45f)))
+                        CompactStat(
+                            icon = Icons.Outlined.Info,
+                            label = "Firmware",
+                            value = summary.firmwareVersion ?: "--",
+                            accent = CmfPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
-        }
 
-        item {
-            SettingRow(
-                icon = Icons.Outlined.Tune,
-                title = "Watch settings",
-                subtitle = "Notifications, alarms, health monitoring, reminders",
-                onClick = onOpenWatchSettings
-            )
-        }
-
-        // Watch faces
-        item {
-            SettingRow(
-                icon = Icons.Outlined.Palette,
-                title = "Watch faces",
-                subtitle = "Browse community faces or install a .bin file",
-                onClick = onOpenWatchFaces
-            )
-        }
-
-        // Connection management
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth().clip(CardShape).background(CmfSurfaceLowest)
-            ) {
-                if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
-                    PlainRow("Disconnect for now", "The app reconnects when you tap Reconnect", CmfOnSurface, onDisconnectDevice)
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.4f)))
+            // Primary actions
+            item {
+                when {
+                    !summary.bluetoothEnabled -> ActionButton("Turn on Bluetooth", Icons.Outlined.BluetoothDisabled, primary = true, onClick = onEnableBluetooth)
+                    !ready && !summary.connectionState.isConnecting() && !summary.isReconnecting ->
+                        ActionButton("Reconnect", Icons.Outlined.Refresh, primary = true, onClick = onReconnect)
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ActionButton(
+                            text = if (summary.connectionState == DeviceConnectionState.SYNCING) "Syncing…" else "Sync now",
+                            icon = Icons.Outlined.Sync,
+                            primary = true,
+                            enabled = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
+                            onClick = onSyncNow
+                        )
+                        ActionButton(
+                            text = if (findingWatch) "Ringing…" else "Find watch",
+                            icon = Icons.Outlined.Sensors,
+                            enabled = ready && !findingWatch,
+                            onClick = {
+                                findingWatch = true
+                                onFindWatch { sent ->
+                                    findingWatch = false
+                                    Toast.makeText(
+                                        context,
+                                        if (sent) "Sent — your watch should vibrate." else "Couldn't reach your watch.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        )
+                    }
                 }
-                PlainRow("Unpair watch", "Removes the watch and its data from this app", CmfError) { showUnpairDialog = true }
+            }
+
+            item {
+                SettingRow(
+                    icon = Icons.Outlined.Tune,
+                    title = "Watch settings",
+                    subtitle = "Weather, world clock, cycle tracking, alerts, alarms",
+                    onClick = onOpenWatchSettings
+                )
+            }
+
+            item {
+                SettingRow(
+                    icon = Icons.Outlined.Palette,
+                    title = "Watch faces",
+                    subtitle = "Browse community faces or install a .bin file",
+                    onClick = onOpenWatchFaces
+                )
+            }
+
+            item {
+                SettingRow(
+                    icon = Icons.Outlined.SystemUpdate,
+                    title = "Check for app updates",
+                    subtitle = if (currentVersionLabel.isNotBlank()) "Installed $currentVersionLabel · GitHub Releases" else "GitHub Releases",
+                    onClick = onCheckUpdates
+                )
+            }
+
+            // Connection management
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(CardShape).background(CmfSurfaceLowest)
+                ) {
+                    if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
+                        PlainRow("Disconnect for now", "The app reconnects when you tap Reconnect", CmfOnSurface, onDisconnectDevice)
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.4f)))
+                    }
+                    PlainRow("Unpair watch", "Removes the watch and its data from this app", CmfError) { showUnpairDialog = true }
+                }
             }
         }
     }
 
     if (showWatchFaces) {
         WatchFaceManagerDialog(
-            canInstall = ready,
+            canInstall = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
             onDismiss = { showWatchFaces = false },
             onFlashWatchface = onFlashWatchface
         )
     }
 
     if (showUnpairDialog) {
-        AlertDialog(
-            onDismissRequest = { showUnpairDialog = false },
-            icon = { Icon(Icons.Outlined.LinkOff, null, tint = CmfError) },
-            title = { Text("Unpair $name?", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "This removes the pairing from this phone and deletes the health history stored in this app. " +
-                        "Data on the watch is not affected. To pair the watch with another phone afterwards, reset it from the watch's settings.",
-                    fontFamily = InterFontFamily,
-                    fontSize = 14.sp
-                )
+        CmfConfirmPopup(
+            title = "Unpair $name?",
+            body = "This removes the pairing from this phone and clears synced watch data stored in this app.",
+            warningNote = "Data already on your watch is not affected. Reset the watch in its system settings if pairing to another phone.",
+            icon = Icons.Outlined.LinkOff,
+            confirmText = "Unpair",
+            destructive = true,
+            onConfirm = {
+                showUnpairDialog = false
+                onUnpairWatch()
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    showUnpairDialog = false
-                    onUnpairWatch()
-                }) { Text("Unpair", color = CmfError, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") } }
+            onDismiss = { showUnpairDialog = false }
         )
     }
 }
 
 @Composable
-private fun Stat(icon: ImageVector, label: String, value: String, note: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
-        Text(label.uppercase(), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-        Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface, maxLines = 1)
-        Text(note, fontFamily = InterFontFamily, fontSize = 10.sp, color = CmfOnSurfaceVariant, maxLines = 1)
+private fun CompactStat(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, null, tint = accent, modifier = Modifier.size(13.dp))
+            Text(
+                text = label.uppercase(),
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.sp,
+                letterSpacing = 0.5.sp,
+                color = CmfOnSurfaceVariant,
+                maxLines = 1
+            )
+        }
+        Text(
+            text = value,
+            fontFamily = HeadlineFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            color = CmfOnSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -334,7 +415,7 @@ private fun ActionButtonContent(text: String, icon: ImageVector, primary: Boolea
     }
     Row(
         modifier = modifier
-            .height(52.dp)
+            .height(50.dp)
             .clip(PillShape)
             .background(bg)
             .then(if (!primary && enabled) Modifier.border(1.dp, CmfOutlineVariant, PillShape) else Modifier)
@@ -356,11 +437,11 @@ private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onCli
             .clip(CardShape)
             .background(CmfSurfaceLowest)
             .clickable(onClick = onClick)
-            .padding(18.dp),
+            .padding(horizontal = 18.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).background(CmfPrimaryContainer.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = CmfPrimary)
+        Box(Modifier.size(40.dp).clip(CircleShape).background(CmfPrimaryContainer.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = CmfPrimary, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -376,7 +457,7 @@ private fun PlainRow(title: String, subtitle: String, color: Color, onClick: () 
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .padding(horizontal = 20.dp, vertical = 15.dp)
     ) {
         Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = color)
         Text(subtitle, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)

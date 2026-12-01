@@ -1,13 +1,10 @@
 package com.cmfwatch.companion.ui.settings
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import android.content.Intent
 import android.os.Build
@@ -46,6 +43,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -54,11 +52,12 @@ import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -100,8 +99,13 @@ import com.cmfwatch.companion.features.WeatherSync
 import com.cmfwatch.companion.features.WomensHealthConfig
 import com.cmfwatch.companion.features.WorldClockCatalog
 import kotlinx.coroutines.launch
+import com.cmfwatch.companion.ui.components.CmfDatePickerPopup
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
+import com.cmfwatch.companion.ui.components.CmfDialogActions
+import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
 import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.CmfPopupDialog
+import com.cmfwatch.companion.ui.components.CmfTimePickerPopup
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -112,6 +116,7 @@ import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
+import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import java.time.Instant
@@ -294,7 +299,13 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     subtitle = "Watch alerts you while resting above this",
                     options = listOf(0) + (100..180 step 10).toList(),
                     selected = settings.heartAlerts?.highBpm,
-                    label = { if (it == 0) "Off" else "$it bpm" }
+                    label = { if (it == 0) "Off" else "$it bpm" },
+                    dialogIcon = Icons.Outlined.FavoriteBorder,
+                    dialogTint = CmfError,
+                    helperForOption = {
+                        if (it == 0) "High heart-rate alert disabled"
+                        else "Watch vibrates if resting HR exceeds $it bpm for 10 min"
+                    }
                 ) { controller.setHeartAlerts(alerts.copy(highBpm = it), toast) }
                 Divider()
                 ChoiceRow(
@@ -302,7 +313,13 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     subtitle = "Alert below this",
                     options = listOf(0, 40, 45, 50, 55),
                     selected = settings.heartAlerts?.lowBpm,
-                    label = { if (it == 0) "Off" else "$it bpm" }
+                    label = { if (it == 0) "Off" else "$it bpm" },
+                    dialogIcon = Icons.Outlined.FavoriteBorder,
+                    dialogTint = CmfPrimaryContainer,
+                    helperForOption = {
+                        if (it == 0) "Low heart-rate alert disabled"
+                        else "Watch alerts if resting HR stays below $it bpm"
+                    }
                 ) { controller.setHeartAlerts(alerts.copy(lowBpm = it), toast) }
                 Divider()
                 ChoiceRow(
@@ -310,7 +327,13 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     subtitle = "Alert below this blood-oxygen level",
                     options = listOf(0, 80, 85, 88, 90),
                     selected = settings.heartAlerts?.lowSpo2,
-                    label = { if (it == 0) "Off" else "$it%" }
+                    label = { if (it == 0) "Off" else "$it%" },
+                    dialogIcon = Icons.Outlined.WaterDrop,
+                    dialogTint = CmfTertiaryContainer,
+                    helperForOption = {
+                        if (it == 0) "Blood oxygen alert disabled"
+                        else "Watch warns you when measured SpO₂ drops below $it%"
+                    }
                 ) { controller.setHeartAlerts(alerts.copy(lowSpo2 = it), toast) }
             }
         }
@@ -357,7 +380,9 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     subtitle = "Distance and temperature",
                     options = listOf(true, false),
                     selected = settings.metricUnits,
-                    label = { if (it) "Metric" else "Imperial" }
+                    label = { if (it) "Metric" else "Imperial" },
+                    dialogIcon = Icons.Outlined.Straighten,
+                    helperForOption = { if (it) "Kilometers, meters & Celsius (°C)" else "Miles, feet & Fahrenheit (°F)" }
                 ) { controller.setMetricUnits(it, toast) }
                 Divider()
                 ToggleRow(
@@ -532,10 +557,27 @@ private fun AlarmSettings(connected: Boolean, onBack: () -> Unit, modifier: Modi
     val is24h = DateFormat.is24HourFormat(context)
     val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
 
+    var timePickerState by remember { mutableStateOf<Pair<WatchAlarm?, (Int, Int) -> Unit>?>(null) }
+
     fun save(list: List<WatchAlarm>) = controller.saveAlarms(list, toast)
 
     fun pickTime(initial: WatchAlarm?, onPicked: (Int, Int) -> Unit) {
-        TimePickerDialog(context, { _, h, m -> onPicked(h, m) }, initial?.hour ?: 7, initial?.minute ?: 0, is24h).show()
+        timePickerState = initial to onPicked
+    }
+
+    timePickerState?.let { (initial, onPicked) ->
+        CmfTimePickerPopup(
+            title = if (initial == null) "New alarm" else "Edit alarm",
+            initialHour = initial?.hour ?: 7,
+            initialMinute = initial?.minute ?: 0,
+            is24Hour = is24h,
+            icon = Icons.Outlined.Alarm,
+            onConfirm = { h, m ->
+                timePickerState = null
+                onPicked(h, m)
+            },
+            onDismiss = { timePickerState = null }
+        )
     }
 
     SettingsList(title = "Alarms", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
@@ -743,32 +785,68 @@ private fun WorkoutListSettings(connected: Boolean, onBack: () -> Unit, modifier
     }
 
     if (picking) {
-        val available = CmfSport.selectable.filter { it !in list }.groupBy { it.category }
-        AlertDialog(
+        var sportQuery by remember { mutableStateOf("") }
+        val available = CmfSport.selectable
+            .filter { it !in list && (sportQuery.isBlank() || it.displayName.contains(sportQuery.trim(), ignoreCase = true)) }
+            .groupBy { it.category }
+        CmfPopupDialog(
+            title = "Add workout",
+            subtitle = "Choose an activity to sync onto your watch",
+            icon = Icons.Outlined.FitnessCenter,
+            showCloseButton = true,
             onDismissRequest = { picking = false },
-            title = { Text("Add workout", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                LazyColumn(Modifier.height(420.dp)) {
-                    available.forEach { (category, sports) ->
-                        item { GroupTitle(category.displayName) }
-                        items(sports.size) { i ->
-                            val sport = sports[i]
-                            Text(
-                                sport.displayName,
-                                fontFamily = InterFontFamily,
-                                fontSize = 15.sp,
-                                color = CmfOnSurface,
-                                modifier = Modifier.fillMaxWidth().clickable {
+            footer = {
+                CmfDialogActions(confirmText = "Done", onConfirm = { picking = false })
+            }
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CmfPillShape)
+                    .background(CmfSurfaceLow)
+                    .border(1.dp, CmfOutlineVariant.copy(alpha = 0.45f), CmfPillShape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (sportQuery.isEmpty()) Text("Filter workouts…", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                    BasicTextField(
+                        value = sportQuery,
+                        onValueChange = { sportQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface),
+                        cursorBrush = SolidColor(CmfPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                available.forEach { (category, sports) ->
+                    item { GroupTitle(category.displayName) }
+                    items(sports.size) { i ->
+                        val sport = sports[i]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CmfSurfaceLow)
+                                .clickable {
                                     picking = false
                                     save(list + sport)
-                                }.padding(horizontal = 6.dp, vertical = 12.dp)
-                            )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(sport.displayName, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
+                            Icon(Icons.Outlined.Add, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { picking = false }) { Text("Close") } }
-        )
+            }
+        }
     }
 }
 
@@ -902,6 +980,9 @@ private fun <T> ChoiceRow(
     selected: T?,
     label: (T) -> String,
     indent: Boolean = false,
+    dialogIcon: ImageVector = Icons.Outlined.Schedule,
+    dialogTint: Color = CmfPrimaryContainer,
+    helperForOption: ((T) -> String)? = null,
     onSelect: (T) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
@@ -914,26 +995,47 @@ private fun <T> ChoiceRow(
             Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
             if (subtitle != null) Text(subtitle, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
         }
-        Box {
+        Spacer(Modifier.width(8.dp))
+        Row(
+            modifier = Modifier
+                .clip(CmfPillShape)
+                .background(if (selected == null) CmfSurfaceLow else dialogTint.copy(alpha = 0.12f))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 selected?.let(label) ?: "Watch default",
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = if (selected == null) CmfOnSurfaceVariant else CmfPrimary
+                fontSize = 13.sp,
+                color = if (selected == null) CmfOnSurfaceVariant else dialogTint
             )
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                options.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(label(option), fontFamily = InterFontFamily, fontWeight = if (option == selected) FontWeight.Bold else FontWeight.Normal) },
-                        onClick = {
-                            open = false
-                            if (option != selected) onSelect(option)
-                        }
-                    )
-                }
-            }
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Outlined.ChevronRight,
+                null,
+                tint = if (selected == null) CmfOnSurfaceVariant else dialogTint,
+                modifier = Modifier.size(15.dp)
+            )
         }
+    }
+
+    if (open) {
+        CmfOptionPickerPopup(
+            title = title,
+            subtitle = subtitle,
+            icon = dialogIcon,
+            iconTint = dialogTint,
+            options = options,
+            selected = selected,
+            label = label,
+            helperForOption = helperForOption,
+            onConfirm = { picked ->
+                open = false
+                if (picked != selected) onSelect(picked)
+            },
+            onDismiss = { open = false }
+        )
     }
 }
 
@@ -1348,15 +1450,35 @@ private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifie
     val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
     var editing by remember { mutableStateOf<WatchTaskReminder?>(null) }
+    var reminderDatePicker by remember { mutableStateOf<Pair<LocalDate, (LocalDate) -> Unit>?>(null) }
+    var reminderTimePicker by remember { mutableStateOf<Triple<Int, Int, (Int, Int) -> Unit>?>(null) }
 
     fun save(list: List<WatchTaskReminder>) = controller.saveTaskReminders(list, toast)
 
-    fun openDatePicker(initial: LocalDate, onPicked: (LocalDate) -> Unit) {
-        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+    reminderDatePicker?.let { (initial, onPicked) ->
+        CmfDatePickerPopup(
+            initialDate = initial,
+            onConfirm = { picked ->
+                reminderDatePicker = null
+                onPicked(picked)
+            },
+            onDismiss = { reminderDatePicker = null }
+        )
     }
 
-    fun openTimePicker(h: Int, m: Int, onPicked: (Int, Int) -> Unit) {
-        TimePickerDialog(context, { _, nh, nm -> onPicked(nh, nm) }, h, m, is24h).show()
+    reminderTimePicker?.let { (ih, im, onPicked) ->
+        CmfTimePickerPopup(
+            title = "Reminder time",
+            initialHour = ih,
+            initialMinute = im,
+            is24Hour = is24h,
+            icon = Icons.Outlined.EventNote,
+            onConfirm = { nh, nm ->
+                reminderTimePicker = null
+                onPicked(nh, nm)
+            },
+            onDismiss = { reminderTimePicker = null }
+        )
     }
 
     editing?.let { draft ->
@@ -1376,75 +1498,17 @@ private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifie
             WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS to "Custom"
         )
 
-        AlertDialog(
+        val utf8Bytes = title.toByteArray(Charsets.UTF_8).size
+        CmfPopupDialog(
+            title = if (reminders.any { it.id == draft.id }) "Edit reminder" else "New reminder",
+            subtitle = "Synced to your watch's Reminders app",
+            icon = Icons.Outlined.EventNote,
             onDismissRequest = { editing = null },
-            title = { Text(if (reminders.any { it.id == draft.id }) "Edit reminder" else "New reminder", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CmfSurfaceLow)
-                            .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        if (title.isEmpty()) Text("What do you want to be reminded of?", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
-                        BasicTextField(
-                            value = title,
-                            onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= WatchCommands.MAX_TASK_REMINDER_BYTES) title = it },
-                            maxLines = 3,
-                            textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
-                            cursorBrush = SolidColor(CmfPrimaryContainer),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton(day.format(dateFormat)) {
-                            openDatePicker(day) { day = it }
-                        }
-                        SecondaryButton(LocalTime.of(hour, minute).format(timeFormat)) {
-                            openTimePicker(hour, minute) { nh, nm -> hour = nh; minute = nm }
-                        }
-                    }
-                    Text("Repeat", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurfaceVariant)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        repeatOptions.forEach { (mode, label) ->
-                            val selected = repeatMode == mode
-                            Box(
-                                Modifier
-                                    .clip(CmfPillShape)
-                                    .background(if (selected) CmfPrimaryContainer else CmfSurfaceLow)
-                                    .clickable { repeatMode = mode }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(label, fontFamily = InterFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else CmfOnSurfaceVariant)
-                            }
-                        }
-                    }
-                    if (repeatMode == WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            DAY_LABELS.forEach { (label, bit) ->
-                                val on = daysMask and bit != 0
-                                Box(
-                                    Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(if (on) CmfPrimaryContainer else CmfSurfaceLow)
-                                        .clickable { daysMask = daysMask xor bit },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = title.trim().isNotEmpty(),
-                    onClick = {
+            footer = {
+                CmfDialogActions(
+                    confirmText = "Save",
+                    confirmEnabled = title.trim().isNotEmpty(),
+                    onConfirm = {
                         val updated = draft.copy(
                             title = title.trim(),
                             epochDay = day.toEpochDay(),
@@ -1456,13 +1520,79 @@ private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifie
                         val exists = reminders.any { it.id == updated.id }
                         save(if (exists) reminders.map { if (it.id == updated.id) updated else it } else reminders + updated)
                         editing = null
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }) { Text("Cancel") }
+                    },
+                    dismissText = "Cancel",
+                    onDismiss = { editing = null }
+                )
             }
-        )
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CmfSurfaceLow)
+                        .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    if (title.isEmpty()) Text("What do you want to be reminded of?", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                    BasicTextField(
+                        value = title,
+                        onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= WatchCommands.MAX_TASK_REMINDER_BYTES) title = it },
+                        maxLines = 3,
+                        textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                        cursorBrush = SolidColor(CmfPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(
+                    "$utf8Bytes / ${WatchCommands.MAX_TASK_REMINDER_BYTES} bytes",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(day.format(dateFormat), icon = Icons.Outlined.CalendarMonth) {
+                        reminderDatePicker = day to { day = it }
+                    }
+                    SecondaryButton(LocalTime.of(hour, minute).format(timeFormat), icon = Icons.Outlined.Schedule) {
+                        reminderTimePicker = Triple(hour, minute) { nh, nm -> hour = nh; minute = nm }
+                    }
+                }
+                Text("Repeat", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeatOptions.forEach { (mode, label) ->
+                        val selected = repeatMode == mode
+                        Box(
+                            Modifier
+                                .clip(CmfPillShape)
+                                .background(if (selected) CmfPrimaryContainer else CmfSurfaceLow)
+                                .clickable { repeatMode = mode }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(label, fontFamily = InterFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else CmfOnSurfaceVariant)
+                        }
+                    }
+                }
+                if (repeatMode == WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DAY_LABELS.forEach { (label, bit) ->
+                            val on = daysMask and bit != 0
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(if (on) CmfPrimaryContainer else CmfSurfaceLow)
+                                    .clickable { daysMask = daysMask xor bit },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     SettingsList(title = "Reminders", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
@@ -1566,10 +1696,23 @@ private fun WomensHealthSettings(connected: Boolean, onBack: () -> Unit, modifie
     val endDate = config.markEndEpochDay?.let(LocalDate::ofEpochDay)
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
+    var datePickerRequest by remember { mutableStateOf<Pair<LocalDate, (LocalDate) -> Unit>?>(null) }
+
     fun save(next: WomensHealthConfig) = controller.saveWomensHealth(next, toast)
 
     fun pickDate(initial: LocalDate, onPicked: (LocalDate) -> Unit) {
-        DatePickerDialog(context, { _, y, m, d -> onPicked(LocalDate.of(y, m + 1, d)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+        datePickerRequest = initial to onPicked
+    }
+
+    datePickerRequest?.let { (initial, onPicked) ->
+        CmfDatePickerPopup(
+            initialDate = initial,
+            onConfirm = { picked ->
+                datePickerRequest = null
+                onPicked(picked)
+            },
+            onDismiss = { datePickerRequest = null }
+        )
     }
 
     SettingsList(title = "Women's health", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {

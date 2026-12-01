@@ -172,6 +172,22 @@ class FmcCatalog private constructor(context: Context) {
 
         fun pageUrl(face: FmcFace) = "$BASE/market/${face.id}"
 
+        /** Reads already-loaded or cached FMC catalog entries indexed by `WatchfaceFile.dialId`. */
+        fun cachedDialIndex(context: Context): Map<Int, FmcFace> {
+            val catalog = getInstance(context)
+            val list = catalog.faces ?: runCatching {
+                val file = File(context.applicationContext.cacheDir, "fmc_catalog.json")
+                if (!file.exists()) return emptyMap()
+                catalog.parseList(JSONArray(file.readText()))
+            }.getOrNull() ?: return emptyMap()
+            return buildMap(list.size * 2) {
+                list.forEach { face ->
+                    put(com.cmfwatch.companion.ble.WatchfaceFile.dialId(face.id), face)
+                    put(com.cmfwatch.companion.ble.WatchfaceFile.dialId(face.name), face)
+                }
+            }
+        }
+
         @Volatile private var instance: FmcCatalog? = null
         fun getInstance(context: Context): FmcCatalog =
             instance ?: synchronized(this) { instance ?: FmcCatalog(context.applicationContext).also { instance = it } }

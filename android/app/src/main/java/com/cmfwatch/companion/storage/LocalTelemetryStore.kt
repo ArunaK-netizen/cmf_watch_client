@@ -281,6 +281,38 @@ class LocalTelemetryStore private constructor(context: Context) {
         prefs.edit().clear().apply()
     }
 
+    /** Serializes all persisted telemetry collections for Google Drive / local backup. */
+    fun exportBackupJson(): org.json.JSONObject = synchronized(lock) {
+        org.json.JSONObject().apply {
+            put("heartRate", JSONArray(serializeHr(heartRate)))
+            put("steps", JSONArray(serializeSteps(steps)))
+            put("workouts", JSONArray(serializeWorkouts(workouts)))
+            put("sleep", JSONArray(serializeSleep(sleep)))
+            put("spo2", JSONArray(serializePairs(spo2.map { it.timestamp to it.percentage })))
+            put("stress", JSONArray(serializePairs(stress.map { it.timestamp to it.score })))
+            getStandHoursToday()?.let { put("standHoursToday", it) }
+        }
+    }
+
+    /** Merges restored telemetry records into local storage and schedules disk persistence. */
+    fun importBackupJson(root: org.json.JSONObject) {
+        root.optJSONArray("heartRate")?.let { saveHeartRateSamples(parseHr(it)) }
+        root.optJSONArray("steps")?.let { saveStepIntervals(parseSteps(it)) }
+        root.optJSONArray("workouts")?.let { saveWorkouts(parseWorkouts(it)) }
+        root.optJSONArray("sleep")?.let { arr ->
+            parseSleep(arr).forEach { saveSleepSession(it) }
+        }
+        root.optJSONArray("spo2")?.let { arr ->
+            saveSpO2Samples(parsePairs(arr).map { SpO2Sample(it.first, it.second) })
+        }
+        root.optJSONArray("stress")?.let { arr ->
+            saveStressSamples(parsePairs(arr).map { StressSample(it.first, it.second) })
+        }
+        if (root.has("standHoursToday")) {
+            setStandHoursToday(root.optInt("standHoursToday"))
+        }
+    }
+
     private fun Instant.isToday(): Boolean {
         val zone = ZoneId.systemDefault()
         return atZone(zone).toLocalDate() == LocalDate.now(zone)

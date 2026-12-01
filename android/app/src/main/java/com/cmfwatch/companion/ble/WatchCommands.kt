@@ -26,6 +26,11 @@ object WatchCommands {
     val WATER_REMINDER = 0x0061 to 0x0001
     val CONTACTS = 0x00D5 to 0x0001
     val SPORTS = 0x00DC to 0x0001
+    val WEATHER = 0xFFFF to 0x906B
+    val WORLD_CLOCK = 0xFFFF to 0x906F
+    val WORLD_CLOCK_DST = 0xFFFF to 0x9083
+    val FEMALE_CYCLE = 0xFFFF to 0x9071
+    val TASK_REMINDER = 0xFFFF to 0x9072
 
     // --------------------------------------------------------------------------------------
     // Notifications
@@ -257,6 +262,274 @@ object WatchCommands {
             b[0] = list.size.toByte()
             list.forEachIndexed { i, c -> b[i + 1] = c.toByte() }
         }
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Weather (0xFFFF / 0x906B)
+    // --------------------------------------------------------------------------------------
+
+    /** Weather condition codes understood by the Watch Pro 2 UI. */
+    object WeatherCondition {
+        const val NONE = 0
+        const val SUNNY = 1
+        const val CLOUDY = 2
+        const val OVERCAST = 3
+        const val RAIN = 4
+        const val SNOW = 5
+        const val FOG = 6
+        const val THUNDER = 9
+        const val SLEET = 14
+        const val HOT = 19
+        const val COLD = 20
+        const val WINDY = 21
+        const val NIGHT_CLEAR = 22
+        const val NIGHT_CLOUDY = 24
+        const val PARTLY_CLOUDY = 26
+    }
+
+    data class WeatherDay(
+        val conditionCode: Int,
+        val tempC: Int,
+        val maxTempC: Int,
+        val minTempC: Int,
+        val humidity: Int = 0,
+        val aqi: Int = 0,
+        val uvIndex: Int = 0,
+        val windSpeed: Int = 0,
+        val sunriseEpochSec: Long = 0,
+        val sunsetEpochSec: Long = 0
+    )
+
+    data class WeatherHour(
+        val tempC: Int,
+        val conditionCode: Int
+    )
+
+    /** Maps WMO weather interpretation codes (used by Open-Meteo) to Watch Pro 2 icon codes. */
+    fun wmoToCmfCondition(wmoCode: Int, isDay: Boolean = true): Int = when (wmoCode) {
+        0 -> if (isDay) WeatherCondition.SUNNY else WeatherCondition.NIGHT_CLEAR
+        1, 2 -> if (isDay) WeatherCondition.PARTLY_CLOUDY else WeatherCondition.NIGHT_CLOUDY
+        3 -> WeatherCondition.OVERCAST
+        45, 48 -> WeatherCondition.FOG
+        51, 53, 55, 61, 63, 65, 80, 81, 82 -> WeatherCondition.RAIN
+        56, 57, 66, 67 -> WeatherCondition.SLEET
+        71, 73, 75, 77, 85, 86 -> WeatherCondition.SNOW
+        95, 96, 99 -> WeatherCondition.THUNDER
+        else -> if (isDay) WeatherCondition.CLOUDY else WeatherCondition.NIGHT_CLOUDY
+    }
+
+    /**
+     * 199-byte Watch Pro 2 weather packet (`0xFFFF / 0x906B`, verified against Gadgetbridge):
+     * - 7 days × 9 bytes (today + 6 forecasts, big-endian AQI; temps encoded as `°C + 100`)
+     * - 24 hourly entries × 2 bytes (`°C + 100`, condition)
+     * - 32-byte UTF-8 city name (truncated to 30 bytes, zero-padded to 32)
+     * - 7 × (sunrise u32 LE, sunset u32 LE) epoch seconds
+     */
+    fun weather(
+        today: WeatherDay,
+        forecasts: List<WeatherDay>,
+        hourly: List<WeatherHour>,
+        location: String
+    ): ByteArray {
+        fun tempByte(c: Int): Byte = (c.coerceIn(-99, 155) + 100).toByte()
+        fun putDay(buf: ByteBuffer, d: WeatherDay, useMaxAsCurrent: Boolean) {
+            buf.put(d.conditionCode.coerceIn(0, 255).toByte())
+            buf.put(tempByte(if (useMaxAsCurrent) d.maxTempC else d.tempC))
+            buf.put(tempByte(d.maxTempC))
+            buf.put(tempByte(d.minTempC))
+            buf.put(d.humidity.coerceIn(0, 100).toByte())
+            buf.putShort(d.aqi.coerceIn(0, 65_535).toShort())
+            buf.put(d.uvIndex.coerceIn(0, 255).toByte())
+            buf.put(d.windSpeed.coerceIn(0, 255).toByte())
+        }
+
+        val buf = ByteBuffer.allocate(199).order(ByteOrder.BIG_ENDIAN)
+        putDay(buf, today, useMaxAsCurrent = false)
+        for (i in 0 until 6) {
+            val f = forecasts.getOrNull(i)
+            if (f != null) {
+                putDay(buf, f, useMaxAsCurrent = true)
+            } else {
+                buf.put(0).put(1).put(1).put(1).put(0).putShort(0).put(0).put(0)
+            }
+        }
+        for (i in 0 until 24) {
+            val h = hourly.getOrNull(i)
+            if (h != null) {
+                buf.put(tempByte(h.tempC))
+                buf.put(h.conditionCode.coerceIn(0, 255).toByte())
+            } else {
+                buf.put(tempByte(today.tempC))
+                buf.put(today.conditionCode.coerceIn(0, 255).toByte())
+            }
+        }
+        val locBytes = truncateUtf8(location.trim().ifEmpty { "Local" }, 30)
+        buf.put(locBytes)
+        buf.put(ByteArray(32 - locBytes.size))
+
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(today.sunriseEpochSec.toInt())
+        buf.putInt(today.sunsetEpochSec.toInt())
+        for (i in 0 until 6) {
+            val f = forecasts.getOrNull(i)
+            buf.putInt((f?.sunriseEpochSec ?: 0L).toInt())
+            buf.putInt((f?.sunsetEpochSec ?: 0L).toInt())
+        }
+        return buf.array()
+    }
+
+    // --------------------------------------------------------------------------------------
+    // World clock (0xFFFF / 0x906F) & DST (0xFFFF / 0x9083)
+    // --------------------------------------------------------------------------------------
+
+    const val MAX_WORLD_CLOCK_CITIES = 20
+    const val MAX_CITY_ID = 125
+
+    /**
+     * Verified against Watch Pro 2 fw 1.0.0.73 (`0x100d0494`):
+     * `[0x01, count, cityId_0(u16 LE), ...]`, max 20 cities, IDs 1..125.
+     */
+    fun worldClock(cityIds: List<Int>): ByteArray {
+        val ids = cityIds.filter { it in 1..MAX_CITY_ID }.distinct().take(MAX_WORLD_CLOCK_CITIES)
+        val buf = ByteBuffer.allocate(2 + ids.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01.toByte())
+        buf.put(ids.size.toByte())
+        ids.forEach { buf.putShort(it.toShort()) }
+        return buf.array()
+    }
+
+    data class WorldClockDstSpec(
+        val cityId: Int,
+        val dstOffsetSeconds: Int = 0,
+        val dstStartEpochSec: Long = 0L,
+        val dstEndEpochSec: Long = 0L
+    )
+
+    /**
+     * Verified against Watch Pro 2 fw 1.0.0.73 (`0x100d026a`):
+     * `[0x01, count, { id(u16 LE), dstShiftSec(i16 LE), startUtc(u32 LE), endUtc(u32 LE) }...]`.
+     */
+    fun worldClockDst(entries: List<WorldClockDstSpec>): ByteArray {
+        val list = entries.filter { it.cityId in 1..MAX_CITY_ID }.take(MAX_WORLD_CLOCK_CITIES)
+        val buf = ByteBuffer.allocate(2 + list.size * 12).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01.toByte())
+        buf.put(list.size.toByte())
+        for (e in list) {
+            buf.putShort(e.cityId.toShort())
+            buf.putShort(e.dstOffsetSeconds.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+            val validWindow = e.dstStartEpochSec >= MIN_FW_EPOCH_SEC && e.dstEndEpochSec > e.dstStartEpochSec
+            buf.putInt(if (validWindow) e.dstStartEpochSec.toInt() else 0)
+            buf.putInt(if (validWindow) e.dstEndEpochSec.toInt() else 0)
+        }
+        return buf.array()
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Women's health / cycle tracking (0xFFFF / 0x9071)
+    // --------------------------------------------------------------------------------------
+
+    private const val MIN_FW_EPOCH_SEC = 0x386cd300L // Firmware sanity floor (~year 2000)
+
+    data class FemaleCycleSpec(
+        val predictionEnabled: Boolean,
+        val notificationsEnabled: Boolean = true,
+        val periodStartAlert: Boolean = true,
+        val periodStartNotifyDaysBefore: Int = 1,
+        val ovulationAlert: Boolean = false,
+        val ovulationNotifyDaysBefore: Int = 1,
+        val fertileWindowAlert: Boolean = false,
+        val fertileWindowNotifyDaysBefore: Int = 1,
+        val periodLengthDays: Int = 5,
+        val cycleLengthDays: Int = 28,
+        val cycleStartEpochSec: Long,
+        val markStartEpochSec: Long = 0L,
+        val markEndEpochSec: Long = 0L
+    )
+
+    /**
+     * 23-byte packet verified against Watch Pro 2 fw 1.0.0.73 (`0x100cfd20`):
+     * `01 | pred | notify | cycleSw | cycleBefore | ovuSw | ovuBefore | fertileSw | fertileBefore |
+     *  periodDays(2..15) | cycleDays(15..90) | cycleStart(u32 BE) | markStart(u32 BE) | markEnd(u32 BE)`.
+     */
+    fun femaleCycle(spec: FemaleCycleSpec): ByteArray {
+        val startSec = spec.cycleStartEpochSec.coerceAtLeast(MIN_FW_EPOCH_SEC + 1L)
+        // Firmware requires BOTH markStart and markEnd to be > 0x386cd300, or BOTH == 0.
+        val hasMarkPair = spec.markStartEpochSec > MIN_FW_EPOCH_SEC && spec.markEndEpochSec > MIN_FW_EPOCH_SEC
+        val markStart = if (hasMarkPair) spec.markStartEpochSec else 0L
+        val markEnd = if (hasMarkPair) spec.markEndEpochSec else 0L
+
+        val buf = ByteBuffer.allocate(23).order(ByteOrder.BIG_ENDIAN)
+        buf.put(0x01.toByte())
+        buf.put((if (spec.predictionEnabled) 1 else 0).toByte())
+        buf.put((if (spec.notificationsEnabled) 1 else 0).toByte())
+        buf.put((if (spec.periodStartAlert) 1 else 0).toByte())
+        buf.put(spec.periodStartNotifyDaysBefore.coerceIn(0, 14).toByte())
+        buf.put((if (spec.ovulationAlert) 1 else 0).toByte())
+        buf.put(spec.ovulationNotifyDaysBefore.coerceIn(0, 14).toByte())
+        buf.put((if (spec.fertileWindowAlert) 1 else 0).toByte())
+        buf.put(spec.fertileWindowNotifyDaysBefore.coerceIn(0, 14).toByte())
+        buf.put(spec.periodLengthDays.coerceIn(2, 15).toByte())
+        buf.put(spec.cycleLengthDays.coerceIn(15, 90).toByte())
+        buf.putInt(startSec.toInt())
+        buf.putInt(markStart.toInt())
+        buf.putInt(markEnd.toInt())
+        return buf.array()
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Task / event reminders (0xFFFF / 0x9072)
+    // --------------------------------------------------------------------------------------
+
+    const val MAX_TASK_REMINDERS = 40
+    const val MAX_TASK_REMINDER_BYTES = 150
+
+    /** Repeat modes matched against Watch Pro 2 `tbb` table at `0x100e7db4`. */
+    object ReminderRepeat {
+        const val ONCE = 0
+        const val DAILY = 1
+        const val WEEKLY = 2
+        const val MONTHLY = 3
+        const val YEARLY = 4
+        const val CUSTOM_WEEKDAYS = 5
+    }
+
+    data class TaskReminderSpec(
+        val id: Int,
+        val enabled: Boolean = true,
+        val remindEpochSec: Long,
+        val completed: Boolean = false,
+        val repeatDaysMask: Int = 0,
+        val repeatMode: Int = ReminderRepeat.ONCE,
+        val title: String
+    )
+
+    /**
+     * Verified against Watch Pro 2 fw 1.0.0.73 (`0x100cf3ac`):
+     * `[0x01, count(<=40), { id(1), enabled(1), timestamp(u32 BE), completed(1), daysMask(1),
+     *   mode(1), contentLen(1), utf8(<=150) }...]`.
+     */
+    fun taskReminders(reminders: List<TaskReminderSpec>): ByteArray {
+        val list = reminders.take(MAX_TASK_REMINDERS)
+        val encoded = list.map { r ->
+            r to truncateUtf8(r.title.trim().ifEmpty { "Reminder" }, MAX_TASK_REMINDER_BYTES)
+        }
+        val totalSize = 2 + encoded.sumOf { (_, textBytes) -> 10 + textBytes.size }
+        val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.BIG_ENDIAN)
+        buf.put(0x01.toByte())
+        buf.put(encoded.size.toByte())
+        for ((index, pair) in encoded.withIndex()) {
+            val (r, textBytes) = pair
+            val safeId = if (r.id in 1..255) r.id else (index + 1)
+            buf.put(safeId.toByte())
+            buf.put((if (r.enabled) 1 else 0).toByte())
+            buf.putInt(r.remindEpochSec.toInt())
+            buf.put((if (r.completed) 1 else 0).toByte())
+            buf.put((r.repeatDaysMask and 0x7F).toByte())
+            buf.put(r.repeatMode.coerceIn(0, 5).toByte())
+            buf.put(textBytes.size.toByte())
+            buf.put(textBytes)
+        }
+        return buf.array()
     }
 
     // --------------------------------------------------------------------------------------

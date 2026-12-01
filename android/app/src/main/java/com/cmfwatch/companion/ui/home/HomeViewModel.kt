@@ -225,7 +225,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshActivity() {
         val result = withContext(Dispatchers.Default) {
-            val all = store.getStepIntervals()
+            val zone = ZoneId.systemDefault()
+            val all = com.cmfwatch.companion.domain.algorithms.StepAggregation.toDeltas(store.getStepIntervals(), zone)
             val today = all.filter { it.timestamp.isToday() }
             ActivityTotals(
                 all = all,
@@ -236,6 +237,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 stand = store.computeStandHoursToday()
             )
         }
+        android.util.Log.i(
+            "HomeViewModel",
+            "refreshActivity: intervals=${result.all.size} today=${result.today.size} steps=${result.steps} km=%.2f kcal=${result.kcal}".format(result.km)
+        )
         _uiState.update {
             it.copy(
                 stepIntervalsAll = result.all,

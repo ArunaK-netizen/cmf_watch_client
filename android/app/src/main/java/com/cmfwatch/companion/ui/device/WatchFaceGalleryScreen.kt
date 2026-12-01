@@ -205,7 +205,7 @@ fun WatchFaceGalleryScreen(
     }
 
     opened?.let { face ->
-        FaceSheet(face, catalog, canInstall, onFlashWatchface, onDismiss = { opened = null })
+        FaceSheet(face, catalog, canInstall, onDismiss = { opened = null })
     }
     if (showFileDialog) {
         WatchFaceManagerDialog(canInstall = canInstall, onDismiss = { showFileDialog = false }, onFlashWatchface = onFlashWatchface)
@@ -273,11 +273,21 @@ private fun FaceSheet(
     face: FmcFace,
     catalog: FmcCatalog,
     canInstall: Boolean,
-    onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val ble = remember { com.cmfwatch.companion.ble.CmfBleManager.getInstance(context) }
+    val installedFaces by ble.installedFaces.collectAsState()
+    val reportedCount by ble.reportedFaceCount.collectAsState()
+    val installedList = installedFaces.orEmpty()
+    val usedSlots = maxOf(installedList.size, reportedCount ?: 0)
+    val needsSlotPick = canInstall && installedList.isNotEmpty() && usedSlots >= com.cmfwatch.companion.ble.CmfBleManager.FACE_CAPACITY
+    var replaceId by remember(face.id, installedList) {
+        mutableStateOf(
+            installedList.firstOrNull { it.fromThisApp }?.id ?: installedList.lastOrNull()?.id
+        )
+    }
     var state by remember { mutableStateOf<GalleryInstall>(GalleryInstall.Idle) }
     val busy = state is GalleryInstall.Downloading || state is GalleryInstall.Installing
 
@@ -290,15 +300,49 @@ private fun FaceSheet(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            FacePreview(face.previewUrl, catalog, size = 220.dp)
-            Spacer(Modifier.height(16.dp))
+            FacePreview(face.previewUrl, catalog, size = 180.dp)
+            Spacer(Modifier.height(14.dp))
             Text(face.name, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = CmfOnSurface, textAlign = TextAlign.Center)
             if (face.creator.isNotBlank()) Text("by ${face.creator}", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
             if (face.description.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Text(face.description, fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                Text(face.description, fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.height(20.dp))
+            if (needsSlotPick && state != GalleryInstall.Done) {
+                Spacer(Modifier.height(14.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        "Watch is full (${com.cmfwatch.companion.ble.CmfBleManager.FACE_CAPACITY} slots) — choose a face to replace:",
+                        fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    installedList.forEach { slotFace ->
+                        val selected = replaceId == slotFace.id
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(CmfPillShape)
+                                .background(if (selected) CmfPrimaryContainer.copy(alpha = 0.14f) else CmfSurfaceContainer)
+                                .border(1.dp, if (selected) CmfPrimaryContainer else Color.Transparent, CmfPillShape)
+                                .clickable(enabled = !busy) { replaceId = slotFace.id }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                slotFace.name,
+                                fontFamily = InterFontFamily,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = 13.sp,
+                                color = if (selected) CmfPrimary else CmfOnSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(slotFace.detail, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
 
             when (val s = state) {
                 GalleryInstall.Downloading -> Progress("Downloading…", null)
@@ -310,9 +354,14 @@ private fun FaceSheet(
             if (state !is GalleryInstall.Idle) Spacer(Modifier.height(14.dp))
 
             if (state != GalleryInstall.Done) {
+                val chosenReplace = if (needsSlotPick) replaceId else null
                 PillButton(
-                    text = if (canInstall) "Install on watch" else "Connect your watch to install",
-                    enabled = canInstall && !busy,
+                    text = when {
+                        !canInstall -> "Connect your watch to install"
+                        needsSlotPick -> "Replace & install"
+                        else -> "Install on watch"
+                    },
+                    enabled = canInstall && !busy && (!needsSlotPick || chosenReplace != null),
                     icon = Icons.Outlined.Download,
                     onClick = {
                         state = GalleryInstall.Downloading
@@ -322,10 +371,17 @@ private fun FaceSheet(
                                 return@launch
                             }
                             state = GalleryInstall.Installing(0f)
-                            onFlashWatchface(bytes, { p -> state = GalleryInstall.Installing(p) }) { ok ->
-                                state = if (ok) GalleryInstall.Done else GalleryInstall.Failed(com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).lastWatchfaceError ?: "The watch didn't accept this face. Keep the watch close and try again.")
+                            val onDone: (Boolean) -> Unit = { ok ->
+                                state = if (ok) GalleryInstall.Done else GalleryInstall.Failed(ble.lastWatchfaceError ?: "The watch didn't accept this face. Keep the watch close and try again.")
                                 if (ok) scope.launch { catalog.countInstall(face) }
                             }
+                            ble.flashWatchface(
+                                binBytes = bytes,
+                                onProgress = { p -> state = GalleryInstall.Installing(p) },
+                                onComplete = onDone,
+                                replaceFaceId = chosenReplace,
+                                seed = face.id
+                            )
                         }
                     }
                 )
@@ -379,6 +435,7 @@ private fun OnYourWatch(connected: Boolean) {
     val context = LocalContext.current
     val ble = remember { com.cmfwatch.companion.ble.CmfBleManager.getInstance(context) }
     val faces by ble.installedFaces.collectAsState()
+    val reportedCount by ble.reportedFaceCount.collectAsState()
     val busy by ble.faceTransferBusy.collectAsState()
     var confirm by remember { mutableStateOf<com.cmfwatch.companion.ble.InstalledFace?>(null) }
     var removingId by remember { mutableStateOf<Int?>(null) }
@@ -389,9 +446,10 @@ private fun OnYourWatch(connected: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("On your watch", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
             faces?.let { list ->
-                val free = (capacity - list.size).coerceAtLeast(0)
+                val used = maxOf(list.size, reportedCount ?: 0)
+                val free = (capacity - used).coerceAtLeast(0)
                 Text(
-                    if (free == 0) "Full · ${list.size} faces" else "${list.size} faces · $free free",
+                    if (free == 0) "Full · $used faces" else "$used faces · $free free",
                     fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
                     color = if (free == 0) CmfError else CmfOnSurfaceVariant
                 )

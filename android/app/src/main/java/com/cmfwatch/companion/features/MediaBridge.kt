@@ -1,12 +1,16 @@
 package com.cmfwatch.companion.features
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -15,21 +19,31 @@ import com.cmfwatch.companion.ble.WatchCommands
 /**
  * Mirrors the phone's current media session to the watch's music screen and executes the
  * watch's music buttons. Needs notification access (that is what lets an app see other apps'
- * media sessions); without it this stays idle.
+ * media sessions); without it, media playback state stays idle though volume/media keys still work.
  */
 object MediaBridge {
 
     private const val TAG = "MediaBridge"
+    private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
     private val main = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var sessionManager: MediaSessionManager? = null
+    private var volumeReceiverRegistered = false
     private var controllers: List<MediaController> = emptyList()
     private var active: MediaController? = null
     private var lastSent: ByteArray? = null
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         onSessionsChanged(list.orEmpty())
+    }
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_VOLUME_CHANGED) return
+            main.removeCallbacks(pushRunnable)
+            main.postDelayed(pushRunnable, 150)
+        }
     }
 
     private val callback = object : MediaController.Callback() {
@@ -44,6 +58,18 @@ object MediaBridge {
     fun start(context: Context) = main.post {
         val ctx = context.applicationContext
         appContext = ctx
+        if (!volumeReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter(ACTION_VOLUME_CHANGED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(volumeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.registerReceiver(volumeReceiver, filter)
+                }
+                volumeReceiverRegistered = true
+            }
+        }
         if (!WatchNotificationListener.isAccessGranted(ctx)) return@post
         val manager = ctx.getSystemService(MediaSessionManager::class.java) ?: return@post
         val component = ComponentName(ctx, WatchNotificationListener::class.java)
@@ -72,9 +98,19 @@ object MediaBridge {
     }
 
     private fun onControllerChanged() {
-        active = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: controllers.firstOrNull()
+        active = pickActiveController(controllers)
         main.removeCallbacks(pushRunnable)
         main.postDelayed(pushRunnable, 300)
+    }
+
+    private fun pickActiveController(list: List<MediaController>): MediaController? {
+        return list.firstOrNull {
+            val s = it.playbackState?.state
+            s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING
+        } ?: list.firstOrNull {
+            val s = it.playbackState?.state
+            s == PlaybackState.STATE_PAUSED || s == PlaybackState.STATE_STOPPED
+        } ?: list.firstOrNull { it.metadata != null }
     }
 
     /** Sends the current track (used after the watch reconnects). */
@@ -88,7 +124,7 @@ object MediaBridge {
         val audio = ctx.getSystemService(AudioManager::class.java) ?: return
         val c = active
         val state = when (c?.playbackState?.state) {
-            null -> WatchCommands.PlayState.NONE
+            null, PlaybackState.STATE_NONE -> WatchCommands.PlayState.NONE
             PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> WatchCommands.PlayState.PLAYING
             else -> WatchCommands.PlayState.PAUSED
         }
@@ -109,19 +145,37 @@ object MediaBridge {
         val ctx = context.applicationContext
         appContext = ctx
         val audio = ctx.getSystemService(AudioManager::class.java)
-        val controls = active?.transportControls
-        when (code) {
-            WatchCommands.MusicButton.PLAY -> controls?.play() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
-            WatchCommands.MusicButton.PAUSE -> controls?.pause() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
-            WatchCommands.MusicButton.NEXT -> controls?.skipToNext() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
-            WatchCommands.MusicButton.PREVIOUS -> controls?.skipToPrevious() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            WatchCommands.MusicButton.VOLUME_UP -> audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
-            WatchCommands.MusicButton.VOLUME_DOWN -> audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+        val controller = active ?: pickActiveController(controllers)
+        val controls = controller?.transportControls
+        val normalized = normalizeButtonCode(code)
+        Log.i(TAG, "Watch music button 0x%04X -> 0x%04X (controller=%s)".format(code, normalized, controller?.packageName))
+        when (normalized) {
+            WatchCommands.MusicButton.PLAY ->
+                controls?.play() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+            WatchCommands.MusicButton.PAUSE ->
+                controls?.pause() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+            WatchCommands.MusicButton.NEXT ->
+                controls?.skipToNext() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+            WatchCommands.MusicButton.PREVIOUS ->
+                controls?.skipToPrevious() ?: audio?.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            WatchCommands.MusicButton.VOLUME_UP ->
+                audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            WatchCommands.MusicButton.VOLUME_DOWN ->
+                audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
             else -> Log.w(TAG, "Unknown music button 0x%04X".format(code))
         }
         // Volume changes don't fire a session callback; report the new level.
         main.removeCallbacks(pushRunnable)
         main.postDelayed(pushRunnable, 300)
+    }
+
+    private fun normalizeButtonCode(code: Int): Int = when (code) {
+        0x0100 -> WatchCommands.MusicButton.PAUSE
+        0x0200 -> WatchCommands.MusicButton.PREVIOUS
+        0x0201 -> WatchCommands.MusicButton.NEXT
+        0x0300 -> WatchCommands.MusicButton.VOLUME_DOWN
+        0x0301 -> WatchCommands.MusicButton.VOLUME_UP
+        else -> code
     }
 
     private fun AudioManager.dispatchMediaKey(keyCode: Int) {

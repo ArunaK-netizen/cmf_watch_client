@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
@@ -106,6 +107,7 @@ fun HealthScreen(
     onSpO2Click: () -> Unit = {},
     onStressClick: () -> Unit = {},
     onSleepClick: () -> Unit = {},
+    onWomensHealthClick: () -> Unit = {},
     onAvatarClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -232,6 +234,24 @@ fun HealthScreen(
                         context.startActivity(Intent.createChooser(intent, "Export report"))
                     }
                 )
+            }
+
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .cmfCard()
+                        .clickable(onClick = onWomensHealthClick)
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(Icons.Outlined.CalendarMonth, null, tint = CmfPrimary, modifier = Modifier.size(22.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Women's health", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = CmfOnSurface)
+                        Text("Cycle predictions & watch reminders", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                    }
+                }
             }
         }
     }

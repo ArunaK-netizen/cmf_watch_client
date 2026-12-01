@@ -75,6 +75,7 @@ import com.cmfwatch.companion.ui.theme.CmfTertiary
 import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import java.text.NumberFormat
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -188,6 +189,9 @@ fun HomeScreen(
                     moveProgress = moveProgress.coerceAtMost(1f),
                     exerciseProgress = exerciseProgress.coerceAtMost(1f),
                     standProgress = standProgress.coerceAtMost(1f),
+                    todaySteps = summary.todaySteps,
+                    stepGoal = goals.stepGoal,
+                    todayDistanceKm = summary.todayDistanceKm,
                     onClick = onActivityClick,
                     onStandClick = { showStandCalibrateDialog = true }
                 )
@@ -362,6 +366,9 @@ private fun ActivityRingsCard(
     moveProgress: Float,
     exerciseProgress: Float,
     standProgress: Float,
+    todaySteps: Int?,
+    stepGoal: Int,
+    todayDistanceKm: Float?,
     onClick: () -> Unit,
     onStandClick: () -> Unit = {}
 ) {
@@ -481,6 +488,112 @@ private fun ActivityRingsCard(
                 dot = CmfSecondaryContainer,
                 onClick = onStandClick
             )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        DailyStepsStrip(
+            steps = todaySteps,
+            stepGoal = stepGoal,
+            distanceKm = todayDistanceKm
+        )
+    }
+}
+
+@Composable
+private fun DailyStepsStrip(
+    steps: Int?,
+    stepGoal: Int,
+    distanceKm: Float?
+) {
+    val nf = remember { NumberFormat.getIntegerInstance() }
+    val safeGoal = stepGoal.coerceAtLeast(1)
+    val progress = ((steps ?: 0).toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
+    val pct = if (steps != null) ((steps.toFloat() / safeGoal.toFloat()) * 100f).roundToInt() else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CmfSurfaceLow)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(CmfPrimaryContainer)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "STEPS TODAY",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.5.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = steps?.let { nf.format(it) } ?: "--",
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        text = " / ${nf.format(stepGoal)}",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        color = CmfOnSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = pct?.let { "$it%" } ?: "--",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = CmfOnSurface
+                )
+                Text(
+                    text = distanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: "Distance --",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(PillShape)
+                .background(CmfSurfaceContainer)
+        ) {
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(6.dp)
+                        .clip(PillShape)
+                        .background(CmfPrimaryContainer)
+                )
+            }
         }
     }
 }

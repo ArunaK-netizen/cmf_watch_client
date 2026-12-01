@@ -26,15 +26,13 @@ This project provides a complete ecosystem: a **native Android companion app** w
 ## 🌟 Key Features
 
 ### 📱 Native Android Companion App (`android/`)
-- **Pairing:** scan the QR code shown on the watch, or pick it from nearby watches. Progress and errors are shown step by step, and the app reconnects automatically after drop-outs.
-- **Health history:** steps, distance, calories, heart rate (including resting), SpO₂, stress, sleep stages with a nightly hypnogram, and workout summaries, all synced from the watch.
-- **Notifications on the watch:** forwards phone notifications with the watch's app icons (WhatsApp, Telegram, Gmail and others) and incoming calls. Each app can be switched off.
-- **Music control:** the watch's music screen shows the current track and controls play/pause, skip and volume on the phone.
-- **Find my phone and Find my watch:** in both directions.
-- **Watch settings:** continuous heart rate, all-day SpO₂, stress monitoring, heart-rate and SpO₂ alerts, raise to wake, move and water reminders, units, 12/24-hour time and goals.
-- **Alarms, favourite contacts and the workout list:** managed from the phone.
-- **Custom watch faces:** install a `.bin` face file.
-- **Offline and private:** no account and no network permission. Data stays on the phone, and nothing is shown that the watch didn't measure.
+- **Clinical Light Design System**: Clean off-white canvas with card-based surfaces, custom typography (Plus Jakarta Sans & Inter), and high-visibility status indicators.
+- **Activity Rings & Today View**: Real-time tracking of Move, Exercise, and Stand goals, Heart Rate (BPM), Sleep summary, and Daily Readiness scoring (e.g. 92 High).
+- **Clinical Vitals & Sleep Architecture**: Deep analysis of sleep stages (Deep, Core, REM, Awake), Sleep HRV (ms RMSSD), Respiratory rate, Skin temperature deviation, SpO₂ saturation, and VO₂ Max.
+- **Heart Rate & Variability Analysis**: Daily resting average, Dynamic Zone Analysis bar charts, Daily Floor, and Cardio Peak detection.
+- **Workouts & GPS Route Maps**: Weekly training volume, active session telemetry (pace, calories burned, duration), and verified outdoor run maps with elevation profiles.
+- **Device Management & BLE Sync**: Real-time CMF Watch Pro 2 BLE 5.3 connection status, firmware version, battery telemetry, haptic settings, and Find My Watch integration.
+- **Offline & Private**: Local-first storage powered by Android Room SQLite—zero mandatory cloud sync or third-party data tracking.
 
 ### 🐍 Python BLE Client & Protocol Engine (`cmf_watch_client/`)
 - **Direct GATT BLE Driver**: Local communication over custom GATT services via `Bleak`.
@@ -87,7 +85,7 @@ The Android app source is located in the [`android/`](android/) directory.
 
 #### Prerequisites
 - JDK 17+
-- Android SDK (compile/target API 34, minimum API 26 / Android 8.0)
+- Android SDK (API level 36 target, minimum API 26 / Android 8.0)
 
 #### Build and Install
 ```bash

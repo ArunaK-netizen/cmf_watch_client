@@ -112,6 +112,7 @@ import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -215,6 +216,16 @@ fun ActivityScreen(
             }
 
             item {
+                DailyStepsCard(
+                    steps = summary.todaySteps,
+                    stepGoal = goals.stepGoal,
+                    distanceKm = summary.todayDistanceKm,
+                    caloriesKcal = summary.todayCaloriesKcal,
+                    onEditGoals = { showGoalDialog = true }
+                )
+            }
+
+            item {
                 WeeklyVolumeCard(
                     weeklyKm = weeklyKm,
                     weeklyGoal = weeklyGoal,
@@ -268,6 +279,136 @@ fun ActivityScreen(
                 showGoalDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun DailyStepsCard(
+    steps: Int?,
+    stepGoal: Int,
+    distanceKm: Float?,
+    caloriesKcal: Int?,
+    onEditGoals: () -> Unit
+) {
+    val nf = remember { NumberFormat.getIntegerInstance() }
+    val safeGoal = stepGoal.coerceAtLeast(1)
+    val progress = ((steps ?: 0).toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
+    val pct = if (steps != null) ((steps.toFloat() / safeGoal.toFloat()) * 100f).roundToInt() else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(CmfPrimaryContainer)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "TODAY'S STEPS",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.66.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(
+                        text = steps?.let { nf.format(it) } ?: "--",
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 36.sp,
+                        letterSpacing = (-0.8).sp,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        text = " / ${nf.format(stepGoal)}",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        color = CmfOnSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(PillShape)
+                    .background(CmfSurfaceLow)
+                    .clickable(onClick = onEditGoals)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = "Edit daily goals",
+                    tint = CmfOnSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Goals",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = CmfOnSurface
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(PillShape)
+                .background(CmfSurfaceContainer)
+        ) {
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(8.dp)
+                        .clip(PillShape)
+                        .background(CmfPrimaryContainer)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = distanceKm?.let { "${String.format(Locale.US, "%.2f", it)} km walked" } ?: "Distance --",
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                color = CmfOnSurfaceVariant
+            )
+            Text(
+                text = listOfNotNull(
+                    caloriesKcal?.let { "$it kcal" },
+                    pct?.let { "$it% of goal" }
+                ).joinToString(" · ").ifEmpty { "Sync watch to update" },
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                color = CmfOnSurfaceVariant
+            )
+        }
     }
 }
 

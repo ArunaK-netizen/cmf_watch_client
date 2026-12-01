@@ -118,4 +118,119 @@ class WatchCommandsTest {
         assertEquals("V1.0.3", TelemetryDecoders.decodeFirmwareVersion("V1.0.3".toByteArray()))
         assertEquals(null, TelemetryDecoders.decodeFirmwareVersion(ByteArray(0)))
     }
+
+    @Test
+    fun weatherLayoutAndWmoMapping() {
+        assertEquals(WatchCommands.WeatherCondition.SUNNY, WatchCommands.wmoToCmfCondition(0, isDay = true))
+        assertEquals(WatchCommands.WeatherCondition.NIGHT_CLEAR, WatchCommands.wmoToCmfCondition(0, isDay = false))
+        assertEquals(WatchCommands.WeatherCondition.RAIN, WatchCommands.wmoToCmfCondition(61, isDay = true))
+        assertEquals(WatchCommands.WeatherCondition.THUNDER, WatchCommands.wmoToCmfCondition(95, isDay = true))
+
+        val payload = WatchCommands.weather(
+            today = WatchCommands.WeatherDay(
+                conditionCode = 1,
+                tempC = 28,
+                maxTempC = 31,
+                minTempC = 21,
+                humidity = 62,
+                aqi = 42,
+                uvIndex = 6,
+                windSpeed = 12,
+                sunriseEpochSec = 1_700_000_000L,
+                sunsetEpochSec = 1_700_040_000L
+            ),
+            forecasts = listOf(
+                WatchCommands.WeatherDay(conditionCode = 4, tempC = 27, maxTempC = 27, minTempC = 20, humidity = 75)
+            ),
+            hourly = listOf(
+                WatchCommands.WeatherHour(tempC = 29, conditionCode = 26)
+            ),
+            location = "Bengaluru"
+        )
+        assertEquals(199, payload.size)
+        // Today's 9 bytes: cond=1, temp=128, max=131, min=121, hum=62, aqi=42 (BE 00 2A), uv=6, wind=12
+        assertEquals("018083793e002a060c", hex(payload.copyOfRange(0, 9)))
+        // Missing forecast day slot uses -99°C sentinel (0x01)
+        assertEquals("000101010000000000", hex(payload.copyOfRange(18, 27)))
+        // First hourly slot (offset 63) + city name (offset 111..120)
+        assertEquals("811a", hex(payload.copyOfRange(63, 65)))
+        assertEquals("Bengaluru", String(payload.copyOfRange(111, 120)))
+        assertEquals(0, payload[142].toInt())
+        // Sunrise/sunset at offset 143 in little-endian
+        val sun = java.nio.ByteBuffer.wrap(payload, 143, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1_700_000_000, sun.int)
+        assertEquals(1_700_040_000, sun.int)
+    }
+
+    @Test
+    fun worldClockAndDstLayout() {
+        val list = WatchCommands.worldClock(listOf(67, 110, 999, 67))
+        // Deduped valid IDs (67, 110) -> 01 02 + u16 LE (43 00) + u16 LE (6e 00)
+        assertEquals("010243006e00", hex(list))
+
+        val empty = WatchCommands.worldClock(emptyList())
+        assertEquals("0100", hex(empty))
+
+        val dst = WatchCommands.worldClockDst(
+            listOf(
+                WatchCommands.WorldClockDstSpec(67, 3600, 1_700_000_000L, 1_710_000_000L)
+            )
+        )
+        assertEquals(14, dst.size)
+        val bb = java.nio.ByteBuffer.wrap(dst).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1, bb.get().toInt())
+        assertEquals(1, bb.get().toInt())
+        assertEquals(67, bb.short.toInt())
+        assertEquals(3600, bb.short.toInt())
+        assertEquals(1_700_000_000, bb.int)
+        assertEquals(1_710_000_000, bb.int)
+    }
+
+    @Test
+    fun femaleCycleLayout() {
+        // Incomplete mark pair (markEnd == 0) must zero BOTH mark fields per firmware check at 0x100cfdf8
+        val partialMark = WatchCommands.femaleCycle(
+            WatchCommands.FemaleCycleSpec(
+                predictionEnabled = true,
+                notificationsEnabled = true,
+                periodStartAlert = true,
+                periodStartNotifyDaysBefore = 2,
+                ovulationAlert = false,
+                ovulationNotifyDaysBefore = 1,
+                fertileWindowAlert = true,
+                fertileWindowNotifyDaysBefore = 3,
+                periodLengthDays = 5,
+                cycleLengthDays = 28,
+                cycleStartEpochSec = 1_750_000_000L,
+                markStartEpochSec = 1_750_000_000L,
+                markEndEpochSec = 0L
+            )
+        )
+        assertEquals(23, partialMark.size)
+        assertEquals("010101010200010103051c", hex(partialMark.copyOfRange(0, 11)))
+        val bb = java.nio.ByteBuffer.wrap(partialMark, 11, 12).order(java.nio.ByteOrder.BIG_ENDIAN)
+        assertEquals(1_750_000_000, bb.int)
+        assertEquals(0, bb.int)
+        assertEquals(0, bb.int)
+    }
+
+    @Test
+    fun taskRemindersLayout() {
+        val payload = WatchCommands.taskReminders(
+            listOf(
+                WatchCommands.TaskReminderSpec(
+                    id = 3,
+                    enabled = true,
+                    remindEpochSec = 1_760_000_000L,
+                    completed = false,
+                    repeatDaysMask = 0x15,
+                    repeatMode = WatchCommands.ReminderRepeat.CUSTOM_WEEKDAYS,
+                    title = "Standup"
+                )
+            )
+        )
+        assertEquals(2 + 10 + 7, payload.size)
+        assertEquals("0101" + "0301" + "%08x".format(1_760_000_000) + "00150507" + hex("Standup".toByteArray()), hex(payload))
+        assertEquals("0100", hex(WatchCommands.taskReminders(emptyList())))
+    }
 }

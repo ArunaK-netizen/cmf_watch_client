@@ -31,6 +31,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
       - name: Run Android checks
         working-directory: android
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon

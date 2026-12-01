@@ -1,6 +1,6 @@
 # Experiment 01: Distance & Cadence Data Collection Guide
 
-This guide provides practical, step-by-step field instructions for performing **Experiment 01 (Cadence-Adaptive Stride Length & Distance Estimation)** using the `cmf-watch-client` experiment recorder.
+This guide provides practical field instructions for performing **Experiment 01 (Cadence-Adaptive Stride Length & Distance Estimation)** with the [separate Python client](https://github.com/ArunaK-netizen/cmf_watch_python_client). It is retained here as protocol and algorithm research documentation; the Python source and CLI now live in that repository. Follow its setup instructions before running the commands below.
 
 ---
 

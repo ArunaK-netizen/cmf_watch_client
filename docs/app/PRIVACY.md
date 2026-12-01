@@ -1,35 +1,24 @@
-# CMF Watch Companion Privacy & Security Architecture
+# Android Companion Privacy
 
-This document defines privacy controls, zero-secret logging rules, credential storage standards, GPS data isolation, and user data export features for the **CMF Watch Companion Android Application**.
+The Android app connects directly to the watch over Bluetooth LE. Health history and settings are stored on the device by default; the app does not upload them to a project-operated backend.
 
----
+## Data stored on the device
 
-## 1. Zero-Secret Logging Rule
+- Synced health records are kept in app-private files.
+- Dashboard snapshots, watch settings, user goals, and pairing information are kept in app-private preferences.
+- Pairing information includes the watch address and authentication key. The authentication key is encrypted with AES-GCM using a key held by Android Keystore before it is saved in app-private preferences. Existing plaintext pairing keys are encrypted and migrated on their next read; the legacy preference is removed only after the encrypted value is saved successfully. The watch address and display name remain in app-private preferences.
+- The app disables Android application backup (`allowBackup="false"`).
 
-> [!CAUTION]
-> **Strict Security Constraint**: BLE pairing authkeys, session nonces, derived AES-128 keys, device secrets, and authorization tokens must **NEVER** be printed to system `Logcat`, file logs, or console outputs.
+Do not share pairing information, device addresses, health data, or sensitive screenshots in public issues or pull requests.
 
-### Redaction Rules in Code:
-```kotlin
-// WRONG: Logs raw key bytes
-Log.d(TAG, "Derived session key: ${sessionKey.toHex()}")
+## Optional Google Drive backup
 
-// CORRECT: Redacts key bytes
-Log.d(TAG, "Derived session key: [REDACTED]")
-```
+Users may choose to sign in and back up or restore settings, goals, and synced telemetry using the Google Drive `drive.appdata` scope. Backup is optional and uses the user's private app-data area; it is not a project-operated server. Users can revoke access from their Google Account.
 
----
+## Network use
 
-## 2. Sensitive Personal Data Boundaries
+Network access supports community watch-face browsing, weather, optional Google Drive backup, and checking GitHub Releases for app updates. Core Bluetooth watch communication and locally stored history do not require a project backend.
 
-1. **GPS Coordinates**: Raw workout GPS track points (`0xA05A`) are stored exclusively in local encrypted database storage. GPS coordinates are **NEVER** committed to Git repositories or sent to unauthenticated third-party telemetry services.
-2. **Local Credential Storage**: Pairing secrets (`cmf_config.json` / Android `EncryptedSharedPreferences`) are protected using Android Keystore hardware-backed keys.
-3. **Data Export Controls**: Users retain 100% ownership of their data. The application provides explicit local JSON export/import and optional Google Drive backup.
+## Security reports
 
----
-
-## 3. Optional Google Drive Backup (`drive.appdata`)
-
-- Signing in with Google is **optional** and used exclusively to back up and restore your watch settings, goals, and synced telemetry history to your **own private Google Drive App Data folder (`https://www.googleapis.com/auth/drive.appdata`)**.
-- CMF Companion cannot list, read, or modify any other files in your Google Drive.
-- No telemetry, account profile data, or OAuth tokens are transmitted to any developer-operated server. You can sign out or revoke access at any time from Google Account permissions.
+Please report security vulnerabilities privately according to [SECURITY.md](../../SECURITY.md), not through a public issue.

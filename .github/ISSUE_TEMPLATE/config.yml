@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contribution guidelines
+    url: https://github.com/ArunaK-netizen/cmf_watch_client/blob/main/CONTRIBUTING.md
+    about: Read the development, testing, and privacy guidelines before contributing.
+  - name: Security and privacy policy
+    url: https://github.com/ArunaK-netizen/cmf_watch_client/blob/main/SECURITY.md
+    about: Report security issues privately; do not post vulnerability details publicly.

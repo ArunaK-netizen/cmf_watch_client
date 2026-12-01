@@ -1,24 +1,12 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
+# Native libraries
 *.so
 
 # Environment & IDE
 .env
-.venv
-env/
-venv/
-ENV/
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# Testing & Coverage
-.pytest_cache/
-.coverage
-htmlcov/
 
 # Sensitive Device Credentials & Real Telemetry Data (STRICT PRIVACY)
 cmf_config.json
@@ -34,11 +22,9 @@ reverse-engineering/nothing-x/apk_extracted/
 reverse-engineering/Nothing+X_*.xapk
 *.bin
 
-# Packaging & Build Artifacts
+# Build Artifacts
 build/
 dist/
-*.egg-info/
-.eggs/
 
 # Logs
 *.log

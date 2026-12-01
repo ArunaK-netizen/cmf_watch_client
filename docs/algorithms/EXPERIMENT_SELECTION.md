@@ -1,6 +1,6 @@
 # Rigorous Experiment Selection Analysis: First Algorithm Target
 
-This document presents a multi-criteria decision matrix and technical trade-off evaluation to select the **single best health/fitness metric to improve first** in our independent CMF Watch Client.
+This document preserves research originally prepared for the separate [Python client](https://github.com/ArunaK-netizen/cmf_watch_python_client). It compares candidate health/fitness algorithms; it is not a roadmap or implementation claim for the Android app in this repository.
 
 The selection process evaluates candidate improvements strictly against empirical evidence, data accessibility constraints, ground-truth measurement feasibility, and statistical demonstration capability.
 

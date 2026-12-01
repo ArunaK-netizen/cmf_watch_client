@@ -2,6 +2,8 @@
 
 Status as of 2026-11-29, tested against a CMF Watch Pro 2 (firmware 1.0.0.73) and a Nothing Phone (2a).
 
+This status snapshot predates some app features now present in the source. In particular, weather sync has since been implemented; this page should not be read as a complete inventory of the current UI.
+
 - **Verified**: observed working on the watch, or the watch acknowledged the command.
 - **Built**: implemented to the documented byte format but not yet exercised end to end on the watch.
 - **Not available**: the protocol isn't known yet; there's no UI for it.
@@ -50,6 +52,7 @@ independent implementation) and from traffic logged on the watch.
 | Favourite contacts | 0x00D5/0x0001 | Built |
 | Workout list order | 0x00DC/0x0001 | Built |
 | Watch faces | 0xFFFF/0x8052 … | Built |
+| Weather sync | 0xFFFF/0x906B | Built (fetches forecast data online; watch behavior not verified here) |
 
 ## Watch → phone requests
 
@@ -60,5 +63,5 @@ independent implementation) and from traffic logged on the watch.
 
 ## Not available yet
 
-Do-not-disturb schedule, quick replies, camera remote, weather (needs network access),
-live workouts and starting workouts from the phone. Their payloads aren't documented.
+Do-not-disturb schedule, quick replies, camera remote, live workouts and starting workouts
+from the phone. Their payloads aren't documented.

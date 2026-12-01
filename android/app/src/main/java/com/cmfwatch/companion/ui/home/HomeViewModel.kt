@@ -250,10 +250,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 stand = store.computeStandHoursToday()
             )
         }
-        android.util.Log.i(
-            "HomeViewModel",
-            "refreshActivity: intervals=${result.all.size} today=${result.today.size} steps=${result.steps} km=%.2f kcal=${result.kcal}".format(result.km)
-        )
         _uiState.update {
             it.copy(
                 stepIntervalsAll = result.all,

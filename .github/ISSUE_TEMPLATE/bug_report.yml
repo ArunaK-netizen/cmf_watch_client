@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a reproducible problem with the Android companion app
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, search existing issues for the same problem.
+
+        **Privacy:** Do not include watch MAC addresses, pairing keys, credentials, real health or location data, or unredacted BLE captures. Remove personal data from logs and screenshots.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Android companion app
+        - BLE protocol
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest reliable sequence of steps.
+      placeholder: |
+        1. Connect to the watch
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      placeholder: For example, 1.1.0
+  - type: input
+    id: environment
+    attributes:
+      label: Device and software versions
+      description: Include watch model and firmware, Android version, and phone model.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Optional. Redact personal, health, location, authentication, and device-identifier data before sharing.

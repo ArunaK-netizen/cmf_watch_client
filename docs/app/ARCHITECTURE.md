@@ -1,79 +1,35 @@
-# CMF Watch Companion Application Architecture
+# Android Companion Architecture
 
-This document defines the high-level system architecture, software layering, data flow, reactive state management, and domain separation for the **CMF Watch Companion Android Application**.
+The Android app is a native Kotlin application. It connects directly to supported watches over Android Bluetooth LE APIs and does not depend on a backend service. The separately maintained [Python BLE client](https://github.com/ArunaK-netizen/cmf_watch_python_client) is not part of this app.
 
----
-
-## 1. Architectural Layers & Separation of Concerns
-
-The application follows **Clean Architecture** principles and **Android Unidirectional Data Flow (UDF)** recommendations.
+## Application flow
 
 ```text
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                         PRESENTATION LAYER (UI)                             │
- │   - Jetpack Compose Screens (Home, Health, Activity, Sleep, Device, History)│
- │   - ViewModels (StateFlow / UI State management)                            │
- │   - Material 3 Design System & Nothing NType82 Typography                   │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼  (Observes UI State / Triggers Events)
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                           DOMAIN LAYER (CORE)                               │
- │   - Domain Models (HealthSummary, HeartRateSample, SleepSession, Workout)   │
- │   - Use Cases (SyncHealthDataUseCase, GetDashboardSummaryUseCase, etc.)     │
- │   - Replaceable Algorithm Engines (StrideEngine, StressNormalizer, Sleep)   │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼  (Calls Repositories)
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                            DATA LAYER (STORAGE)                             │
- │   - Repositories (HealthRepository, DeviceRepository, SyncRepository)       │
- │   - Local Data Source: Room SQLite Database (`cmf_health.db`)              │
- │   - Remote Data Source: Ktor / Retrofit MongoDB REST API Client             │
- └─────────────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼  (Communicates over GATT)
- ┌─────────────────────────────────────────────────────────────────────────────┐
- │                             BLE PROTOCOL LAYER                              │
- │   - CMF Watch BLE GATT Driver & Connection Manager                         │
- │   - Protocol Framer, AES-128-CBC Decryptor, Nonce Handshake (0xFFFF 8047)  │
- │   - Telemetry Decoders (0x0053, 0x0056, 0x0058, 0x009D, 0x0055, 0xA05A)     │
- └─────────────────────────────────────────────────────────────────────────────┘
+Compose screens
+      ↕ user actions / observed state
+MainActivity and HomeViewModel
+      ↕
+Feature controllers and local stores
+      ↕
+CmfBleManager / foreground BLE service
+      ↕ BluetoothGatt
+CMF / Nothing watch
 ```
 
----
+### Presentation
 
-## 2. Unidirectional Data Flow (UDF) & State Management
+Jetpack Compose screens under `ui/` present device, activity, health, watch-face, and settings features. `MainActivity` wires app-level actions and hosts the navigation shell. View models expose state to the UI.
 
-Each screen is powered by a dedicated `ViewModel` maintaining a single immutable `UI State` data class emitted via Kotlin `StateFlow`.
+### Watch communication
 
-### Key UI States:
-- **`Loading`**: Fetching local cached data or authenticating session.
-- **`Connected`**: GATT peripheral connected, session key established.
-- **`Disconnected`**: Watch disconnected, displaying last cached telemetry.
-- **`Syncing`**: Active `ACTIVITY_FETCH_1/2` burst in progress.
-- **`NoData`**: Fresh installation or no watch records recorded yet.
-- **`Error`**: Connection timeout or BLE error state.
+`ble/` contains the Android Bluetooth connection/service and protocol handling. It implements pairing, session setup, commands, frame handling, and watch data transfer natively in Kotlin. Protocol changes should be validated with tests and, where possible, against a real watch.
 
----
+### Features and domain
 
-## 3. Replaceable Algorithm Engine Layer
+`features/` coordinates watch controls and app integrations. `domain/` contains models and calculation helpers. Screens invoke these components through the app's existing view-model/controller patterns.
 
-To fulfill our long-term goal of improving upon proprietary Nothing X calculations, all algorithmic transformations operate behind strict interface contracts in `domain/algorithms/`:
+### Local data and optional network features
 
-```kotlin
-interface StrideLengthEngine {
-    fun calculateStrideLength(cadenceSpm: Float, userHeightCm: Float): Float
-    fun calculateDistance(stepIntervals: List<StepInterval>, userHeightCm: Float): Float
-}
+Health telemetry is stored on-device in app-private storage. Settings, goals, and cached summaries use local preferences. The app does not sync data to a project-operated backend. Optional Google Drive backup writes to the user's private app-data area; network access is also used for community watch faces, weather, and checking GitHub Releases for updates.
 
-interface StressNormalizationEngine {
-    fun normalizeStress(rawRmssd: Float, userBaseline: HrvBaseline): Int
-}
-
-interface SleepStageFilterEngine {
-    fun smoothStageSequence(rawStages: List<SleepStageInterval>): List<SleepStageInterval>
-}
-```
-
-This guarantees that we can plug in custom statistical models, machine learning algorithms, or physiological equations without modifying the UI layer or data storage layer.
+See [DATA_MODEL.md](DATA_MODEL.md), [SYNC_ARCHITECTURE.md](SYNC_ARCHITECTURE.md), [PRIVACY.md](PRIVACY.md), and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the corresponding details and known limitations.

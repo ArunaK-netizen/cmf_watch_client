@@ -274,7 +274,7 @@ class WatchFeatureController private constructor(context: Context) {
     private suspend fun pushWeather(forceRefresh: Boolean): Boolean = weatherMutex.withLock {
         val loc = store.weatherLocation.value ?: WeatherSync.detectCityByIp()?.also {
             store.saveWeatherLocation(it)
-            Log.i(TAG, "Auto-detected weather city: ${it.name} (${it.latitude}, ${it.longitude})")
+            Log.i(TAG, "Auto-detected weather location.")
         }
         if (loc == null) {
             store.saveWeatherStatus(
@@ -322,7 +322,7 @@ class WatchFeatureController private constructor(context: Context) {
             if (ok) snapshot.status else snapshot.status.copy(error = "Watch isn't connected right now.")
         )
         if (ok) {
-            Log.i(TAG, "Weather synced to watch: ${loc.name} ${snapshot.status.tempC}°C (${snapshot.status.conditionLabel})")
+            Log.i(TAG, "Weather synced to watch.")
         }
         return@withLock ok
     }

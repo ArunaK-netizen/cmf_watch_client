@@ -241,7 +241,7 @@ fun AppNavigationShell(
                     onBack = { settingsPage = null }
                 )
                 target == "faces" -> WatchFaceGalleryScreen(
-                    canInstall = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
+                    canInstall = summary.connectionState.isReady(),
                     onBack = { watchFacesOpen = false },
                     onFlashWatchface = actions.onFlashWatchface
                 )

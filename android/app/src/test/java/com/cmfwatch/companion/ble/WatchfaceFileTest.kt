@@ -52,4 +52,36 @@ class WatchfaceFileTest {
         assertNull(WatchfaceFile.nameOf(ByteArray(10)))
         assertNull(WatchfaceFile.nameOf("PK\u0003\u0004 a zip, not a face".toByteArray() + ByteArray(100)))
     }
+
+    @Test
+    fun deleteFillerIsValidFaceContainer() {
+        val filler = WatchfaceFile.deleteFiller()
+        assertEquals(4096, filler.size)
+        assertEquals("delete", WatchfaceFile.nameOf(filler))
+    }
+
+    @Test
+    fun parsesAndReconcilesA055Inventory() {
+        // Real payload observed on Watch Pro 2: header 01 03 06 07 + 6 stock IDs.
+        val payload = java.nio.ByteBuffer.allocate(28).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .put(0x01).put(0x03).put(0x06).put(0x07)
+            .putInt(292).putInt(328).putInt(330).putInt(284).putInt(277).putInt(280)
+            .array()
+        val parsed = WatchfaceInventory.parse(payload)!!
+        assertEquals(6, parsed.totalCount)
+        assertEquals(7, parsed.capacity)
+        assertEquals(listOf(292, 328, 330, 284, 277, 280), parsed.ids)
+
+        // When the watch reverted to 6 stock faces, stale locally tracked FMC IDs must be pruned.
+        assertEquals(
+            emptyList<Int>(),
+            WatchfaceInventory.reconcileAppended(parsed.ids, parsed.totalCount, listOf(1005353014))
+        )
+
+        // With 5 stock faces and totalCount == 6, 1 side-loaded slot exists; keep only the newest.
+        assertEquals(
+            listOf(22222),
+            WatchfaceInventory.reconcileAppended(listOf(292, 328, 330, 284, 277), 6, listOf(11111, 22222))
+        )
+    }
 }

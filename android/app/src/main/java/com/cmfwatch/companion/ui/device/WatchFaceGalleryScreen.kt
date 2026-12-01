@@ -379,6 +379,7 @@ private fun OnYourWatch(connected: Boolean) {
     val context = LocalContext.current
     val ble = remember { com.cmfwatch.companion.ble.CmfBleManager.getInstance(context) }
     val faces by ble.installedFaces.collectAsState()
+    val reportedCount by ble.reportedFaceCount.collectAsState()
     val busy by ble.faceTransferBusy.collectAsState()
     var confirm by remember { mutableStateOf<com.cmfwatch.companion.ble.InstalledFace?>(null) }
     var removingId by remember { mutableStateOf<Int?>(null) }
@@ -389,9 +390,10 @@ private fun OnYourWatch(connected: Boolean) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("On your watch", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
             faces?.let { list ->
-                val free = (capacity - list.size).coerceAtLeast(0)
+                val used = maxOf(list.size, reportedCount ?: 0)
+                val free = (capacity - used).coerceAtLeast(0)
                 Text(
-                    if (free == 0) "Full · ${list.size} faces" else "${list.size} faces · $free free",
+                    if (free == 0) "Full · $used faces" else "$used faces · $free free",
                     fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
                     color = if (free == 0) CmfError else CmfOnSurfaceVariant
                 )

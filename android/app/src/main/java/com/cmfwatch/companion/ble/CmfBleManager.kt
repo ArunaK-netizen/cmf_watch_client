@@ -213,6 +213,10 @@ class CmfBleManager private constructor(private val context: Context) {
     private val _installedFaces = MutableStateFlow<List<InstalledFace>?>(null)
     val installedFaces: StateFlow<List<InstalledFace>?> = _installedFaces.asStateFlow()
 
+    /** Total watch-face count reported in the last 0xA055 header (includes side-loaded faces). */
+    private val _reportedFaceCount = MutableStateFlow<Int?>(null)
+    val reportedFaceCount: StateFlow<Int?> = _reportedFaceCount.asStateFlow()
+
     /** True while a face is being installed or removed (one transfer at a time). */
     private val _faceTransferBusy = MutableStateFlow(false)
     val faceTransferBusy: StateFlow<Boolean> = _faceTransferBusy.asStateFlow()
@@ -427,8 +431,18 @@ class CmfBleManager private constructor(private val context: Context) {
     }
 
     private fun clearPairing() {
-        prefs.edit().remove(KEY_MAC).remove(KEY_NAME).remove(KEY_AUTH).remove(KEY_FACE_ID).apply()
+        prefs.edit()
+            .remove(KEY_MAC)
+            .remove(KEY_NAME)
+            .remove(KEY_AUTH)
+            .remove(KEY_FACE_ID)
+            .remove(KEY_APPENDED_FACES)
+            .remove(KEY_APPENDED_FACE_NAMES)
+            .apply()
         currentCustomWatchfaceId = null
+        reportedFaceIds = emptyList()
+        _reportedFaceCount.value = null
+        _installedFaces.value = null
         _isPairedWithWatch.value = false
         _connectedDeviceName.value = null
     }
@@ -943,6 +957,9 @@ class CmfBleManager private constructor(private val context: Context) {
         frameAssembler.reset()
         dataFrameAssembler.reset()
         watchfaceIdListReceived = false
+        reportedFaceIds = emptyList()
+        _reportedFaceCount.value = null
+        _installedFaces.value = null
     }
 
     // ------------------------------------------------------------------------------------
@@ -1371,18 +1388,19 @@ class CmfBleManager private constructor(private val context: Context) {
     private var reportedFaceIds: List<Int> = emptyList()
 
     private fun handleInstalledWatchfaceIds(payload: ByteArray) {
-        if (payload.size < 4) return
-        // 4-byte header (…, active?, count, capacity) then u32 LE ids; 0xFFFFFFFF separates groups.
-        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.position(4)
-        val ids = mutableListOf<Int>()
-        while (buffer.remaining() >= 4) {
-            val id = buffer.int
-            if (id != -1 && id != 0) ids += id
-        }
-        reportedFaceIds = ids
+        val parsed = WatchfaceInventory.parse(payload) ?: return
+        reportedFaceIds = parsed.ids
+        _reportedFaceCount.value = parsed.totalCount
         watchfaceIdListReceived = true
-        Log.i(TAG, "Watch faces on watch: $ids (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }})")
+
+        val existingAppended = appendedFaceIds()
+        val reconciled = WatchfaceInventory.reconcileAppended(parsed.ids, parsed.totalCount, existingAppended)
+        if (reconciled != existingAppended) {
+            Log.i(TAG, "Reconciled side-loaded faces: $existingAppended -> $reconciled (watch total=${parsed.totalCount}, listed=${parsed.ids.size})")
+            saveAppendedFaces(reconciled)
+        }
+
+        Log.i(TAG, "Watch faces on watch: ${parsed.ids} (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }})")
         publishFaces()
     }
 
@@ -1418,7 +1436,7 @@ class CmfBleManager private constructor(private val context: Context) {
             try {
                 val code = deleteFace(id)
                 if (code == FINISH_OK) {
-                    reportedFaceIds = reportedFaceIds.filter { it != id }
+                    _reportedFaceCount.value?.let { c -> _reportedFaceCount.value = (c - 1).coerceAtLeast(reportedFaceIds.size) }
                     publishFaces()
                     done(true, null)
                 } else {
@@ -1486,7 +1504,9 @@ class CmfBleManager private constructor(private val context: Context) {
                 // The watch refuses a face replacing itself, so an earlier copy goes first.
                 if (newId in appendedFaceIds() || newId in reportedFaceIds) {
                     progress(0.02f)
-                    deleteFace(newId)
+                    if (deleteFace(newId) == FINISH_OK) {
+                        _reportedFaceCount.value?.let { c -> _reportedFaceCount.value = (c - 1).coerceAtLeast(reportedFaceIds.size) }
+                    }
                 }
 
                 progress(0.05f)
@@ -1496,7 +1516,11 @@ class CmfBleManager private constructor(private val context: Context) {
                     val oldest = appendedFaceIds().firstOrNull()
                         ?: fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
                     Log.i(TAG, "Watch face slots full; removing oldest app-installed face $oldest")
-                    if (deleteFace(oldest) != FINISH_OK) forgetAppendedFace(oldest)
+                    if (deleteFace(oldest) != FINISH_OK) {
+                        forgetAppendedFace(oldest)
+                    } else {
+                        _reportedFaceCount.value?.let { c -> _reportedFaceCount.value = (c - 1).coerceAtLeast(reportedFaceIds.size) }
+                    }
                     progress(0.05f)
                     finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
                 }
@@ -1504,6 +1528,7 @@ class CmfBleManager private constructor(private val context: Context) {
                 when (finish) {
                     FINISH_OK -> {
                         rememberAppendedFace(newId, name)
+                        _reportedFaceCount.value = (_reportedFaceCount.value ?: reportedFaceIds.size) + 1
                         publishFaces()
                         progress(1f)
                         complete(true)
@@ -1578,9 +1603,9 @@ class CmfBleManager private constructor(private val context: Context) {
         }
     }
 
-    /** Removes a face this app added: an upload with new id 0 deletes [id] (data is filler). */
+    /** Removes a face this app added: an upload with new id 0 deletes [id] (filler is discarded). */
     private suspend fun deleteFace(id: Int): Int {
-        val code = uploadFace(oldId = id, newId = 0, data = ByteArray(4096)) {}
+        val code = uploadFace(oldId = id, newId = 0, data = WatchfaceFile.deleteFiller()) {}
         Log.i(TAG, "Delete watch face $id: finish 0x%02X".format(code))
         if (code == FINISH_OK) {
             forgetAppendedFace(id)
@@ -1591,6 +1616,17 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun appendedFaceIds(): List<Int> =
         prefs.getString(KEY_APPENDED_FACES, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
+
+    private fun saveAppendedFaces(ids: List<Int>) {
+        val keep = ids.toSet()
+        val names = org.json.JSONObject().apply {
+            appInstalledFaceNames().forEach { (k, v) -> if (k in keep) put(k.toString(), v) }
+        }
+        prefs.edit().apply {
+            if (ids.isEmpty()) remove(KEY_APPENDED_FACES) else putString(KEY_APPENDED_FACES, ids.joinToString(","))
+            if (names.length() == 0) remove(KEY_APPENDED_FACE_NAMES) else putString(KEY_APPENDED_FACE_NAMES, names.toString())
+        }.apply()
+    }
 
     private fun rememberAppendedFace(id: Int, name: String) {
         val list = appendedFaceIds().filter { it != id } + id
@@ -1607,7 +1643,7 @@ class CmfBleManager private constructor(private val context: Context) {
     }.getOrDefault(emptyMap())
 
     private fun forgetAppendedFace(id: Int) {
-        prefs.edit().putString(KEY_APPENDED_FACES, appendedFaceIds().filter { it != id }.joinToString(",")).apply()
+        saveAppendedFaces(appendedFaceIds().filter { it != id })
     }
 
     private suspend fun awaitWatchfaceEvent(cmd2: Int, timeoutMs: Long): DataTransferEvent = withTimeout(timeoutMs) {

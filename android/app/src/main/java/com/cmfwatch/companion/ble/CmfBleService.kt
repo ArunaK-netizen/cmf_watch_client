@@ -1,6 +1,5 @@
 package com.cmfwatch.companion.ble
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,145 +12,129 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.cmfwatch.companion.MainActivity
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
+/**
+ * Keeps the process alive so [CmfBleManager] can hold the watch connection and run its
+ * background sync schedule while the app is closed. All connection logic lives in the manager.
+ */
 class CmfBleService : Service() {
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private lateinit var bleManager: CmfBleManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var ble: CmfBleManager
 
     override fun onCreate() {
         super.onCreate()
-        Log.i(TAG, "CmfBleService created. Initializing background BLE manager...")
-        bleManager = CmfBleManager.getInstance(applicationContext)
-
-        createNotificationChannel()
-
-        // Observe connection state to update notification subtitle dynamically
-        serviceScope.launch {
-            bleManager.connectionState.collect { state ->
-                updateNotification(state)
-            }
-        }
-
-        // Start 30-minute passive background sync loop (battery optimization)
-        serviceScope.launch {
-            while (isActive) {
-                delay(1_800_000) // 30 minutes
-                if (bleManager.connectionState.value == DeviceConnectionState.CONNECTED_PAIRED) {
-                    Log.i(TAG, "Running 30-minute passive BLE telemetry sync...")
-                    bleManager.fetchBattery()
-                    bleManager.triggerSync()
-                }
-            }
-        }
+        ble = CmfBleManager.getInstance(applicationContext)
+        com.cmfwatch.companion.features.WatchFeatureController.getInstance(applicationContext).start()
+        createChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "CmfBleService onStartCommand executed.")
-        startForegroundServiceNotification(bleManager.connectionState.value)
+        // startForeground must come first: a service started with startForegroundService()
+        // that stops without it can crash the app on newer Android versions.
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(ble.connectionState.value, ble.isReconnecting.value),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+            )
+        } catch (e: Exception) {
+            // Missing Bluetooth permission or a background-start restriction: run without it.
+            Log.w(TAG, "Unable to enter foreground: ${e.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!ble.hasSavedPairing()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!observing) {
+            observing = true
+            scope.launch {
+                combine(ble.connectionState, ble.isReconnecting) { s, r -> s to r }
+                    .distinctUntilChanged()
+                    .collect { (state, reconnecting) -> notify(buildNotification(state, reconnecting)) }
+            }
+        }
+        ble.reconnectSavedWatch()
         return START_STICKY
     }
+
+    private var observing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        scope.cancel()
         super.onDestroy()
-        Log.w(TAG, "CmfBleService destroyed.")
-        serviceScope.cancel()
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "CMF Watch Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Maintains persistent Bluetooth connection to CMF Watch Pro 2"
-                setShowBadge(false)
-            }
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(channel)
+    private fun createChannel() {
+        val channel = NotificationChannel(CHANNEL_ID, "Watch connection", NotificationManager.IMPORTANCE_MIN).apply {
+            description = "Keeps your CMF watch connected and syncing in the background"
+            setShowBadge(false)
         }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    @SuppressLint("ForegroundServiceType")
-    private fun startForegroundServiceNotification(state: DeviceConnectionState) {
-        val notification = buildNotification(state)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } else {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    private fun notify(notification: Notification) {
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification) }
     }
 
-    private fun updateNotification(state: DeviceConnectionState) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification(state))
-    }
-
-    private fun buildNotification(state: DeviceConnectionState): Notification {
-        val pendingIntent = PendingIntent.getActivity(
+    private fun buildNotification(state: DeviceConnectionState, reconnecting: Boolean): Notification {
+        val openApp = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
-        val statusText = when (state) {
-            DeviceConnectionState.CONNECTED_PAIRED, DeviceConnectionState.CONNECTED -> "Connected • Active"
-            DeviceConnectionState.CONNECTING -> "Connecting to CMF Watch..."
-            DeviceConnectionState.SYNCING -> "Syncing telemetry data..."
-            DeviceConnectionState.SCANNING -> "Searching for CMF Watch..."
-            else -> "Disconnected • Tap to open"
+        val text = when {
+            state == DeviceConnectionState.SYNCING -> "Syncing…"
+            state == DeviceConnectionState.CONNECTED_PAIRED -> "Connected"
+            state == DeviceConnectionState.CONNECTING || state == DeviceConnectionState.DISCOVERING_SERVICES ||
+                state == DeviceConnectionState.SUBSCRIBING || state == DeviceConnectionState.AUTHENTICATING ||
+                state == DeviceConnectionState.CONNECTED -> "Connecting…"
+            reconnecting -> "Watch out of range — will reconnect automatically"
+            else -> "Disconnected"
         }
-
-        val appIcon = applicationInfo.icon
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("CMF Watch")
-            .setContentText(statusText)
-            .setSmallIcon(appIcon)
-            .setContentIntent(pendingIntent)
+            .setSmallIcon(R.drawable.ic_stat_watch)
+            .setContentTitle(ble.connectedDeviceName.value ?: "CMF Watch")
+            .setContentText(text)
+            .setContentIntent(openApp)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
     companion object {
         private const val TAG = "CmfBleService"
-        private const val CHANNEL_ID = "cmf_ble_service_channel"
+        private const val CHANNEL_ID = "cmf_watch_connection"
         private const val NOTIFICATION_ID = 9981
 
         fun start(context: Context) {
-            val intent = Intent(context, CmfBleService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CmfBleService::class.java))
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, CmfBleService::class.java)
-            context.stopService(intent)
+            context.stopService(Intent(context, CmfBleService::class.java))
         }
     }
 }
+

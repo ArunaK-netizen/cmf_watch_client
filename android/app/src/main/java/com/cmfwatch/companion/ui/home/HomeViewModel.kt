@@ -5,361 +5,365 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cmfwatch.companion.ble.CmfBleManager
 import com.cmfwatch.companion.ble.CmfBleService
-import com.cmfwatch.companion.domain.models.CmfSport
+import com.cmfwatch.companion.domain.algorithms.PairingQr
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
+import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.storage.HealthSnapshotStore
 import com.cmfwatch.companion.storage.LocalTelemetryStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * Bridges [CmfBleManager] (live link + decoded telemetry) and [LocalTelemetryStore]
+ * (history) into one [DashboardSummary] for the UI.
+ *
+ * Telemetry is persisted on a background dispatcher; the UI state is rebuilt from the store
+ * so every screen shows the same, de-duplicated history.
+ */
+private const val REFRESH_DEBOUNCE_MS = 400L
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val snapshotStore = HealthSnapshotStore(application.applicationContext)
-    private val telemetryStore = LocalTelemetryStore(application.applicationContext)
-    private val bleManager = CmfBleManager.getInstance(application.applicationContext)
+    private val app = application
+    private val snapshotStore = HealthSnapshotStore(application)
+    private val store = LocalTelemetryStore.getInstance(application)
+    private val ble = CmfBleManager.getInstance(application)
 
-    private val _uiState = MutableStateFlow(
-        DashboardSummary(
-            latestHeartRate = null,
-            restingHeartRate = null,
-            latestSpO2 = null,
-            todaySteps = null,
-            todayDistanceKm = null,
-            todayCaloriesKcal = null,
-            lastSleepMinutes = null,
-            latestStressScore = null,
-            deviceBatteryLevel = null,
-            connectionState = bleManager.connectionState.value,
-            lastSyncedAt = null,
-            discoveredDevices = emptyList(),
-            hrSamplesToday = emptyList(),
-            hrSamplesAll = emptyList(),
-            stepIntervalsToday = emptyList(),
-            stepIntervalsAll = emptyList(),
-            workoutsToday = emptyList(),
-            workoutsAll = emptyList(),
-            activeStandHours = 0,
-            latestSleepSession = null,
-            isPairedWithWatch = bleManager.hasSavedPairing()
-        )
-    )
+    private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<DashboardSummary> = _uiState.asStateFlow()
 
+    // Timestamps of the newest point readings, so a late-arriving older batch can't overwrite them.
+
     init {
-        // Load initial persistent snapshots & local telemetry history
-        telemetryStore.pruneOutdatedHeartRateSamples()
-        val cached = snapshotStore.load()
-        val allHR = telemetryStore.getHeartRateSamples()
-        val todayHR = telemetryStore.getHeartRateSamplesToday()
-        val allSteps = telemetryStore.getStepIntervals()
-        val todaySteps = telemetryStore.getStepIntervalsToday()
-        val allWorkouts = telemetryStore.getSavedWorkouts()
-        val todayWorkouts = telemetryStore.getSavedWorkoutsToday()
-        val latestSleep = telemetryStore.getLatestSleepSession()
-        val stands = telemetryStore.computeStandHoursToday()
-
-        // Authoritative production validation: only display today's latest heart rate
-        val initialBpm = todayHR.lastOrNull()?.bpm ?: cached.latestHeartRate?.takeIf {
-            cached.lastSyncedAt != null &&
-            cached.lastSyncedAt.atZone(java.time.ZoneId.systemDefault()).toLocalDate() == java.time.LocalDate.now()
-        }
-        val sleepMins = latestSleep?.totalSleepMinutes ?: cached.lastSleepMinutes
-
-        // Compute today's step totals from the authoritative telemetry store
-        val initialSteps = todaySteps.sumOf { it.steps }.let { if (it > 0) it else cached.todaySteps }
-        val initialDist = todaySteps.sumOf { it.distanceMeters.toDouble() }.toFloat().let { d ->
-            val km = d / 1000f
-            if (km > 0f) km else cached.todayDistanceKm
-        }
-        val initialKcal = todaySteps.sumOf { it.caloriesKcal.toDouble() }.toInt().let { if (it > 0) it else cached.todayCaloriesKcal }
-
-        _uiState.value = cached.copy(
-            latestHeartRate = initialBpm,
-            lastSleepMinutes = sleepMins,
-            todaySteps = initialSteps,
-            todayDistanceKm = initialDist,
-            todayCaloriesKcal = initialKcal,
-            connectionState = bleManager.connectionState.value,
-            hrSamplesToday = todayHR,
-            hrSamplesAll = allHR,
-            stepIntervalsToday = todaySteps,
-            stepIntervalsAll = allSteps,
-            workoutsToday = todayWorkouts,
-            workoutsAll = allWorkouts,
-            activeStandHours = stands,
-            latestSleepSession = latestSleep
-        )
-
-        // Observe Connection State & Auto-save MAC
-        viewModelScope.launch {
-            bleManager.connectionState.collect { state ->
-                _uiState.value = _uiState.value.copy(connectionState = state)
-                if (state == DeviceConnectionState.CONNECTED_PAIRED) {
-                    bleManager.enableRealtimeStream()
-                }
-            }
-        }
-
-        // Observe Pairing State
-        viewModelScope.launch {
-            bleManager.isPairedWithWatch.collect { isPaired ->
-                _uiState.value = _uiState.value.copy(isPairedWithWatch = isPaired)
-            }
-        }
-
-        // Observe Discovered Peripherals
-        viewModelScope.launch {
-            bleManager.discoveredDevices.collect { devices ->
-                _uiState.value = _uiState.value.copy(discoveredDevices = devices)
-            }
-        }
-
-        // Observe Battery Telemetry
-        viewModelScope.launch {
-            bleManager.batteryState.collect { battery ->
-                if (battery != null) {
-                    val updated = _uiState.value.copy(deviceBatteryLevel = battery.level)
-                    _uiState.value = updated
-                    snapshotStore.save(updated)
-                }
-            }
-        }
-
-        // Observe Live Heart Rate Telemetry
-        viewModelScope.launch {
-            bleManager.heartRateFlow.collect { sample ->
-                telemetryStore.saveHeartRateSample(sample)
-                val allHRList = telemetryStore.getHeartRateSamples()
-                val todayHRList = telemetryStore.getHeartRateSamplesToday()
-
-                val updated = _uiState.value.copy(
-                    latestHeartRate = sample.bpm,
-                    hrSamplesToday = todayHRList,
-                    hrSamplesAll = allHRList,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated, sample.timestamp)
-            }
-        }
-
-        // Observe Resting Heart Rate Telemetry
-        viewModelScope.launch {
-            bleManager.restingHeartRate.collect { resting ->
-                if (resting != null) {
-                    val updated = _uiState.value.copy(restingHeartRate = resting)
-                    _uiState.value = updated
-                    snapshotStore.save(updated)
-                }
-            }
-        }
-
-        // Observe Live Workout Active Status & Live Workout Heart Rate
-        var workoutTimerJob: kotlinx.coroutines.Job? = null
-        viewModelScope.launch {
-            bleManager.isWorkoutActive.collect { active ->
-                _uiState.value = _uiState.value.copy(isWorkoutActive = active)
-                if (active) {
-                    workoutTimerJob?.cancel()
-                    workoutTimerJob = viewModelScope.launch {
-                        while (_uiState.value.isWorkoutActive) {
-                            delay(1000)
-                            _uiState.value = _uiState.value.copy(
-                                liveWorkoutDurationSec = _uiState.value.liveWorkoutDurationSec + 1
-                            )
-                        }
-                    }
-                } else {
-                    workoutTimerJob?.cancel()
-                    _uiState.value = _uiState.value.copy(
-                        liveWorkoutDurationSec = 0,
-                        liveWorkoutBpm = null
-                    )
-                }
-            }
-        }
-
-        viewModelScope.launch {
-            bleManager.activeWorkoutType.collect { type ->
-                _uiState.value = _uiState.value.copy(activeWorkoutType = type)
-            }
-        }
-
-        viewModelScope.launch {
-            bleManager.liveWorkoutHeartRate.collect { bpm ->
-                if (bpm != null) {
-                    _uiState.value = _uiState.value.copy(
-                        liveWorkoutBpm = bpm,
-                        latestHeartRate = bpm
-                    )
-                }
-            }
-        }
-
-        // Observe Step Intervals
-        viewModelScope.launch {
-            bleManager.stepFlow.collect { step ->
-                if (step.steps == 0) {
-                    telemetryStore.pruneInvalidStepIntervals(0)
-                }
-                telemetryStore.saveStepInterval(step)
-                val allStepList = telemetryStore.getStepIntervals()
-                val todayStepList = telemetryStore.getStepIntervalsToday()
-                val standsCount = telemetryStore.computeStandHoursToday()
-
-                // Compute totals from the authoritative store to prevent double-counting.
-                // Each step interval has absolute values; we sum ALL today's intervals.
-                val totalSteps = todayStepList.sumOf { it.steps }
-                val totalDist = todayStepList.sumOf { it.distanceMeters.toDouble() }.toFloat() / 1000.0f
-                val totalKcal = todayStepList.sumOf { it.caloriesKcal.toDouble() }.toInt()
-
-                val updated = _uiState.value.copy(
-                    todaySteps = totalSteps,
-                    todayDistanceKm = totalDist,
-                    todayCaloriesKcal = totalKcal,
-                    stepIntervalsToday = todayStepList,
-                    stepIntervalsAll = allStepList,
-                    activeStandHours = standsCount,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated)
-            }
-        }
-
-        // Observe SpO2 Telemetry
-        viewModelScope.launch {
-            bleManager.spO2Flow.collect { sample ->
-                val updated = _uiState.value.copy(
-                    latestSpO2 = sample.percentage,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated)
-            }
-        }
-
-        // Observe Stress Telemetry
-        viewModelScope.launch {
-            bleManager.stressFlow.collect { sample ->
-                val updated = _uiState.value.copy(
-                    latestStressScore = sample.score,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated)
-            }
-        }
-
-        // Observe Sleep Telemetry
-        viewModelScope.launch {
-            bleManager.sleepFlow.collect { session ->
-                telemetryStore.saveSleepSession(session)
-                val updated = _uiState.value.copy(
-                    lastSleepMinutes = session.totalSleepMinutes,
-                    latestSleepSession = session,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated)
-            }
-        }
-
-        // Observe Workout Telemetry
-        viewModelScope.launch {
-            bleManager.workoutFlow.collect { workout ->
-                telemetryStore.saveWorkout(workout)
-                val todayW = telemetryStore.getSavedWorkoutsToday()
-                val allW = telemetryStore.getSavedWorkouts()
-
-                val updated = _uiState.value.copy(
-                    workoutsToday = todayW,
-                    workoutsAll = allW,
-                    lastSyncedAt = Instant.now()
-                )
-                _uiState.value = updated
-                snapshotStore.save(updated)
-            }
-        }
-
-        // Auto-reconnect to preferred saved watch on app launch if not already connected
-        if (bleManager.hasSavedPairing()) {
-            val mac = bleManager.getSavedDeviceMac() ?: snapshotStore.preferredDeviceAddress()
-            if (mac != null) {
-                try {
-                    CmfBleService.start(application.applicationContext)
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-                val currentState = bleManager.connectionState.value
-                if (currentState != DeviceConnectionState.CONNECTED_PAIRED &&
-                    currentState != DeviceConnectionState.CONNECTED &&
-                    currentState != DeviceConnectionState.SUBSCRIBING
-                ) {
-                    connectToWatch(mac)
-                }
-            }
-        }
-
-        // Smart periodic sampling timer (15s idle, 3s active workout)
-        startPeriodicSamplingTimer()
+        com.cmfwatch.companion.features.WatchFeatureController.getInstance(application).start()
+        observeConnection()
+        observeTelemetry()
+        startWorkoutTicker()
+        if (ble.hasSavedPairing()) startBackgroundService()
     }
 
-    private fun startPeriodicSamplingTimer() {
+    private fun initialState(): DashboardSummary {
+        val cached = snapshotStore.load()
+        return cached.copy(
+            connectionState = ble.connectionState.value,
+            bluetoothEnabled = ble.bluetoothEnabled.value,
+            isPairedWithWatch = ble.hasSavedPairing(),
+            deviceName = ble.connectedDeviceName.value
+        )
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Connection
+    // ------------------------------------------------------------------------------------
+
+    private fun observeConnection() {
+        viewModelScope.launch { ble.connectionState.collect { s -> _uiState.update { it.copy(connectionState = s) } } }
+        viewModelScope.launch { ble.connectionMessage.collect { m -> _uiState.update { it.copy(connectionMessage = m) } } }
+        viewModelScope.launch { ble.isReconnecting.collect { r -> _uiState.update { it.copy(isReconnecting = r) } } }
+        viewModelScope.launch { ble.isScanning.collect { s -> _uiState.update { it.copy(isScanning = s) } } }
+        viewModelScope.launch { ble.discoveredDevices.collect { d -> _uiState.update { it.copy(discoveredDevices = d) } } }
+        viewModelScope.launch { ble.bluetoothEnabled.collect { e -> _uiState.update { it.copy(bluetoothEnabled = e) } } }
+        viewModelScope.launch { ble.connectedDeviceName.collect { n -> _uiState.update { it.copy(deviceName = n) } } }
+        viewModelScope.launch { ble.firmwareVersion.collect { v -> _uiState.update { it.copy(firmwareVersion = v) } } }
+        viewModelScope.launch {
+            ble.isPairedWithWatch.collect { paired ->
+                _uiState.update { it.copy(isPairedWithWatch = paired) }
+                if (paired) startBackgroundService()
+            }
+        }
+        viewModelScope.launch {
+            ble.batteryState.collect { battery ->
+                if (battery != null) {
+                    _uiState.update { it.copy(deviceBatteryLevel = battery.level, isDeviceCharging = battery.isCharging) }
+                    persistSnapshot()
+                }
+            }
+        }
+        viewModelScope.launch {
+            ble.syncCompleted.collect { at ->
+                _uiState.update { it.copy(lastSyncedAt = at) }
+                persistSnapshot()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Telemetry
+    // ------------------------------------------------------------------------------------
+
+    private fun observeTelemetry() {
+        // Load history from disk off the main thread, then publish it.
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.getHeartRateSamples() } // forces store init on IO
+            refreshFromStore()
+        }
+
+        viewModelScope.launch {
+            ble.heartRateBatches.collect { batch ->
+                withContext(Dispatchers.Default) { store.saveHeartRateSamples(batch) }
+                scheduleRefresh(Refresh.HEART_RATE)
+            }
+        }
+        viewModelScope.launch { ble.restingHeartRate.collect { r -> if (r != null) _uiState.update { it.copy(restingHeartRate = r) } } }
+        viewModelScope.launch {
+            ble.stepBatches.collect { batch ->
+                withContext(Dispatchers.Default) { store.saveStepIntervals(batch) }
+                scheduleRefresh(Refresh.ACTIVITY)
+            }
+        }
+        viewModelScope.launch {
+            ble.spO2Batches.collect { batch ->
+                withContext(Dispatchers.Default) { store.saveSpO2Samples(batch) }
+                scheduleRefresh(Refresh.VITALS)
+            }
+        }
+        viewModelScope.launch {
+            ble.stressBatches.collect { batch ->
+                withContext(Dispatchers.Default) { store.saveStressSamples(batch) }
+                scheduleRefresh(Refresh.VITALS)
+            }
+        }
+        viewModelScope.launch {
+            ble.sleepSessions.collect { session ->
+                withContext(Dispatchers.Default) { store.saveSleepSession(session) }
+                scheduleRefresh(Refresh.SLEEP)
+            }
+        }
+        viewModelScope.launch {
+            ble.workouts.collect { list ->
+                withContext(Dispatchers.Default) { store.saveWorkouts(list) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        }
+
+        // Live workout on the watch.
+        viewModelScope.launch { ble.isWorkoutActive.collect { a -> _uiState.update { it.copy(isWorkoutActive = a) } } }
+        viewModelScope.launch { ble.activeWorkoutType.collect { t -> _uiState.update { it.copy(activeWorkoutType = t) } } }
+        viewModelScope.launch { ble.liveWorkoutHeartRate.collect { bpm -> _uiState.update { it.copy(liveWorkoutBpm = bpm) } } }
+    }
+
+    // A sync delivers dozens of batches within a second. Re-reading history and republishing the
+    // whole dashboard for each one makes every screen recompute its charts on the main thread, so
+    // refreshes are coalesced and run once the burst settles.
+    private enum class Refresh { HEART_RATE, ACTIVITY, SLEEP, WORKOUTS, VITALS }
+    private val pendingRefresh = mutableSetOf<Refresh>()
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
+    private var refreshRunning = false
+
+    // Runs on the main thread (viewModelScope), so the set and flags need no locking.
+    private fun scheduleRefresh(kind: Refresh) {
+        pendingRefresh += kind
+        if (refreshRunning) return // the running pass loops until nothing is pending
+        refreshJob?.cancel() // still waiting: restart the quiet period
+        refreshJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(REFRESH_DEBOUNCE_MS)
+            refreshRunning = true
+            try {
+                while (pendingRefresh.isNotEmpty()) {
+                    val kinds = pendingRefresh.toSet()
+                    pendingRefresh.clear()
+                    if (Refresh.HEART_RATE in kinds) refreshHeartRate()
+                    if (Refresh.ACTIVITY in kinds) refreshActivity()
+                    if (Refresh.SLEEP in kinds) refreshSleep()
+                    if (Refresh.WORKOUTS in kinds) refreshWorkouts()
+                    if (Refresh.VITALS in kinds) refreshVitals()
+                }
+            } finally {
+                refreshRunning = false
+            }
+        }
+    }
+
+    private suspend fun refreshFromStore() {
+        refreshHeartRate()
+        refreshActivity()
+        refreshSleep()
+        refreshWorkouts()
+        refreshVitals()
+    }
+
+    private suspend fun refreshVitals() {
+        val (spo2, stress) = withContext(Dispatchers.Default) { store.getSpO2Samples() to store.getStressSamples() }
+        _uiState.update {
+            it.copy(
+                spo2All = spo2,
+                stressAll = stress,
+                latestSpO2 = spo2.lastOrNull { s -> s.timestamp.isToday() }?.percentage,
+                latestStressScore = stress.lastOrNull { s -> s.timestamp.isToday() }?.score
+            )
+        }
+        persistSnapshot()
+    }
+
+    private suspend fun refreshHeartRate() {
+        val (all, today) = withContext(Dispatchers.Default) {
+            val all = store.getHeartRateSamples()
+            all to all.filter { it.timestamp.isToday() }
+        }
+        _uiState.update {
+            it.copy(
+                hrSamplesAll = all,
+                hrSamplesToday = today,
+                // The newest reading taken today — never an older one that happened to arrive last.
+                latestHeartRate = today.maxByOrNull { s -> s.timestamp }?.bpm
+            )
+        }
+        persistSnapshot()
+    }
+
+    private suspend fun refreshActivity() {
+        val result = withContext(Dispatchers.Default) {
+            val all = store.getStepIntervals()
+            val today = all.filter { it.timestamp.isToday() }
+            ActivityTotals(
+                all = all,
+                today = today,
+                steps = today.sumOf { it.steps },
+                km = today.sumOf { it.distanceMeters.toDouble() }.toFloat() / 1000f,
+                kcal = today.sumOf { it.caloriesKcal.toDouble() }.toInt(),
+                stand = store.computeStandHoursToday()
+            )
+        }
+        _uiState.update {
+            it.copy(
+                stepIntervalsAll = result.all,
+                stepIntervalsToday = result.today,
+                todaySteps = result.steps.takeIf { _ -> result.today.isNotEmpty() },
+                todayDistanceKm = result.km.takeIf { _ -> result.today.isNotEmpty() },
+                todayCaloriesKcal = result.kcal.takeIf { _ -> result.today.isNotEmpty() },
+                activeStandHours = result.stand
+            )
+        }
+        persistSnapshot()
+    }
+
+    private data class ActivityTotals(
+        val all: List<com.cmfwatch.companion.domain.models.StepInterval>,
+        val today: List<com.cmfwatch.companion.domain.models.StepInterval>,
+        val steps: Int,
+        val km: Float,
+        val kcal: Int,
+        val stand: Int
+    )
+
+    private suspend fun refreshSleep() {
+        val all = withContext(Dispatchers.Default) { store.getSleepSessions() }
+        val latest = all.maxByOrNull { it.endTime }
+        _uiState.update {
+            it.copy(
+                sleepSessionsAll = all,
+                latestSleepSession = latest,
+                lastSleepMinutes = latest?.totalSleepMinutes
+            )
+        }
+        persistSnapshot()
+    }
+
+    private suspend fun refreshWorkouts() {
+        val all = withContext(Dispatchers.Default) { store.getSavedWorkouts() }
+        _uiState.update { it.copy(workoutsAll = all, workoutsToday = all.filter { w -> w.startTime.isToday() }) }
+    }
+
+    private fun startWorkoutTicker() {
         viewModelScope.launch {
             while (true) {
-                delay(15_000) // 15 seconds periodic check
-                if (_uiState.value.connectionState == DeviceConnectionState.CONNECTED_PAIRED) {
-                    bleManager.queryActivityData()
-                    if (!_uiState.value.isWorkoutActive) {
-                        bleManager.fetchBattery()
-                    }
+                val started = ble.workoutStartedAt.value
+                val seconds = if (_uiState.value.isWorkoutActive && started != null) {
+                    Duration.between(started, Instant.now()).seconds.coerceAtLeast(0).toInt()
+                } else 0
+                if (seconds != _uiState.value.liveWorkoutDurationSec) {
+                    _uiState.update { it.copy(liveWorkoutDurationSec = seconds) }
                 }
+                delay(1_000)
             }
         }
     }
 
-    fun startScan() {
-        bleManager.startScan()
+    private fun persistSnapshot() {
+        val s = _uiState.value
+        viewModelScope.launch(Dispatchers.IO) { snapshotStore.save(s) }
     }
 
-    fun stopScan() {
-        bleManager.stopScan()
+    private fun Instant.isToday(): Boolean {
+        val zone = ZoneId.systemDefault()
+        return atZone(zone).toLocalDate() == LocalDate.now(zone)
     }
+
+    private fun startBackgroundService() {
+        if (!ble.hasSavedPairing() || !hasConnectPermission()) return
+        try {
+            CmfBleService.start(app)
+        } catch (e: Exception) {
+            // Starting a foreground service can be refused (e.g. from the background on Android 12+);
+            // the connection still works while the app is open.
+            android.util.Log.w("HomeViewModel", "Could not start background service: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // UI actions
+    // ------------------------------------------------------------------------------------
+
+    fun setAppInForeground(foreground: Boolean) = ble.setAppInForeground(foreground)
+
+    fun refreshBluetoothState() = ble.refreshBluetoothState()
+
+    /** Called whenever permissions and Bluetooth are available: reconnect the saved watch. */
+    fun onBluetoothReady() {
+        if (ble.hasSavedPairing()) {
+            startBackgroundService()
+            ble.reconnectSavedWatch()
+        }
+    }
+
+    private fun hasConnectPermission(): Boolean =
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+            androidx.core.content.ContextCompat.checkSelfPermission(app, android.Manifest.permission.BLUETOOTH_CONNECT) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun startScan() = ble.startScan()
+
+    fun stopScan() = ble.stopScan()
 
     fun connectToWatch(macAddress: String) {
         snapshotStore.savePreferredDevice(macAddress)
-        try {
-            CmfBleService.start(getApplication())
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        bleManager.connect(macAddress)
+        ble.connect(macAddress)
     }
 
-    fun disconnect() {
-        try {
-            CmfBleService.stop(getApplication())
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        bleManager.disconnect()
+    /**
+     * Handle the text of a QR code scanned from the watch's pairing screen.
+     * Returns false if no watch address could be found in it.
+     */
+    fun onPairingQrScanned(text: String): Boolean {
+        val mac = PairingQr.extractMac(text) ?: return false
+        connectToWatch(mac)
+        return true
+    }
+
+    fun disconnect() = ble.disconnect()
+
+    fun retryConnection() {
+        val mac = ble.getSavedDeviceMac() ?: return
+        ble.connect(mac)
     }
 
     fun unpairWatch() {
-        try {
-            CmfBleService.stop(getApplication())
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        bleManager.unpair()
-        telemetryStore.clearAll()
-        // Reset dashboard summary to clean empty state
+        runCatching { CmfBleService.stop(app) }
+        ble.unpair()
+        store.clearAll()
+        com.cmfwatch.companion.features.WatchSettingsStore.getInstance(app).clear()
         _uiState.value = DashboardSummary(
             latestHeartRate = null,
             restingHeartRate = null,
@@ -372,46 +376,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             deviceBatteryLevel = null,
             connectionState = DeviceConnectionState.IDLE,
             lastSyncedAt = null,
-            isPairedWithWatch = false
+            isPairedWithWatch = false,
+            bluetoothEnabled = ble.bluetoothEnabled.value
         )
+        viewModelScope.launch(Dispatchers.IO) { snapshotStore.clear() }
     }
 
-    fun startWorkout(sport: CmfSport) {
-        _uiState.value = _uiState.value.copy(
-            activeWorkoutType = sport.displayName,
-            isWorkoutActive = true,
-            liveWorkoutDurationSec = 0
-        )
-        bleManager.startWorkoutMode(sport)
-    }
+    fun triggerSync() = ble.triggerSync()
 
-    fun startWorkout(type: String = "Outdoor Run") {
-        val sport = CmfSport.fromName(type)
-        startWorkout(sport)
-    }
+    fun findMyWatch(onResult: (Boolean) -> Unit) = ble.findMyWatch(onResult)
 
-    fun stopWorkout() {
-        val sport = CmfSport.fromName(_uiState.value.activeWorkoutType)
-        bleManager.stopWorkoutMode(sport)
-        _uiState.value = _uiState.value.copy(
-            isWorkoutActive = false,
-            liveWorkoutDurationSec = 0,
-            liveWorkoutBpm = null
-        )
-    }
+    fun canSync(): Boolean = _uiState.value.connectionState.isReady()
 
-    fun triggerSync() {
-        bleManager.triggerSync()
-    }
-
-    fun flashWatchface(binBytes: ByteArray, onProgress: (Float) -> Unit, onComplete: (Boolean) -> Unit) {
-        bleManager.flashWatchface(binBytes, onProgress, onComplete)
-    }
+    fun flashWatchface(binBytes: ByteArray, onProgress: (Float) -> Unit, onComplete: (Boolean) -> Unit) =
+        ble.flashWatchface(binBytes, onProgress, onComplete)
 
     fun setStandHours(stands: Int) {
-        telemetryStore.setStandHoursToday(stands)
-        val updated = _uiState.value.copy(activeStandHours = stands)
-        _uiState.value = updated
-        snapshotStore.save(updated)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.setStandHoursToday(stands) }
+            refreshActivity()
+        }
     }
 }

@@ -41,6 +41,11 @@ object ProtocolFramer {
 
     const val PAYLOAD_HEADER: Byte = 0xF5.toByte()
 
+    /** Largest frame the watch accepts, header included. */
+    const val MAX_FRAME = 180
+    const val PLAIN_PIECE = 160
+    const val ENCRYPTED_PIECE = 155
+
     /**
      * Construct framed BLE write packets (one or more chunks) for command (cmd1, cmd2).
      */
@@ -51,16 +56,22 @@ object ProtocolFramer {
         sessionKey: ByteArray? = null,
         mtu: Int = 247
     ): List<ByteArray> {
-        val maxWrite = maxOf(23, mtu - 3)
+        // ATT payload per write is MTU - 3 (20 bytes at the default MTU of 23). The watch also
+        // caps a frame at 180 bytes whatever the MTU, so pieces never exceed that: 160 payload
+        // bytes (+CRC) for plaintext and 155 (+CRC, padded to 160) for encrypted frames, as
+        // verified on hardware by the FMC project (cmf-watch-utils protocol/ble.md §4.1).
+        val maxWrite = minOf(MAX_FRAME, maxOf(20, mtu - 3))
         val headerLen = 11
 
         val isPlaintext = sessionKey == null
 
         val maxChunkPayload = if (isPlaintext) {
-            maxOf(1, maxWrite - headerLen - 4)
+            minOf(PLAIN_PIECE, maxOf(1, maxWrite - headerLen - 4))
         } else {
-            val maxEncryptedBlock = ((maxWrite - headerLen) / 16) * 16
-            maxOf(1, maxEncryptedBlock - 4 - 1)
+            // At least one AES block per chunk; at tiny MTUs Android falls back to a long
+            // (prepared) write for the oversize frame.
+            val maxEncryptedBlock = maxOf(16, ((maxWrite - headerLen) / 16) * 16)
+            minOf(ENCRYPTED_PIECE, maxOf(1, maxEncryptedBlock - 4 - 1))
         }
 
         val numChunks = if (payload.isNotEmpty()) {
@@ -113,21 +124,50 @@ object ProtocolFramer {
     }
 }
 
+/**
+ * Reassembles notifications into complete protocol messages.
+ *
+ * - A single frame may arrive split over several notifications when it is larger than the
+ *   negotiated MTU; bytes are accumulated until the length in the header is satisfied.
+ * - Multi-chunk messages must arrive in order (1..N). An out-of-sequence chunk discards the
+ *   partial message, matching the Python reference and Gadgetbridge behaviour.
+ * - Not thread-safe by itself; callers serialise access (GATT callbacks run on one binder thread).
+ */
 class FrameAssembler {
-    private val buffers = mutableMapOf<Pair<Int, Int>, MutableList<Byte>>()
+    private class ChunkBuffer(var expected: Int = 1, val data: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream())
+
+    private val buffers = mutableMapOf<Pair<Int, Int>, ChunkBuffer>()
+    private val pending = java.io.ByteArrayOutputStream()
+
+    fun reset() {
+        buffers.clear()
+        pending.reset()
+    }
 
     /**
-     * Process incoming raw notification byte packet.
+     * Process one notification. Returns ((cmd1, cmd2), payload) once a complete message is
+     * available, or null while waiting for more data / when a frame is invalid.
      */
     fun processRawNotification(
         rawBytes: ByteArray,
         sessionKey: ByteArray? = null
     ): Pair<Pair<Int, Int>, ByteArray>? {
-        if (rawBytes.size < 11) return null
-        if (rawBytes[0] != ProtocolFramer.PAYLOAD_HEADER) return null
+        val bytes = if (pending.size() > 0) {
+            pending.write(rawBytes)
+            pending.toByteArray()
+        } else rawBytes
 
-        val buffer = ByteBuffer.wrap(rawBytes).order(ByteOrder.BIG_ENDIAN)
-        buffer.get() // header byte 0xF5
+        if (bytes.isEmpty() || bytes[0] != ProtocolFramer.PAYLOAD_HEADER) {
+            pending.reset()
+            return null
+        }
+        if (bytes.size < HEADER_LEN) {
+            if (pending.size() == 0) pending.write(bytes)
+            return null
+        }
+
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        buffer.get()
         val payloadLen = buffer.short.toInt() and 0xFFFF
         val cmd1 = buffer.short.toInt() and 0xFFFF
         val chunkCount = buffer.short.toInt() and 0xFFFF
@@ -135,64 +175,67 @@ class FrameAssembler {
         val cmd2 = buffer.short.toInt() and 0xFFFF
 
         val isPlaintext = sessionKey == null || isPlaintextOpcode(cmd1, cmd2)
-        val availablePayloadLength = buffer.remaining()
-        if (availablePayloadLength < payloadLen && !isPlaintext) return null
+        val available = bytes.size - HEADER_LEN
 
-        // Plaintext watch notifications omit the trailing CRC bytes even though
-        // the frame length field still includes them.
-        val actualPayloadLength = if (isPlaintext) {
-            minOf(payloadLen, availablePayloadLength)
-        } else {
-            payloadLen
+        // Plaintext notifications omit the CRC although the length field counts it, so a
+        // short plaintext frame is complete; an encrypted one must wait for all its bytes.
+        if (!isPlaintext && available < payloadLen) {
+            if (pending.size() == 0) pending.write(bytes)
+            return null
         }
-        val rawChunkData = ByteArray(actualPayloadLength)
-        buffer.get(rawChunkData)
+        pending.reset()
 
-        val payload = if (payloadLen > 0) {
-            if (isPlaintext) {
-                rawChunkData
-            } else {
-                if (rawChunkData.isEmpty() || rawChunkData.size % 16 != 0) return null
-                val decrypted = try {
-                    CryptoEngine.decryptAes128Cbc(rawChunkData, sessionKey!!)
-                } catch (_: Exception) {
-                    return null
-                }
-                if (decrypted.size < 4) return null
-                val body = decrypted.copyOfRange(0, decrypted.size - 4)
-                val expectedCrc = decrypted.copyOfRange(decrypted.size - 4, decrypted.size)
-                if (!CryptoEngine.verifyCrc32(body, expectedCrc)) {
-                    return null
-                }
-                body
+        val bodyLen = if (isPlaintext) minOf(payloadLen, available) else payloadLen
+        val raw = bytes.copyOfRange(HEADER_LEN, HEADER_LEN + bodyLen)
+
+        val payload = when {
+            payloadLen == 0 -> ByteArray(0)
+            isPlaintext -> raw
+            else -> decryptAndVerify(raw, sessionKey!!) ?: run {
+                buffers.remove(cmd1 to cmd2)
+                return null
             }
-        } else {
-            ByteArray(0)
         }
 
-        val key = Pair(cmd1, cmd2)
+        val key = cmd1 to cmd2
+        if (chunkCount <= 1) return key to payload
 
-        if (chunkCount == 1) {
-            return Pair(key, payload)
-        }
-
-        if (!buffers.containsKey(key) || chunkIndex == 1) {
-            buffers[key] = mutableListOf()
-        }
-
-        val buf = buffers[key]!!
-        buf.addAll(payload.toList())
-
-        if (chunkIndex == chunkCount) {
-            val completeData = buf.toByteArray()
+        var buf = buffers[key]
+        if (chunkIndex == 1 || buf == null) {
+            if (chunkIndex != 1) return null // middle of a message we never saw the start of
+            buf = ChunkBuffer()
+            buffers[key] = buf
+        } else if (chunkIndex != buf.expected) {
             buffers.remove(key)
-            return Pair(key, completeData)
+            return null
         }
 
+        buf.data.write(payload)
+        buf.expected = chunkIndex + 1
+        if (chunkIndex >= chunkCount) {
+            buffers.remove(key)
+            return key to buf.data.toByteArray()
+        }
         return null
     }
 
-    private fun isPlaintextOpcode(cmd1: Int, cmd2: Int): Boolean {
-        return cmd1 == 0xFFFF && cmd2 == 0x0048
+    private fun decryptAndVerify(cipherText: ByteArray, key: ByteArray): ByteArray? {
+        if (cipherText.isEmpty() || cipherText.size % 16 != 0) return null
+        val decrypted = try {
+            CryptoEngine.decryptAes128Cbc(cipherText, key)
+        } catch (_: Exception) {
+            return null
+        }
+        if (decrypted.size < 4) return null
+        val body = decrypted.copyOfRange(0, decrypted.size - 4)
+        val crc = decrypted.copyOfRange(decrypted.size - 4, decrypted.size)
+        return if (CryptoEngine.verifyCrc32(body, crc)) body else null
+    }
+
+    private fun isPlaintextOpcode(cmd1: Int, cmd2: Int): Boolean =
+        cmd1 == 0xFFFF && cmd2 == 0x0048
+
+    private companion object {
+        const val HEADER_LEN = 11
     }
 }

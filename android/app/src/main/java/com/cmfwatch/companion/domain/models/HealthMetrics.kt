@@ -90,9 +90,35 @@ data class DashboardSummary(
     val workoutsAll: List<SavedWorkout> = emptyList(),
     val activeStandHours: Int = 0,
     val latestSleepSession: SleepSession? = null,
+    val sleepSessionsAll: List<SleepSession> = emptyList(),
+    val spo2All: List<SpO2Sample> = emptyList(),
+    val stressAll: List<StressSample> = emptyList(),
     val isPairedWithWatch: Boolean = false,
+    val bluetoothEnabled: Boolean = true,
     val isWorkoutActive: Boolean = false,
     val liveWorkoutBpm: Int? = null,
     val liveWorkoutDurationSec: Int = 0,
-    val activeWorkoutType: String = "Outdoor Run"
+    val activeWorkoutType: String = "Workout",
+    /** Why the last connection attempt failed, or a progress hint; null when nothing to say. */
+    val connectionMessage: String? = null,
+    /** The saved watch dropped and the app is trying to get it back. */
+    val isReconnecting: Boolean = false,
+    val isScanning: Boolean = false,
+    val deviceName: String? = null,
+    val firmwareVersion: String? = null,
+    val isDeviceCharging: Boolean = false
+)
+
+/** True while the link is up and authenticated (including while a sync is running). */
+fun DeviceConnectionState.isReady(): Boolean =
+    this == DeviceConnectionState.CONNECTED_PAIRED || this == DeviceConnectionState.SYNCING
+
+/** True while a connection is being set up (link, discovery, subscribe, sign-in). */
+fun DeviceConnectionState.isConnecting(): Boolean = this in setOf(
+    DeviceConnectionState.CONNECTING,
+    DeviceConnectionState.CONNECTED,
+    DeviceConnectionState.BONDING,
+    DeviceConnectionState.DISCOVERING_SERVICES,
+    DeviceConnectionState.SUBSCRIBING,
+    DeviceConnectionState.AUTHENTICATING
 )

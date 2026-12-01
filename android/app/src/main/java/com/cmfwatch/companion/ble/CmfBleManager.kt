@@ -1,14 +1,24 @@
 package com.cmfwatch.companion.ble
 
 import android.annotation.SuppressLint
-import android.bluetooth.*
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -16,41 +26,74 @@ import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.DiscoveredDevice
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.domain.models.SleepSession
 import com.cmfwatch.companion.domain.models.SpO2Sample
 import com.cmfwatch.companion.domain.models.StepInterval
 import com.cmfwatch.companion.domain.models.StressSample
-import kotlinx.coroutines.*
+import com.cmfwatch.companion.storage.SavedWorkout
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 
+/**
+ * Connection manager for CMF watches.
+ *
+ * Design:
+ * - Every piece of mutable state is touched only from [ble], a single-threaded dispatcher.
+ *   GATT callbacks copy their data and post onto it, so there are no races between the
+ *   binder thread, coroutines and the UI.
+ * - Android allows one outstanding GATT operation per connection. All operations (service
+ *   discovery, MTU, descriptor and characteristic writes) go through [gattOp], which waits
+ *   for the matching callback with a timeout.
+ * - The authentication handshake is request/reply (like the Python reference): each step is
+ *   sent only after the watch answered the previous one.
+ * - Every exit path (link loss, timeout, Bluetooth off, user action) runs [teardown], which
+ *   closes the GATT handle — leaked handles are the classic cause of status-133 failures.
+ * - Reconnection: quick direct retries first, then Android's autoConnect, which waits for the
+ *   watch to come back in range at near-zero battery cost.
+ */
 @SuppressLint("MissingPermission")
-class CmfBleManager(
-    private val context: Context,
-    authKeyHex: String? = null
-) {
+@OptIn(ExperimentalCoroutinesApi::class)
+class CmfBleManager private constructor(private val context: Context) {
+
     companion object {
         private const val TAG = "CmfBleManager"
 
         @Volatile
         private var INSTANCE: CmfBleManager? = null
 
-        fun getInstance(context: Context, authKeyHex: String? = null): CmfBleManager {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: CmfBleManager(context.applicationContext, authKeyHex).also { INSTANCE = it }
+        fun getInstance(context: Context): CmfBleManager =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: CmfBleManager(context.applicationContext).also { INSTANCE = it }
             }
-        }
 
         val CMF_SERVICE_UUID: UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
         val CMF_CMD_CHAR_UUID: UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
@@ -58,1236 +101,1544 @@ class CmfBleManager(
         val SHELL_SERVICE_UUID: UUID = UUID.fromString("77d4e67c-2fe2-2334-0d35-9ccd078f529c")
         val SHELL_WRITE_CHAR_UUID: UUID = UUID.fromString("77d4ff01-2fe2-2334-0d35-9ccd078f529c")
         val SHELL_NOTIFY_CHAR_UUID: UUID = UUID.fromString("77d4ff02-2fe2-2334-0d35-9ccd078f529c")
+        val CMF_DATA_SERVICE_UUID: UUID = UUID.fromString("02f00000-0000-0000-0000-00000000ffe0")
+        val CMF_DATA_WRITE_CHAR_UUID: UUID = UUID.fromString("02f00000-0000-0000-0000-00000000ffe1")
+        val CMF_DATA_NOTIFY_CHAR_UUID: UUID = UUID.fromString("02f00000-0000-0000-0000-00000000ffe2")
         val CCCD_DESCRIPTOR_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        private val A5 = byteArrayOf(0xA5.toByte())
+
+        // Opcodes (cmd1, cmd2) — cross-checked with the Python reference and Gadgetbridge.
+        private val OP_TIME = 0xFFFF to 0x8004
+        private val OP_FIRMWARE_GET = 0xFFFF to 0x8006
+        private val OP_FIRMWARE_RET = 0xFFFF to 0x0006
+        private val OP_FETCH_1 = 0xFFFF to 0x8005
+        private val OP_FETCH_ACK_1 = 0xFFFF to 0x0005
+        private val OP_FETCH_2 = 0xFFFF to 0x9057
+        private val OP_FETCH_ACK_2 = 0xFFFF to 0xA057
+        private val OP_PAIR_REQUEST = 0xFFFF to 0x8047
+        private val OP_PAIR_REPLY = 0xFFFF to 0x0048
+        private val OP_PHONE_NAME = 0xFFFF to 0x8049
+        private val OP_WATCH_MAC = 0xFFFF to 0x0049
+        private val OP_NONCE_REQUEST = 0xFFFF to 0x804B
+        private val OP_NONCE_REPLY = 0xFFFF to 0x004C
+        private val OP_AUTH_CONFIRM_REQUEST = 0xFFFF to 0x804D
+        private val OP_AUTH_CONFIRM_REPLY = 0xFFFF to 0x0004
+        private val OP_AUTH_FAILED = 0xFFFF to 0xA061
+        private val OP_BATTERY = 0x005C to 0x0001
+        private val OP_BATTERY_GET = 0x005C to 0x0002
+        private val OP_FIND_WATCH = 0x005D to 0x0001
+        private val OP_WATCHFACE_IDS = 0xFFFF to 0xA055
+        private val OP_FIND_PHONE = 0x005B to 0x0001
+        private val OP_MUSIC_INFO_ACK = 0xFFFF to 0xA05C
+        private val OP_MUSIC_BUTTON = 0xFFFF to 0xA05D
+        /**
+         * Pushed by the watch on its own right after sign-in and whenever a workout starts or
+         * stops (payload 0x5A). Seen on hardware; meaning inferred from timing. We use it as a
+         * "something changed, sync now" nudge.
+         */
+        private val OP_WORKOUT_SIGNAL = 0xFFFF to 0xA06A
+        /** After a start/stop signal, a workout with no new heart rate this long has ended. */
+        private val WORKOUT_END_GRACE: Duration = Duration.ofMinutes(2)
+        /** Hard cap: a start marker older than this is never treated as a running workout. */
+        private val WORKOUT_MAX_LENGTH: Duration = Duration.ofHours(8)
+
+        private const val DEFAULT_MTU = 23
+        private const val PREFERRED_MTU = 247
+
+        private val SYNC_INTERVAL_WORKOUT: Duration = Duration.ofSeconds(15)
+        private val SYNC_INTERVAL_FOREGROUND: Duration = Duration.ofSeconds(60)
+        private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(10)
+        private val SYNC_IDLE_TIMEOUT: Duration = Duration.ofSeconds(20)
+        private val WORKOUT_HR_FRESHNESS: Duration = Duration.ofMinutes(3)
+
+        private const val PREFS = "cmf_watch_prefs"
+        private const val KEY_MAC = "paired_device_mac"
+        private const val KEY_NAME = "paired_device_name"
+        private const val KEY_AUTH = "auth_key_hex"
+        private const val KEY_FACE_ID = "last_custom_watchface_id"
+        private const val KEY_APPENDED_FACES = "app_installed_face_ids"
+        private const val KEY_APPENDED_FACE_NAMES = "app_installed_face_names"
+        /** Faces the watch holds (FMC, verified on hardware; the 0xA055 header claims 7). */
+        const val FACE_CAPACITY = 6
+        private const val FINISH_OK = 0x01
+        private const val FINISH_NOT_ACTIVATED = 0x0A
     }
 
-    private val bluetoothAdapter: BluetoothAdapter? by lazy {
-        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        manager.adapter
-    }
+    // ------------------------------------------------------------------------------------
+    // Threading
+    // ------------------------------------------------------------------------------------
 
-    private val appPrefs: SharedPreferences = context.getSharedPreferences("cmf_watch_prefs", Context.MODE_PRIVATE)
+    /** Single-threaded: all mutable state below is confined to it. */
+    private val ble = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + ble)
 
-    private var bluetoothGatt: BluetoothGatt? = null
-    private var cmdCharacteristic: BluetoothGattCharacteristic? = null
-    private var cmdWriteCharacteristic: BluetoothGattCharacteristic? = null
-    private var shellWriteCharacteristic: BluetoothGattCharacteristic? = null
-    private var shellNotifyCharacteristic: BluetoothGattCharacteristic? = null
+    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+    private val adapter: BluetoothAdapter? get() = bluetoothManager.adapter
+    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // ------------------------------------------------------------------------------------
+    // Public state
+    // ------------------------------------------------------------------------------------
 
     private val _connectionState = MutableStateFlow(DeviceConnectionState.IDLE)
     val connectionState: StateFlow<DeviceConnectionState> = _connectionState.asStateFlow()
 
+    /** Human-readable reason for the last failure, or a progress hint; null when all is well. */
+    private val _connectionMessage = MutableStateFlow<String?>(null)
+    val connectionMessage: StateFlow<String?> = _connectionMessage.asStateFlow()
+
+    private val _isReconnecting = MutableStateFlow(false)
+    val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
+
+    private val _bluetoothEnabled = MutableStateFlow(readBluetoothEnabled())
+    val bluetoothEnabled: StateFlow<Boolean> = _bluetoothEnabled.asStateFlow()
+
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<DiscoveredDevice>> = _discoveredDevices.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _batteryState = MutableStateFlow<BatteryState?>(null)
     val batteryState: StateFlow<BatteryState?> = _batteryState.asStateFlow()
 
-    private val _latestHeartRate = MutableStateFlow<Int?>(null)
-    val latestHeartRate: StateFlow<Int?> = _latestHeartRate.asStateFlow()
-
-    private val _restingHeartRate = MutableStateFlow<Int?>(null)
-    val restingHeartRate: StateFlow<Int?> = _restingHeartRate.asStateFlow()
-
-    private val _isWorkoutActive = MutableStateFlow(false)
-    val isWorkoutActive: StateFlow<Boolean> = _isWorkoutActive.asStateFlow()
-
-    private val _activeWorkoutType = MutableStateFlow("Outdoor Run")
-    val activeWorkoutType: StateFlow<String> = _activeWorkoutType.asStateFlow()
-
-    private val _liveWorkoutHeartRate = MutableStateFlow<Int?>(null)
-    val liveWorkoutHeartRate: StateFlow<Int?> = _liveWorkoutHeartRate.asStateFlow()
-
-    private val _heartRateFlow = MutableSharedFlow<HeartRateSample>(extraBufferCapacity = 256)
-    val heartRateFlow: SharedFlow<HeartRateSample> = _heartRateFlow.asSharedFlow()
-
-    private val _stepFlow = MutableSharedFlow<StepInterval>(extraBufferCapacity = 256)
-    val stepFlow: SharedFlow<StepInterval> = _stepFlow.asSharedFlow()
-
-    private val _spO2Flow = MutableSharedFlow<SpO2Sample>(extraBufferCapacity = 256)
-    val spO2Flow: SharedFlow<SpO2Sample> = _spO2Flow.asSharedFlow()
-
-    private val _stressFlow = MutableSharedFlow<StressSample>(extraBufferCapacity = 256)
-    val stressFlow: SharedFlow<StressSample> = _stressFlow.asSharedFlow()
-
-    private val _sleepFlow = MutableSharedFlow<com.cmfwatch.companion.domain.models.SleepSession>(extraBufferCapacity = 128)
-    val sleepFlow: SharedFlow<com.cmfwatch.companion.domain.models.SleepSession> = _sleepFlow.asSharedFlow()
-
-    private val _workoutFlow = MutableSharedFlow<com.cmfwatch.companion.storage.SavedWorkout>(extraBufferCapacity = 128)
-    val workoutFlow: SharedFlow<com.cmfwatch.companion.storage.SavedWorkout> = _workoutFlow.asSharedFlow()
-
-    private val frameAssembler = FrameAssembler()
-    private var authKey: ByteArray? = authKeyHex?.let { parseHexKey(it) } ?: loadStoredAuthKey()
-    private var sessionKey: ByteArray? = null
-    private var pairingSecret: ByteArray? = null
-    private var pendingPairRnd1: ByteArray? = null
-
-    private val managerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val gattWriteMutex = Mutex()
-    private var isScanning = false
-    private var authHandshakeJob: Job? = null
-    private var authHandshakeActive = false
-    private var subscribeTimeoutJob: Job? = null
-    private var pendingGattWrite: CompletableDeferred<Boolean>? = null
-
-    // System-level Bluetooth bond management
-    private var bondStateReceiver: BroadcastReceiver? = null
-    private var pendingBondDevice: BluetoothDevice? = null
-
-    fun queryActivityData() {
-        managerScope.launch {
-            sendFrame(0xFFFF, 0x8005, byteArrayOf(0xA5.toByte()), useEncryption = true)
-        }
-    }
+    private val _firmwareVersion = MutableStateFlow<String?>(null)
+    val firmwareVersion: StateFlow<String?> = _firmwareVersion.asStateFlow()
 
     private val _isPairedWithWatch = MutableStateFlow(hasSavedPairing())
     val isPairedWithWatch: StateFlow<Boolean> = _isPairedWithWatch.asStateFlow()
 
-    private val _connectedDeviceName = MutableStateFlow(loadSavedDeviceName())
+    /** Faces on the watch; null until the watch has reported its list this session. */
+    private val _installedFaces = MutableStateFlow<List<InstalledFace>?>(null)
+    val installedFaces: StateFlow<List<InstalledFace>?> = _installedFaces.asStateFlow()
+
+    /** True while a face is being installed or removed (one transfer at a time). */
+    private val _faceTransferBusy = MutableStateFlow(false)
+    val faceTransferBusy: StateFlow<Boolean> = _faceTransferBusy.asStateFlow()
+
+    /** Requests the watch makes on its own (find phone, music buttons). */
+    private val _watchEvents = MutableSharedFlow<WatchEvent>(extraBufferCapacity = 16)
+    val watchEvents: SharedFlow<WatchEvent> = _watchEvents.asSharedFlow()
+
+    /** Emits each time a session finishes signing in, so settings can be re-applied. */
+    private val _sessionReady = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val sessionReady: SharedFlow<Unit> = _sessionReady.asSharedFlow()
+
+    private val _connectedDeviceName = MutableStateFlow(prefs.getString(KEY_NAME, null))
     val connectedDeviceName: StateFlow<String?> = _connectedDeviceName.asStateFlow()
 
-    fun hasSavedPairing(): Boolean {
-        return loadStoredAuthKey() != null && appPrefs.getString("paired_device_mac", null) != null
+    private val _isWorkoutActive = MutableStateFlow(false)
+    val isWorkoutActive: StateFlow<Boolean> = _isWorkoutActive.asStateFlow()
+
+    private val _activeWorkoutType = MutableStateFlow(CmfSport.UNKNOWN.displayName)
+    val activeWorkoutType: StateFlow<String> = _activeWorkoutType.asStateFlow()
+
+    /** When the watch says the current workout began (marker record or first workout HR sample). */
+    private val _workoutStartedAt = MutableStateFlow<Instant?>(null)
+    val workoutStartedAt: StateFlow<Instant?> = _workoutStartedAt.asStateFlow()
+
+    private val _liveWorkoutHeartRate = MutableStateFlow<Int?>(null)
+    val liveWorkoutHeartRate: StateFlow<Int?> = _liveWorkoutHeartRate.asStateFlow()
+
+    // Telemetry batches (one emission per decoded watch message).
+    private val _heartRateBatches = MutableSharedFlow<List<HeartRateSample>>(extraBufferCapacity = 64)
+    val heartRateBatches: SharedFlow<List<HeartRateSample>> = _heartRateBatches.asSharedFlow()
+
+    private val _restingHeartRate = MutableStateFlow<Int?>(null)
+    val restingHeartRate: StateFlow<Int?> = _restingHeartRate.asStateFlow()
+
+    private val _stepBatches = MutableSharedFlow<List<StepInterval>>(extraBufferCapacity = 64)
+    val stepBatches: SharedFlow<List<StepInterval>> = _stepBatches.asSharedFlow()
+
+    private val _spO2Batches = MutableSharedFlow<List<SpO2Sample>>(extraBufferCapacity = 64)
+    val spO2Batches: SharedFlow<List<SpO2Sample>> = _spO2Batches.asSharedFlow()
+
+    private val _stressBatches = MutableSharedFlow<List<StressSample>>(extraBufferCapacity = 64)
+    val stressBatches: SharedFlow<List<StressSample>> = _stressBatches.asSharedFlow()
+
+    private val _sleepSessions = MutableSharedFlow<SleepSession>(extraBufferCapacity = 64)
+    val sleepSessions: SharedFlow<SleepSession> = _sleepSessions.asSharedFlow()
+
+    private val _workouts = MutableSharedFlow<List<SavedWorkout>>(extraBufferCapacity = 64)
+    val workouts: SharedFlow<List<SavedWorkout>> = _workouts.asSharedFlow()
+
+    /** Emits the completion time of each history sync with the watch. */
+    private val _syncCompleted = MutableSharedFlow<Instant>(replay = 1, extraBufferCapacity = 4)
+    val syncCompleted: SharedFlow<Instant> = _syncCompleted.asSharedFlow()
+
+    // ------------------------------------------------------------------------------------
+    // Connection-scoped state (confined to [ble])
+    // ------------------------------------------------------------------------------------
+
+    private var bluetoothGatt: BluetoothGatt? = null
+    private var cmdNotifyChar: BluetoothGattCharacteristic? = null
+    private var cmdWriteChar: BluetoothGattCharacteristic? = null
+    private var shellWriteChar: BluetoothGattCharacteristic? = null
+    private var shellNotifyChar: BluetoothGattCharacteristic? = null
+    private var dataWriteChar: BluetoothGattCharacteristic? = null
+    private var dataNotifyChar: BluetoothGattCharacteristic? = null
+    private var negotiatedMtu = DEFAULT_MTU
+
+    private var sessionKey: ByteArray? = null
+    private val frameAssembler = FrameAssembler()
+    private val dataFrameAssembler = FrameAssembler()
+
+    private sealed class LinkEvent {
+        object Connected : LinkEvent()
+        data class Disconnected(val status: Int) : LinkEvent()
     }
 
-    private fun loadSavedDeviceName(): String? {
-        return appPrefs.getString("paired_device_name", null)
+    private var linkEvents: Channel<LinkEvent>? = null
+    private val gattOpMutex = Mutex()
+    private var pendingGattOp: CompletableDeferred<Int>? = null
+    private val replyWaiters = mutableMapOf<Pair<Int, Int>, CompletableDeferred<ByteArray>>()
+    private var shellReply: CompletableDeferred<String>? = null
+    private val shellBuffer = StringBuilder()
+
+    private var connectionJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var targetMac: String? = null
+    private var userDisconnected = false
+    private var reconnectAttempt = 0
+
+    // Sync
+    private var syncIdleJob: Job? = null
+    private var lastSyncStartedAt: Instant = Instant.EPOCH
+    private var appInForeground = false
+
+    // Workout detection
+    private var newestWorkoutHr: Instant? = null
+    private var workoutMarker: TelemetryDecoders.WorkoutStartMarker? = null
+    /** When the watch last signalled a workout change while one was running (possible stop). */
+    private var endSignalAt: Instant? = null
+    /** A sync was asked for while one was running; run another as soon as it finishes. */
+    private var resyncRequested = false
+    private var signalSyncJob: Job? = null
+
+    // Scan
+    private var scanTimeoutJob: Job? = null
+
+    // Watch face transfer
+    private data class DataTransferEvent(val cmd1: Int, val cmd2: Int, val payload: ByteArray)
+
+    private val watchfaceEvents = Channel<DataTransferEvent>(Channel.UNLIMITED)
+    @Volatile private var watchfaceTransferActive = false
+    private var watchfaceIdListReceived = false
+    private var currentCustomWatchfaceId: Int? = prefs.getInt(KEY_FACE_ID, -1).takeIf { it >= 0 }
+
+    // Bond
+    private var bondReceiver: BroadcastReceiver? = null
+
+    private class ConnectionFailure(message: String) : Exception(message)
+    private class AuthRejected : Exception("The watch rejected the saved pairing.")
+
+    // ------------------------------------------------------------------------------------
+    // Init: Bluetooth adapter state + sync scheduler
+    // ------------------------------------------------------------------------------------
+
+    private val adapterStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            scope.launch { onAdapterStateChanged(state) }
+        }
     }
 
-    fun getSavedDeviceMac(): String? {
-        return appPrefs.getString("paired_device_mac", null)
+    init {
+        ContextCompat.registerReceiver(
+            context,
+            adapterStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        scope.launch { syncSchedulerLoop() }
     }
 
-    private fun savePairedDevice(macAddress: String, name: String?) {
-        appPrefs.edit()
-            .putString("paired_device_mac", macAddress)
-            .putString("paired_device_name", name ?: "CMF Watch")
+    private fun readBluetoothEnabled(): Boolean = try {
+        bluetoothManager.adapter?.isEnabled == true
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun hasConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun hasScanPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun onAdapterStateChanged(state: Int) {
+        when (state) {
+            BluetoothAdapter.STATE_ON -> {
+                _bluetoothEnabled.value = true
+                _connectionMessage.value = null
+                reconnectAttempt = 0
+                reconnectSavedWatch()
+            }
+            BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                _bluetoothEnabled.value = false
+                stopScanInternal()
+                reconnectJob?.cancel()
+                connectionJob?.cancel()
+                teardown()
+                _isReconnecting.value = false
+                _connectionState.value = DeviceConnectionState.DISCONNECTED
+            }
+        }
+    }
+
+    fun refreshBluetoothState() {
+        scope.launch {
+            val enabled = readBluetoothEnabled()
+            if (enabled != _bluetoothEnabled.value) {
+                onAdapterStateChanged(if (enabled) BluetoothAdapter.STATE_ON else BluetoothAdapter.STATE_OFF)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Pairing persistence
+    // ------------------------------------------------------------------------------------
+
+    fun hasSavedPairing(): Boolean = loadAuthKey() != null && prefs.getString(KEY_MAC, null) != null
+
+    fun getSavedDeviceMac(): String? = prefs.getString(KEY_MAC, null)
+
+    private fun loadAuthKey(): ByteArray? {
+        val hex = prefs.getString(KEY_AUTH, null) ?: return null
+        return runCatching { hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 16 }
+    }
+
+    private fun savePairing(mac: String, name: String?, authKey: ByteArray) {
+        prefs.edit()
+            .putString(KEY_MAC, mac)
+            .putString(KEY_NAME, name ?: "CMF Watch")
+            .putString(KEY_AUTH, authKey.joinToString("") { "%02x".format(it.toInt() and 0xFF) })
             .apply()
         _isPairedWithWatch.value = true
         _connectedDeviceName.value = name ?: "CMF Watch"
     }
 
-    fun clearPairedDevice() {
-        appPrefs.edit()
-            .remove("paired_device_mac")
-            .remove("paired_device_name")
-            .remove("auth_key_hex")
-            .apply()
-        authKey = null
-        sessionKey = null
+    private fun clearPairing() {
+        prefs.edit().remove(KEY_MAC).remove(KEY_NAME).remove(KEY_AUTH).remove(KEY_FACE_ID).apply()
+        currentCustomWatchfaceId = null
         _isPairedWithWatch.value = false
         _connectedDeviceName.value = null
     }
 
-    private fun parseHexKey(hex: String): ByteArray {
-        return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    }
+    // ------------------------------------------------------------------------------------
+    // Scanning
+    // ------------------------------------------------------------------------------------
 
-    private fun loadStoredAuthKey(): ByteArray? {
-        val hex = appPrefs.getString("auth_key_hex", null) ?: return null
-        return try {
-            parseHexKey(hex)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Stored auth key was invalid; clearing it.")
-            appPrefs.edit().remove("auth_key_hex").apply()
-            null
-        }
-    }
-
-    private fun persistAuthKey() {
-        val key = authKey ?: return
-        val hex = key.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-        appPrefs.edit().putString("auth_key_hex", hex).apply()
-    }
-
-    fun startScan(timeoutMs: Long = 10000) {
-        if (bluetoothAdapter == null || !bluetoothAdapter!!.isEnabled) {
-            Log.w(TAG, "Bluetooth is disabled or unavailable. Scan cannot start.")
-            isScanning = false
-            _connectionState.value = DeviceConnectionState.IDLE
-            return
-        }
-
-        // Android 12+ (API 31): BLUETOOTH_SCAN is sufficient with neverForLocation flag
-        // Android 11 and below: ACCESS_FINE_LOCATION is required for BLE scanning
-        val hasRequiredPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.BLUETOOTH_SCAN
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.ACCESS_FINE_LOCATION
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-
-        if (!hasRequiredPermissions) {
-            Log.w(TAG, "Scan cannot start: missing required BLE scan permission.")
-            isScanning = false
-            _connectionState.value = DeviceConnectionState.IDLE
-            return
-        }
-
-        val scanner = bluetoothAdapter!!.bluetoothLeScanner
-        if (scanner == null) {
-            Log.w(TAG, "BluetoothLeScanner unavailable; BLE scanning is not supported on this device.")
-            _connectionState.value = DeviceConnectionState.IDLE
-            return
-        }
-
-        _discoveredDevices.value = emptyList()
-        _connectionState.value = DeviceConnectionState.SCANNING
-        isScanning = true
-
-        Log.i(TAG, "Starting dynamic BLE scan for CMF watches...")
-        try {
-            scanner.startScan(scanCallback)
-        } catch (e: SecurityException) {
-            Log.e(TAG, "BLUETOOTH_SCAN permission missing: ${e.message}")
-            isScanning = false
-            _connectionState.value = DeviceConnectionState.ERROR
-            return
-        }
-
-        managerScope.launch {
-            delay(timeoutMs)
-            if (isScanning) {
-                stopScan()
-            }
-        }
+    fun startScan(timeoutMs: Long = 12_000) {
+        scope.launch { startScanInternal(timeoutMs) }
     }
 
     fun stopScan() {
-        if (isScanning && bluetoothAdapter != null && bluetoothAdapter!!.isEnabled) {
-            try {
-                val scanner = bluetoothAdapter!!.bluetoothLeScanner
-                scanner?.stopScan(scanCallback)
-            } catch (e: SecurityException) {
-                Log.e(TAG, "SecurityException during stopScan: ${e.message}")
-            }
-            isScanning = false
-            Log.i(TAG, "BLE scan stopped. Found ${_discoveredDevices.value.size} devices.")
-            if (_discoveredDevices.value.isNotEmpty()) {
-                _connectionState.value = DeviceConnectionState.DEVICES_FOUND
-            } else if (_connectionState.value == DeviceConnectionState.SCANNING) {
-                _connectionState.value = DeviceConnectionState.IDLE
-            }
+        scope.launch { stopScanInternal() }
+    }
+
+    private fun startScanInternal(timeoutMs: Long) {
+        val adapter = adapter
+        if (adapter == null || !readBluetoothEnabled()) {
+            _connectionMessage.value = "Turn on Bluetooth to find your watch."
+            return
         }
+        if (!hasScanPermission()) {
+            _connectionMessage.value = "Allow Nearby devices permission to find your watch."
+            return
+        }
+        val scanner = adapter.bluetoothLeScanner ?: run {
+            _connectionMessage.value = "This phone does not support Bluetooth LE scanning."
+            return
+        }
+        stopScanInternal()
+
+        // Watches already bonded to this phone may not advertise; list them too.
+        val bonded = runCatching {
+            adapter.bondedDevices.orEmpty()
+                .filter { isCmfName(it.name) && it.type != BluetoothDevice.DEVICE_TYPE_CLASSIC }
+                .map { DiscoveredDevice(name = it.name ?: "CMF Watch", address = it.address, rssi = 0) }
+        }.getOrDefault(emptyList())
+        _discoveredDevices.value = bonded
+
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        try {
+            scanner.startScan(null, settings, scanCallback)
+        } catch (e: SecurityException) {
+            _connectionMessage.value = "Allow Nearby devices permission to find your watch."
+            return
+        }
+        _isScanning.value = true
+        _connectionMessage.value = null
+        if (_connectionState.value.isIdleLike()) _connectionState.value = DeviceConnectionState.SCANNING
+        scanTimeoutJob = scope.launch {
+            delay(timeoutMs)
+            stopScanInternal()
+        }
+    }
+
+    private fun stopScanInternal() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
+        if (!_isScanning.value) return
+        try {
+            adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        } catch (_: Exception) {
+        }
+        _isScanning.value = false
+        if (_connectionState.value == DeviceConnectionState.SCANNING ||
+            _connectionState.value == DeviceConnectionState.DEVICES_FOUND
+        ) {
+            _connectionState.value = if (_discoveredDevices.value.isNotEmpty()) {
+                DeviceConnectionState.DEVICES_FOUND
+            } else DeviceConnectionState.IDLE
+        }
+    }
+
+    private fun isCmfName(name: String?): Boolean {
+        if (name == null) return false
+        val n = name.lowercase()
+        return n.contains("cmf") || n.startsWith("watch pro") || n.startsWith("nothing watch")
     }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val device = result.device
-            val advertisedName = result.scanRecord?.deviceName ?: device.name
-            val serviceUuids = result.scanRecord?.serviceUuids.orEmpty()
-
-            val matchesWatchName = advertisedName?.contains("CMF Watch", ignoreCase = true) == true ||
-                advertisedName?.contains("Watch", ignoreCase = true) == true
-            val matchesKnownService = serviceUuids.any { uuid ->
-                uuid.uuid == CMF_SERVICE_UUID || uuid.uuid == SHELL_SERVICE_UUID
-            }
-
-            if (!matchesWatchName && !matchesKnownService) {
-                return
-            }
-
-            val displayName = advertisedName ?: "CMF Watch"
-            val discovered = DiscoveredDevice(
-                name = displayName,
-                address = device.address,
-                rssi = result.rssi
-            )
-
-            val current = _discoveredDevices.value.toMutableList()
-            if (current.none { it.address == discovered.address }) {
-                current.add(discovered)
-                _discoveredDevices.value = current
-                _connectionState.value = DeviceConnectionState.DEVICES_FOUND
-                Log.i(TAG, "Discovered CMF Watch: ${displayName} (${device.address}, RSSI ${result.rssi})")
+            val name = result.scanRecord?.deviceName ?: runCatching { result.device.name }.getOrNull()
+            val uuids = result.scanRecord?.serviceUuids.orEmpty().map { it.uuid }
+            if (!isCmfName(name) && CMF_SERVICE_UUID !in uuids) return
+            val found = DiscoveredDevice(name = name ?: "CMF Watch", address = result.device.address, rssi = result.rssi)
+            scope.launch {
+                if (!_isScanning.value) return@launch
+                val list = _discoveredDevices.value.filterNot { it.address == found.address } + found
+                _discoveredDevices.value = list.sortedByDescending { if (it.rssi == 0) -200 else it.rssi }
+                if (_connectionState.value == DeviceConnectionState.SCANNING) {
+                    _connectionState.value = DeviceConnectionState.DEVICES_FOUND
+                }
             }
         }
 
         override fun onScanFailed(errorCode: Int) {
-            Log.w(TAG, "BLE scan failed with errorCode $errorCode; staying in non-error idle state until user retries.")
-            isScanning = false
-            _connectionState.value = DeviceConnectionState.IDLE
+            scope.launch {
+                Log.w(TAG, "BLE scan failed: $errorCode")
+                _isScanning.value = false
+                _connectionMessage.value = if (errorCode == SCAN_FAILED_APPLICATION_REGISTRATION_FAILED) {
+                    "Bluetooth is busy. Toggle Bluetooth off and on, then try again."
+                } else "Scanning failed (code $errorCode). Try again in a few seconds."
+                if (_connectionState.value == DeviceConnectionState.SCANNING) _connectionState.value = DeviceConnectionState.IDLE
+            }
         }
     }
 
-    private var userExplicitDisconnect = false
-    private var lastConnectedMac: String? = null
-    private var reconnectAttemptCount = 0
+    private fun DeviceConnectionState.isIdleLike() = this == DeviceConnectionState.IDLE ||
+        this == DeviceConnectionState.DISCONNECTED || this == DeviceConnectionState.ERROR ||
+        this == DeviceConnectionState.DEVICES_FOUND || this == DeviceConnectionState.SCANNING
 
+    // ------------------------------------------------------------------------------------
+    // Connect / disconnect
+    // ------------------------------------------------------------------------------------
+
+    /** Connect to [macAddress]. Pairs first if this phone has no key for that watch. */
     fun connect(macAddress: String) {
-        stopScan()
-
-        // Skip redundant reconnect if already connected/paired to the same device
-        if ((_connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
-                    _connectionState.value == DeviceConnectionState.CONNECTED ||
-                    _connectionState.value == DeviceConnectionState.CONNECTING) &&
-            bluetoothGatt?.device?.address == macAddress
-        ) {
-            Log.i(TAG, "Already connected or connecting to $macAddress. Preserving GATT session.")
-            return
+        scope.launch {
+            reconnectAttempt = 0
+            startConnection(macAddress.uppercase())
         }
+    }
 
-        userExplicitDisconnect = false
-        lastConnectedMac = macAddress
-
-        if (bluetoothAdapter == null || !bluetoothAdapter!!.isEnabled) {
-            Log.e(TAG, "Bluetooth disabled or unavailable.")
-            _connectionState.value = DeviceConnectionState.ERROR
-            return
-        }
-
-        try {
-            val device = bluetoothAdapter!!.getRemoteDevice(macAddress)
-            Log.i(TAG, "Initiating LE GATT connection to ${device.address}...")
-            _connectionState.value = DeviceConnectionState.CONNECTING
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                bluetoothGatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-            } else {
-                bluetoothGatt = device.connectGatt(context, false, gattCallback)
-            }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "BLUETOOTH_CONNECT permission missing: ${e.message}")
-            _connectionState.value = DeviceConnectionState.ERROR
+    /**
+     * Reconnect to the saved watch if we have one and are not already connected. Respects a
+     * user "Disconnect" until they explicitly connect again via [connect].
+     */
+    fun reconnectSavedWatch() {
+        scope.launch {
+            if (userDisconnected) return@launch
+            val mac = getSavedDeviceMac() ?: return@launch
+            if (!hasSavedPairing() || !readBluetoothEnabled() || !hasConnectPermission()) return@launch
+            if (connectionJob?.isActive == true || reconnectJob?.isActive == true) return@launch
+            startConnection(mac)
         }
     }
 
     fun disconnect() {
-        userExplicitDisconnect = true
-        stopScan()
-        unregisterBondStateReceiver()
+        scope.launch {
+            userDisconnected = true
+            reconnectJob?.cancel()
+            connectionJob?.cancel()
+            teardown()
+            _isReconnecting.value = false
+            _connectionMessage.value = null
+            _connectionState.value = DeviceConnectionState.DISCONNECTED
+        }
+    }
+
+    private fun startConnection(mac: String) {
+        if (connectionJob?.isActive == true && targetMac == mac) return
+        stopScanInternal()
+        reconnectJob?.cancel()
+        connectionJob?.cancel()
+        teardown()
+        userDisconnected = false
+        targetMac = mac
+        connectionJob = scope.launch { runConnection(mac) }
+    }
+
+    private suspend fun runConnection(mac: String) {
+        var failure: String? = null
+        var authRejected = false
         try {
-            bluetoothGatt?.disconnect()
-            bluetoothGatt?.close()
+            establish(mac)
+            // Connected and authenticated — stay here until the link drops.
+            val events = linkEvents ?: return
+            while (true) {
+                if (events.receive() is LinkEvent.Disconnected) break
+            }
+            Log.i(TAG, "Link to $mac lost.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AuthRejected) {
+            authRejected = true
+            failure = "Your watch no longer recognises this phone. Pair it again from the watch's QR code."
+        } catch (e: ConnectionFailure) {
+            failure = e.message
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected connection error", e)
+            failure = "Connection error: ${e.message}"
+        } finally {
+            withContext(NonCancellable) { teardown() }
+        }
+
+        if (authRejected) {
+            clearPairing()
+            _connectionState.value = DeviceConnectionState.ERROR
+            _connectionMessage.value = failure
+            return
+        }
+        if (failure != null) Log.w(TAG, "Connection attempt failed: $failure")
+        scheduleReconnectOrFail(mac, failure)
+    }
+
+    private fun scheduleReconnectOrFail(mac: String, failure: String?) {
+        val isSavedWatch = hasSavedPairing() && getSavedDeviceMac().equals(mac, ignoreCase = true)
+        if (userDisconnected || !isSavedWatch || !readBluetoothEnabled()) {
+            // First-time pairing failed (or the user stopped): report and stop.
+            _isReconnecting.value = false
+            _connectionState.value = if (failure != null) DeviceConnectionState.ERROR else DeviceConnectionState.DISCONNECTED
+            _connectionMessage.value = failure
+            return
+        }
+        reconnectAttempt++
+        val delayMs = when (reconnectAttempt) {
+            1 -> 1_000L
+            2 -> 3_000L
+            3 -> 8_000L
+            else -> 5_000L // autoConnect attempts wait for the watch themselves
+        }
+        _isReconnecting.value = true
+        _connectionState.value = DeviceConnectionState.DISCONNECTED
+        _connectionMessage.value = if (reconnectAttempt > 3) "Waiting for your watch to come back in range…" else null
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            connectionJob = scope.launch { runConnection(mac) }
+        }
+    }
+
+    private suspend fun establish(mac: String) {
+        val adapter = adapter ?: throw ConnectionFailure("Bluetooth is not available on this phone.")
+        if (!readBluetoothEnabled()) throw ConnectionFailure("Bluetooth is off.")
+        if (!hasConnectPermission()) throw ConnectionFailure("Allow Nearby devices permission to connect.")
+        val device = try {
+            adapter.getRemoteDevice(mac)
+        } catch (e: IllegalArgumentException) {
+            throw ConnectionFailure("Invalid watch address: $mac")
+        }
+
+        val useAutoConnect = reconnectAttempt > 3
+        _connectionState.value = DeviceConnectionState.CONNECTING
+        val events = Channel<LinkEvent>(Channel.UNLIMITED)
+        linkEvents = events
+        val gatt = device.connectGatt(context, useAutoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            ?: throw ConnectionFailure("Android refused to open a Bluetooth connection.")
+        bluetoothGatt = gatt
+
+        val first = if (useAutoConnect) events.receive() else withTimeoutOrNull(20_000) { events.receive() }
+        when (first) {
+            null -> throw ConnectionFailure("Couldn't reach your watch. Keep it close and make sure it isn't connected to another phone.")
+            is LinkEvent.Disconnected -> throw ConnectionFailure("The watch dropped the connection (status ${first.status}).")
+            LinkEvent.Connected -> Unit
+        }
+        _isReconnecting.value = false
+        _connectionMessage.value = null
+        _connectionState.value = DeviceConnectionState.CONNECTED
+
+        // Known Android quirk: discovering services immediately on a bonded device can race the
+        // encryption setup. A short delay avoids spurious failures.
+        if (runCatching { device.bondState }.getOrNull() == BluetoothDevice.BOND_BONDED) delay(800)
+
+        _connectionState.value = DeviceConnectionState.DISCOVERING_SERVICES
+        val discovered = gattOp(15_000) { it.discoverServices() }
+        if (discovered != BluetoothGatt.GATT_SUCCESS) throw ConnectionFailure("Service discovery failed (status $discovered).")
+
+        val cmdService = gatt.getService(CMF_SERVICE_UUID)
+            ?: throw ConnectionFailure("This device doesn't look like a CMF watch (service missing).")
+        cmdNotifyChar = cmdService.getCharacteristic(CMF_CMD_CHAR_UUID)
+        cmdWriteChar = cmdService.getCharacteristic(CMF_CMD_WRITE_CHAR_UUID) ?: cmdNotifyChar
+        if (cmdNotifyChar == null || cmdWriteChar == null) throw ConnectionFailure("Watch command channel missing.")
+        gatt.getService(CMF_DATA_SERVICE_UUID)?.let {
+            dataWriteChar = it.getCharacteristic(CMF_DATA_WRITE_CHAR_UUID)
+            dataNotifyChar = it.getCharacteristic(CMF_DATA_NOTIFY_CHAR_UUID)
+        }
+        gatt.getService(SHELL_SERVICE_UUID)?.let {
+            shellWriteChar = it.getCharacteristic(SHELL_WRITE_CHAR_UUID)
+            shellNotifyChar = it.getCharacteristic(SHELL_NOTIFY_CHAR_UUID)
+        }
+
+        runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+        val mtuStatus = gattOp(5_000) { it.requestMtu(PREFERRED_MTU) }
+        if (mtuStatus != BluetoothGatt.GATT_SUCCESS) negotiatedMtu = DEFAULT_MTU
+        Log.i(TAG, "MTU = $negotiatedMtu")
+
+        _connectionState.value = DeviceConnectionState.SUBSCRIBING
+        if (!enableNotifications(cmdNotifyChar!!)) throw ConnectionFailure("Couldn't subscribe to watch notifications.")
+        dataNotifyChar?.let { if (!enableNotifications(it)) Log.w(TAG, "Bulk data notifications unavailable; watch faces disabled.") }
+
+        val savedKey = loadAuthKey()?.takeIf { getSavedDeviceMac().equals(mac, ignoreCase = true) }
+        _connectionState.value = DeviceConnectionState.AUTHENTICATING
+        val authKey = savedKey ?: pairFirstTime()
+        authenticateSession(authKey)
+
+        val name = runCatching { device.name }.getOrNull()
+        savePairing(mac, name, authKey)
+        reconnectAttempt = 0
+        _connectionMessage.value = null
+        _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
+        Log.i(TAG, "Authenticated with ${name ?: mac}.")
+
+        postAuthInit(device)
+    }
+
+    private suspend fun enableNotifications(characteristic: BluetoothGattCharacteristic): Boolean {
+        val gatt = bluetoothGatt ?: return false
+        if (!gatt.setCharacteristicNotification(characteristic, true)) return false
+        val cccd = characteristic.getDescriptor(CCCD_DESCRIPTOR_UUID) ?: return false
+        val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        val status = gattOp(5_000) { g ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = value
+                @Suppress("DEPRECATION")
+                g.writeDescriptor(cccd)
+            }
+        }
+        return status == BluetoothGatt.GATT_SUCCESS
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Authentication
+    // ------------------------------------------------------------------------------------
+
+    /** First-time pairing: shell `AT GETSECRET`, then AUTH_PAIR_REQUEST/REPLY. Returns the auth key. */
+    private suspend fun pairFirstTime(): ByteArray {
+        val shellNotify = shellNotifyChar
+        val shellWrite = shellWriteChar
+        if (shellNotify == null || shellWrite == null) {
+            throw ConnectionFailure("This watch isn't in pairing mode. Reset it to show the pairing QR code, then try again.")
+        }
+        _connectionMessage.value = "Pairing… confirm on your watch if asked."
+        if (!enableNotifications(shellNotify)) throw ConnectionFailure("Couldn't open the watch's pairing channel.")
+
+        val reply = CompletableDeferred<String>()
+        shellBuffer.setLength(0)
+        shellReply = reply
+        val wrote = writeRaw(shellWrite, "AT GETSECRET\r\n".toByteArray(Charsets.UTF_8))
+        if (!wrote) throw ConnectionFailure("Couldn't send the pairing request.")
+        val text = try {
+            withTimeout(15_000) { reply.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw ConnectionFailure("The watch didn't answer the pairing request. Make sure it's showing the pairing screen.")
+        } finally {
+            shellReply = null
+        }
+        if (!text.contains("GETSECRET:") || !text.contains(",OK")) {
+            throw ConnectionFailure("The watch declined pairing. It may already be paired with another phone.")
+        }
+        val secret = hexToBytes(text.substringAfter("GETSECRET:").substringBefore(",OK").trim())
+
+        val rnd1 = CryptoEngine.generateRandomBytes(16)
+        val pairReply = request(OP_PAIR_REQUEST, rnd1 + sha256(rnd1, secret), OP_PAIR_REPLY, encrypted = false)
+        if (pairReply.size < 48) throw ConnectionFailure("Invalid pairing reply from the watch.")
+        val rnd2 = pairReply.copyOfRange(0, 16)
+        val signed2 = pairReply.copyOfRange(16, 48)
+        if (!signed2.contentEquals(sha256(rnd2, secret))) {
+            throw ConnectionFailure("Pairing verification failed. Try again.")
+        }
+        return CryptoEngine.deriveAuthKey(rnd1, rnd2, secret)
+    }
+
+    private suspend fun authenticateSession(authKey: ByteArray) {
+        sessionKey = authKey
+        val phoneName = (Build.MODEL ?: "Android").take(32)
+        request(OP_PHONE_NAME, A5 + phoneName.toByteArray(Charsets.UTF_8), OP_WATCH_MAC, authStep = true)
+        val nonceReply = request(OP_NONCE_REQUEST, A5, OP_NONCE_REPLY, authStep = true)
+        val nonce = if (nonceReply.size >= 16) nonceReply.copyOfRange(0, 16) else nonceReply
+        sessionKey = CryptoEngine.deriveSessionKey(nonce, authKey)
+        request(OP_AUTH_CONFIRM_REQUEST, A5, OP_AUTH_CONFIRM_REPLY, authStep = true)
+    }
+
+    private suspend fun postAuthInit(device: BluetoothDevice) {
+        setDeviceTime()
+        send(OP_FIRMWARE_GET, ByteArray(0))
+        send(OP_BATTERY_GET, A5)
+        runCatching { bluetoothGatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
+        createSystemBondIfNeeded(device)
+        _sessionReady.tryEmit(Unit)
+        syncNow()
+    }
+
+    private suspend fun setDeviceTime() {
+        val now = Instant.now()
+        val offsetMs = ZoneId.systemDefault().rules.getOffset(now).totalSeconds * 1000
+        val payload = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+            .putInt(now.epochSecond.toInt())
+            .putInt(offsetMs)
+            .array()
+        send(OP_TIME, payload)
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Framed send / request
+    // ------------------------------------------------------------------------------------
+
+    /**
+     * Sends one command from outside the manager (notifications, settings, music). Returns false
+     * when no authenticated session is up or the write failed; never throws.
+     */
+    suspend fun sendToWatch(op: Pair<Int, Int>, payload: ByteArray): Boolean = withContext(ble) {
+        val state = _connectionState.value
+        if (state != DeviceConnectionState.CONNECTED_PAIRED && state != DeviceConnectionState.SYNCING) return@withContext false
+        if (watchfaceTransferActive) return@withContext false
+        runCatching { send(op, payload) }.getOrDefault(false)
+    }
+
+    private suspend fun send(op: Pair<Int, Int>, payload: ByteArray, encrypted: Boolean = true, dataChannel: Boolean = false): Boolean {
+        val target = (if (dataChannel) dataWriteChar else cmdWriteChar) ?: return false
+        val key = if (encrypted) sessionKey ?: return false else null
+        val frames = ProtocolFramer.buildFrames(op.first, op.second, payload, key, negotiatedMtu)
+        for (frame in frames) {
+            if (!writeRaw(target, frame)) {
+                Log.w(TAG, "Write failed for 0x%04X/0x%04X".format(op.first, op.second))
+                return false
+            }
+        }
+        return true
+    }
+
+    /** Send [op] and wait for the [reply] opcode. Throws [ConnectionFailure] on timeout. */
+    private suspend fun request(
+        op: Pair<Int, Int>,
+        payload: ByteArray,
+        reply: Pair<Int, Int>,
+        encrypted: Boolean = true,
+        timeoutMs: Long = 10_000,
+        authStep: Boolean = false
+    ): ByteArray {
+        val waiter = CompletableDeferred<ByteArray>()
+        replyWaiters[reply] = waiter
+        try {
+            if (!send(op, payload, encrypted)) throw ConnectionFailure("Lost contact with the watch while connecting.")
+            return withTimeout(timeoutMs) { waiter.await() }
+        } catch (e: TimeoutCancellationException) {
+            throw ConnectionFailure(
+                if (authStep) "The watch didn't complete sign-in. Bring it closer and try again."
+                else "The watch didn't respond."
+            )
+        } finally {
+            if (replyWaiters[reply] === waiter) replyWaiters.remove(reply)
+        }
+    }
+
+    private suspend fun writeRaw(characteristic: BluetoothGattCharacteristic, bytes: ByteArray): Boolean {
+        repeat(3) { attempt ->
+            val status = gattOp(5_000) { gatt ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                        BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    @Suppress("DEPRECATION")
+                    characteristic.value = bytes
+                    @Suppress("DEPRECATION")
+                    gatt.writeCharacteristic(characteristic)
+                }
+            }
+            if (status == BluetoothGatt.GATT_SUCCESS) return true
+            if (bluetoothGatt == null) return false
+            delay(50L * (attempt + 1))
+        }
+        return false
+    }
+
+    /**
+     * Run one GATT operation and wait for its completion callback. Returns the callback status,
+     * or null if the operation could not be started, timed out, or the link dropped.
+     */
+    private suspend fun gattOp(timeoutMs: Long, start: (BluetoothGatt) -> Boolean): Int? = gattOpMutex.withLock {
+        val gatt = bluetoothGatt ?: return@withLock null
+        val done = CompletableDeferred<Int>()
+        pendingGattOp = done
+        val started = try {
+            start(gatt)
         } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException during disconnect: ${e.message}")
+            false
+        }
+        val result = if (started) withTimeoutOrNull(timeoutMs) { runCatching { done.await() }.getOrNull() } else null
+        if (pendingGattOp === done) pendingGattOp = null
+        result
+    }
+
+    private fun failAllWaiters() {
+        pendingGattOp?.completeExceptionally(ConnectionFailure("Link lost"))
+        pendingGattOp = null
+        replyWaiters.values.forEach { it.completeExceptionally(ConnectionFailure("Lost contact with the watch.")) }
+        replyWaiters.clear()
+        shellReply?.completeExceptionally(ConnectionFailure("Lost contact with the watch."))
+        shellReply = null
+    }
+
+    private fun teardown() {
+        failAllWaiters()
+        syncIdleJob?.cancel()
+        unregisterBondReceiver()
+        bluetoothGatt?.let { gatt ->
+            try {
+                gatt.disconnect()
+            } catch (_: Exception) {
+            }
+            try {
+                gatt.close()
+            } catch (_: Exception) {
+            }
         }
         bluetoothGatt = null
-        _connectionState.value = DeviceConnectionState.DISCONNECTED
-        Log.i(TAG, "GATT client disconnected and closed.")
+        linkEvents?.close()
+        linkEvents = null
+        cmdNotifyChar = null
+        cmdWriteChar = null
+        shellNotifyChar = null
+        shellWriteChar = null
+        dataNotifyChar = null
+        dataWriteChar = null
+        sessionKey = null
+        negotiatedMtu = DEFAULT_MTU
+        frameAssembler.reset()
+        dataFrameAssembler.reset()
+        watchfaceIdListReceived = false
     }
+
+    // ------------------------------------------------------------------------------------
+    // GATT callback — copies data and hops onto [ble]
+    // ------------------------------------------------------------------------------------
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                Log.i(TAG, "GATT connected! Proceeding directly to service discovery (bond after auth).")
-                _connectionState.value = DeviceConnectionState.CONNECTED
-
-                // Store the device name for UI display
-                val deviceName = try { gatt.device.name } catch (_: SecurityException) { null }
-                if (deviceName != null) {
-                    _connectedDeviceName.value = deviceName
+            scope.launch {
+                if (gatt !== bluetoothGatt) {
+                    // A callback from a connection we already abandoned.
+                    runCatching { gatt.close() }
+                    return@launch
                 }
-
-                // Always go straight to service discovery.
-                // System-level createBond() is deferred until AFTER the watch's
-                // own app-level authentication completes (AUTHENTICATED_CONFIRM_REPLY 0xFFFF/0x0004
-                // or first-time pairing success 0xFFFF/0x0048). CMF watches reject
-                // bonding before their proprietary auth handshake finishes.
-                try {
-                    gatt.discoverServices()
-                } catch (e: SecurityException) {
-                    Log.e(TAG, "SecurityException during discoverServices: ${e.message}")
-                    _connectionState.value = DeviceConnectionState.ERROR
-                }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                Log.w(TAG, "GATT disconnected. Status: $status")
-                unregisterBondStateReceiver()
-                _connectionState.value = DeviceConnectionState.DISCONNECTED
-
-                // Auto-reconnect with exponential backoff if link dropped unexpectedly without explicit user disconnect
-                if (!userExplicitDisconnect && lastConnectedMac != null) {
-                    val macToReconnect = lastConnectedMac!!
-                    reconnectAttemptCount++
-                    val backoffDelay = (reconnectAttemptCount * 5000L).coerceAtMost(60000L)
-                    managerScope.launch {
-                        delay(backoffDelay)
-                        if (!userExplicitDisconnect && _connectionState.value == DeviceConnectionState.DISCONNECTED) {
-                            Log.i(TAG, "Attempting background auto-reconnect (attempt $reconnectAttemptCount, delay ${backoffDelay}ms) to $macToReconnect...")
-                            connect(macToReconnect)
-                        }
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED ->
+                        if (status == BluetoothGatt.GATT_SUCCESS) linkEvents?.trySend(LinkEvent.Connected)
+                        else linkEvents?.trySend(LinkEvent.Disconnected(status))
+                    BluetoothProfile.STATE_DISCONNECTED -> {
+                        failAllWaiters()
+                        linkEvents?.trySend(LinkEvent.Disconnected(status))
                     }
                 }
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.e(TAG, "Service discovery failed with status $status")
-                _connectionState.value = DeviceConnectionState.ERROR
-                return
-            }
-
-            val service = gatt.getService(CMF_SERVICE_UUID)
-            if (service == null) {
-                Log.e(TAG, "CMF Service $CMF_SERVICE_UUID not found.")
-                _connectionState.value = DeviceConnectionState.ERROR
-                return
-            }
-
-            cmdCharacteristic = service.getCharacteristic(CMF_CMD_CHAR_UUID)
-            cmdWriteCharacteristic = service.getCharacteristic(CMF_CMD_WRITE_CHAR_UUID)
-
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    gatt.requestMtu(247)
-                }
-            } catch (e: SecurityException) {
-                Log.w(TAG, "SecurityException requesting MTU: ${e.message}")
-            }
-
-            if (cmdCharacteristic != null) {
-                Log.i(TAG, "Subscribing to Command notifications ($CMF_CMD_CHAR_UUID)...")
-                _connectionState.value = DeviceConnectionState.SUBSCRIBING
-                subscribeTimeoutJob?.cancel()
-                subscribeTimeoutJob = managerScope.launch {
-                    delay(10000)
-                    if (_connectionState.value == DeviceConnectionState.SUBSCRIBING) {
-                        Log.w(TAG, "Command notification subscription timed out. Giving up and disconnecting.")
-                        _connectionState.value = DeviceConnectionState.IDLE
-                        disconnect()
-                    }
-                }
-
-                try {
-                    val success = gatt.setCharacteristicNotification(cmdCharacteristic, true)
-                    val descriptor = cmdCharacteristic!!.getDescriptor(CCCD_DESCRIPTOR_UUID)
-                    if (descriptor == null) {
-                        Log.w(TAG, "CCCD descriptor not found for command notify characteristic. Subscription cannot proceed.")
-                        _connectionState.value = DeviceConnectionState.IDLE
-                        disconnect()
-                        return
-                    }
-
-                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    val wrote = gatt.writeDescriptor(descriptor)
-                    if (!wrote) {
-                        Log.w(TAG, "BluetoothGatt.writeDescriptor returned false for command notifications.")
-                        _connectionState.value = DeviceConnectionState.IDLE
-                        disconnect()
-                    }
-                    if (!success) {
-                        Log.w(TAG, "setCharacteristicNotification returned false for command notifications.")
-                    }
-                } catch (e: SecurityException) {
-                    Log.e(TAG, "SecurityException subscribing CCCD: ${e.message}")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    disconnect()
-                }
-            }
-
-            if (cmdWriteCharacteristic == null) {
-                Log.w(TAG, "Command write characteristic ${CMF_CMD_WRITE_CHAR_UUID} not found.")
-            }
+            pendingGattOp?.complete(status)
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            Log.i(TAG, "GATT MTU updated: $mtu (status: $status)")
+            scope.launch {
+                if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+                pendingGattOp?.complete(status)
+            }
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "CCCD write failed for ${descriptor.characteristic.uuid} status=$status")
-                return
-            }
-
-            if (descriptor.characteristic.uuid == cmdCharacteristic?.uuid) {
-                subscribeTimeoutJob?.cancel()
-                subscribeTimeoutJob = null
-                Log.i(TAG, "Command CCCD subscribed. Starting session handshake...")
-                startSessionHandshake()
-            } else if (descriptor.characteristic.uuid == shellNotifyCharacteristic?.uuid) {
-                Log.i(TAG, "Shell notify CCCD subscribed. Ready for shell pairing exchange.")
-                writeShellCommand("AT GETSECRET\r\n")
-            }
-        }
-
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            Log.i(TAG, "onCharacteristicChanged (legacy): ${characteristic.value?.size} bytes")
-            handleNotificationBytes(characteristic.value)
-        }
-
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            Log.i(TAG, "onCharacteristicChanged (API 33+): ${value.size} bytes")
-            handleNotificationBytes(value)
+            pendingGattOp?.complete(status)
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            Log.i(TAG, "onCharacteristicWrite status=$status (${characteristic.uuid})")
-            pendingGattWrite?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            pendingGattOp?.complete(status)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            val value = characteristic.value?.copyOf() ?: return
+            dispatchNotification(characteristic.uuid, value)
+        }
+
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            dispatchNotification(characteristic.uuid, value.copyOf())
         }
     }
 
-    private fun startSessionHandshake() {
-        if (authHandshakeActive) {
-            return
-        }
-
-        authHandshakeActive = true
-        authHandshakeJob?.cancel()
-        authHandshakeJob = managerScope.launch {
-            try {
-                if (authKey == null) {
-                    beginFirstTimePairing()
-                    return@launch
-                }
-
-                sessionKey = authKey
-                _connectionState.value = DeviceConnectionState.AUTHENTICATING
-                Log.i(TAG, "Handshake Step 1: Sending AUTH_PHONE_NAME (0xFFFF 8049)...")
-                val phoneNameBytes = byteArrayOf(0xA5.toByte()) + "CMF Companion".toByteArray(Charsets.UTF_8)
-                sendFrame(0xFFFF, 0x8049, phoneNameBytes, useEncryption = true)
-
-                delay(15000)
-                if (_connectionState.value == DeviceConnectionState.AUTHENTICATING) {
-                    Log.w(TAG, "Authentication timed out. Resetting to idle state and disconnecting.")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    disconnect()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error starting session handshake: ${e.message}")
-                _connectionState.value = DeviceConnectionState.IDLE
-            } finally {
-                authHandshakeActive = false
+    private fun dispatchNotification(uuid: UUID, value: ByteArray) {
+        scope.launch {
+            when (uuid) {
+                SHELL_NOTIFY_CHAR_UUID -> handleShellText(value)
+                CMF_DATA_NOTIFY_CHAR_UUID -> handleDataChannel(value)
+                else -> handleCommandChannel(value)
             }
         }
     }
 
-    private fun beginFirstTimePairing() {
-        authHandshakeJob = managerScope.launch {
-            try {
-                val shellService = bluetoothGatt?.getService(SHELL_SERVICE_UUID)
-                if (shellService == null) {
-                    Log.e(TAG, "Shell pairing service not found. Cannot pair device.")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    return@launch
-                }
-
-                shellWriteCharacteristic = shellService.getCharacteristic(SHELL_WRITE_CHAR_UUID)
-                shellNotifyCharacteristic = shellService.getCharacteristic(SHELL_NOTIFY_CHAR_UUID)
-
-                if (shellWriteCharacteristic == null || shellNotifyCharacteristic == null) {
-                    Log.e(TAG, "Shell pairing characteristics not found.")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    return@launch
-                }
-
-                _connectionState.value = DeviceConnectionState.AUTHENTICATING
-                Log.i(TAG, "Starting real first-time pairing flow via shell channel.")
-
-                bluetoothGatt?.setCharacteristicNotification(shellNotifyCharacteristic, true)
-                val descriptor = shellNotifyCharacteristic?.getDescriptor(CCCD_DESCRIPTOR_UUID)
-                if (descriptor != null) {
-                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    bluetoothGatt?.writeDescriptor(descriptor)
-                } else {
-                    Log.w(TAG, "Shell notification CCCD descriptor not found.")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    disconnect()
-                    return@launch
-                }
-
-                delay(20000)
-                if (_connectionState.value == DeviceConnectionState.AUTHENTICATING) {
-                    Log.w(TAG, "First-time pairing timed out. Resetting to idle state.")
-                    _connectionState.value = DeviceConnectionState.IDLE
-                    disconnect()
-                }
-            } catch (e: SecurityException) {
-                Log.e(TAG, "SecurityException during shell pairing setup: ${e.message}")
-                _connectionState.value = DeviceConnectionState.IDLE
-            } catch (e: Exception) {
-                Log.e(TAG, "Unexpected pairing error: ${e.message}")
-                _connectionState.value = DeviceConnectionState.IDLE
-            } finally {
-                authHandshakeActive = false
-            }
+    private fun handleShellText(value: ByteArray) {
+        shellBuffer.append(value.decodeToString())
+        val text = shellBuffer.toString()
+        if (text.contains(",OK") || text.contains("ERROR")) {
+            shellReply?.complete(text.trim())
+            shellBuffer.setLength(0)
         }
     }
 
-    private fun beginFirstTimePairingLegacy() {
-        val shellService = bluetoothGatt?.getService(SHELL_SERVICE_UUID)
-        if (shellService == null) {
-            Log.e(TAG, "Shell pairing service not found. Cannot pair device.")
-            _connectionState.value = DeviceConnectionState.ERROR
-            return
-        }
-
-        shellWriteCharacteristic = shellService.getCharacteristic(SHELL_WRITE_CHAR_UUID)
-        shellNotifyCharacteristic = shellService.getCharacteristic(SHELL_NOTIFY_CHAR_UUID)
-
-        if (shellWriteCharacteristic == null || shellNotifyCharacteristic == null) {
-            Log.e(TAG, "Shell pairing characteristics not found.")
-            _connectionState.value = DeviceConnectionState.ERROR
-            return
-        }
-
-        _connectionState.value = DeviceConnectionState.AUTHENTICATING
-        Log.i(TAG, "Starting real first-time pairing flow via shell channel.")
-
-        managerScope.launch {
-            try {
-                bluetoothGatt?.setCharacteristicNotification(shellNotifyCharacteristic, true)
-                val descriptor = shellNotifyCharacteristic?.getDescriptor(CCCD_DESCRIPTOR_UUID)
-                if (descriptor != null) {
-                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    bluetoothGatt?.writeDescriptor(descriptor)
-                }
-                writeShellCommand("AT GETSECRET\r\n")
-            } catch (e: SecurityException) {
-                Log.e(TAG, "SecurityException during shell pairing setup: ${e.message}")
-                _connectionState.value = DeviceConnectionState.ERROR
-            }
-        }
+    private fun handleCommandChannel(value: ByteArray) {
+        val (opcode, payload) = frameAssembler.processRawNotification(value, sessionKey) ?: return
+        handleMessage(opcode, payload)
     }
 
-    private fun writeShellCommand(command: String) {
-        val shellChar = shellWriteCharacteristic ?: return
-        val payload = command.toByteArray(Charsets.UTF_8)
-        try {
-            shellChar.value = payload
-            bluetoothGatt?.writeCharacteristic(shellChar)
-            Log.i(TAG, "Shell command sent: ${command.trim()}")
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException writing shell command: ${e.message}")
-        }
-    }
-
-    private fun handleShellNotification(bytes: ByteArray) {
-        val text = bytes.decodeToString().trim()
-        if (text.isEmpty()) return
-
-        Log.i(TAG, "Shell notification: $text")
-        if (text.contains("GETSECRET:")) {
-            val secretHex = text.substringAfter("GETSECRET:").substringBefore(",OK").trim()
-            pairingSecret = bytesFromHex(secretHex)
-            val rnd1 = CryptoEngine.generateRandomBytes(16)
-            pendingPairRnd1 = rnd1
-            val signed1 = signChallenge(rnd1, pairingSecret!!)
-            val pairPayload = rnd1 + signed1
-            Log.i(TAG, "Sending AUTH_PAIR_REQUEST to watch via command channel.")
-            sendFrameAsync(0xFFFF, 0x8047, pairPayload, useEncryption = false)
+    private fun handleDataChannel(value: ByteArray) {
+        val (opcode, payload) = dataFrameAssembler.processRawNotification(value, sessionKey) ?: return
+        if (opcode == OP_WATCHFACE_IDS) {
+            handleInstalledWatchfaceIds(payload)
             return
         }
+        replyWaiters.remove(opcode)?.complete(payload)
+        if (watchfaceTransferActive) watchfaceEvents.trySend(DataTransferEvent(opcode.first, opcode.second, payload))
     }
 
-    private fun handleNotificationBytes(data: ByteArray) {
-        if (data.isNotEmpty() && data.any { it in 0x20..0x7E || it == 0x0A.toByte() || it == 0x0D.toByte() }) {
-            val text = data.decodeToString().trim()
-            if (text.contains("GETSECRET:") || text.contains("AT ") || text.startsWith("OK") || text.startsWith("ERROR")) {
-                handleShellNotification(data)
-                return
-            }
-        }
+    // ------------------------------------------------------------------------------------
+    // Incoming messages
+    // ------------------------------------------------------------------------------------
 
-        val result = frameAssembler.processRawNotification(data, sessionKey)
-        if (result == null) {
-            Log.i(TAG, "Raw notification chunk received (${data.size} bytes), awaiting further frames...")
-            return
-        }
-        val (opcode, payload) = result
+    private fun handleMessage(opcode: Pair<Int, Int>, payload: ByteArray) {
         val (cmd1, cmd2) = opcode
-        Log.i(TAG, "Notification Opcode Received: cmd1=0x%04X, cmd2=0x%04X, payloadLen=${payload.size}".format(cmd1, cmd2))
+        // Opcode-level log kept in release builds (no payload contents) so watch behaviour can be
+        // traced with `adb logcat -s CmfBleManager`; the battery push every ~40 s is left out.
+        if (opcode != OP_BATTERY) Log.i(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
+        Log.d(TAG, "RX-HEX 0x%04X/0x%04X %s".format(cmd1, cmd2, payload.joinToString("") { "%02x".format(it) }))
+
+        if (opcode == OP_AUTH_FAILED) {
+            val ex = AuthRejected()
+            listOf(OP_WATCH_MAC, OP_NONCE_REPLY, OP_AUTH_CONFIRM_REPLY).forEach { replyWaiters.remove(it)?.completeExceptionally(ex) }
+            return
+        }
+        replyWaiters.remove(opcode)?.complete(payload)
+
+        if (_connectionState.value == DeviceConnectionState.SYNCING) bumpSyncIdleTimer()
 
         when {
-            cmd1 == 0xFFFF && cmd2 == 0x0048 -> {
-                val rnd2 = payload.copyOfRange(0, 16)
-                val signed2 = payload.copyOfRange(16, 48)
-                val expected = signChallenge(rnd2, pairingSecret ?: return)
-                if (!signed2.contentEquals(expected)) {
-                    Log.e(TAG, "Pair challenge verification failed.")
-                    _connectionState.value = DeviceConnectionState.ERROR
-                    return
-                }
-                authKey = CryptoEngine.deriveAuthKey(pendingPairRnd1 ?: return, rnd2, pairingSecret ?: return)
-                persistAuthKey()
-                sessionKey = authKey
-                Log.i(TAG, "First-time pairing verified. Auth key derived successfully and saved locally.")
+            opcode == OP_BATTERY -> TelemetryDecoders.decodeBattery(payload)?.let { _batteryState.value = it }
 
-                // Save paired device info for persistent pairing state
-                val mac = lastConnectedMac ?: bluetoothGatt?.device?.address
-                val name = try { bluetoothGatt?.device?.name } catch (_: SecurityException) { null }
-                if (mac != null) {
-                    savePairedDevice(mac, name)
-                }
+            opcode == OP_FIRMWARE_RET -> TelemetryDecoders.decodeFirmwareVersion(payload)?.let { _firmwareVersion.value = it }
 
-                _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
-                startSessionHandshake()
+            opcode == OP_FIND_PHONE -> payload.firstOrNull()?.let { _watchEvents.tryEmit(WatchEvent.FindPhone(start = it.toInt() == 1)) }
+
+            opcode == OP_MUSIC_BUTTON -> if (payload.size >= 2) {
+                _watchEvents.tryEmit(WatchEvent.MusicButton(((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)))
             }
 
-            // Step 1 Response: AUTH_WATCH_MAC (0xFFFF 0049) -> Send Step 2: AUTH_NONCE_REQUEST (0xFFFF 804B)
-            cmd1 == 0xFFFF && cmd2 == 0x0049 -> {
-                Log.i(TAG, "Received AUTH_WATCH_MAC (0xFFFF 0x0049). Step 2: Sending AUTH_NONCE_REQUEST (0xFFFF 0x804B)...")
-                sendFrameAsync(0xFFFF, 0x804B, byteArrayOf(0xA5.toByte()), useEncryption = true)
+            opcode == OP_MUSIC_INFO_ACK -> Unit
+
+            opcode == OP_WORKOUT_SIGNAL -> onWorkoutSignal()
+
+            cmd1 == 0x0053 && cmd2 == 0x0001 -> {
+                val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x0053")
+                if (samples.isNotEmpty()) _heartRateBatches.tryEmit(samples)
             }
 
-            // Step 2 Response: AUTH_NONCE_REPLY (0xFFFF 0x004C) -> Derive sessionKey & Send Step 3: AUTHENTICATED_CONFIRM_REQUEST (0xFFFF 0x804D)
-            cmd1 == 0xFFFF && cmd2 == 0x004C -> {
-                Log.i(TAG, "Received AUTH_NONCE_REPLY (0xFFFF 0x004C). Payload len=${payload.size}")
-                val watchNonce = if (payload.size >= 16) payload.copyOfRange(0, 16) else payload
-                val currentAuthKey = authKey ?: return
-                sessionKey = CryptoEngine.deriveSessionKey(watchNonce, currentAuthKey)
-                Log.i(TAG, "Session key established: [REDACTED]")
-
-                Log.i(TAG, "Step 3: Sending AUTHENTICATED_CONFIRM_REQUEST (0xFFFF 0x804D)...")
-                sendFrameAsync(0xFFFF, 0x804D, byteArrayOf(0xA5.toByte()), useEncryption = true)
-            }
-
-            // Step 3 Response: AUTHENTICATED_CONFIRM_REPLY (0xFFFF 0x0004) -> Authentication Complete!
-            cmd1 == 0xFFFF && cmd2 == 0x0004 -> {
-                Log.i(TAG, "Received AUTHENTICATED_CONFIRM_REPLY (0xFFFF 0x0004). Authentication COMPLETE!")
-                _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
-                reconnectAttemptCount = 0
-
-                // Save paired device info for persistent pairing state
-                val mac = lastConnectedMac ?: bluetoothGatt?.device?.address
-                val name = try { bluetoothGatt?.device?.name } catch (_: SecurityException) { null }
-                if (mac != null) {
-                    savePairedDevice(mac, name)
-                }
-
-                managerScope.launch {
-                    setDeviceTime()
-                    delay(500)
-                    fetchBattery()
-                    delay(500)
-                    // Enable live realtime telemetry push stream from watch
-                    enableRealtimeStream()
-                    delay(1000)
-                    // NOW initiate system bond after GATT traffic has stabilized
-                    initiateSystemBondAfterAuth()
-                    delay(1000)
-                    triggerSync()
-                }
-            }
-
-            // BATTERY_REPLY (0x005C 0x0001)
-            cmd1 == 0x005C && cmd2 == 0x0001 -> {
-                val battery = TelemetryDecoders.decodeBattery(payload)
-                if (battery != null) {
-                    _batteryState.value = battery
-                    Log.i(TAG, "Decoded Watch Battery: ${battery.level}% (Charging: ${battery.isCharging})")
-                }
-            }
-
-            // HEART_RATE: 0x0053 (Realtime / Historical HR Sync), 0x00E0 (Live Workout HR Stream)
-            cmd1 == 0x0053 || cmd1 == 0x00E0 -> {
-                val isWorkout = (cmd1 == 0x00E0)
-                val opcodeStr = "0x%04X".format(cmd1)
-                val samples = TelemetryDecoders.decodeHeartRateBatch(payload, opcodeStr)
+            cmd1 == 0x00E0 && cmd2 == 0x0001 -> {
+                val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x00E0")
                 if (samples.isNotEmpty()) {
+                    _heartRateBatches.tryEmit(samples)
                     val newest = samples.last()
-                    _latestHeartRate.value = newest.bpm
-                    if (isWorkout) {
-                        _isWorkoutActive.value = true
+                    val fresh = Duration.between(newest.timestamp, Instant.now()) < WORKOUT_HR_FRESHNESS
+                    // Old workouts' heart rate arrives in every first sync; only fresh readings mean "live".
+                    if (fresh && (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr))) {
+                        newestWorkoutHr = newest.timestamp
                         _liveWorkoutHeartRate.value = newest.bpm
-                    }
-                    managerScope.launch {
-                        for (sample in samples) {
-                            _heartRateFlow.emit(sample)
+                        if (_workoutStartedAt.value == null) {
+                            _workoutStartedAt.value = workoutMarker?.startTime ?: samples.first().timestamp
                         }
                     }
-                    Log.i(TAG, "Decoded HR batch (${samples.size} samples, latest: ${newest.bpm} BPM at ${newest.timestamp}, workout=$isWorkout)")
+                    evaluateWorkoutState()
                 }
             }
 
-            // RESTING_HEART_RATE (0x00DA)
-            cmd1 == 0x00DA -> {
-                val restingSamples = TelemetryDecoders.decodeRestingHeartRateBatch(payload)
-                if (restingSamples.isNotEmpty()) {
-                    val newest = restingSamples.last()
-                    _restingHeartRate.value = newest.bpm
-                    managerScope.launch {
-                        for (sample in restingSamples) {
-                            _heartRateFlow.emit(sample)
-                        }
-                    }
-                    Log.i(TAG, "Decoded Resting HR batch (${restingSamples.size} samples, resting: ${newest.bpm} BPM)")
-                }
+            cmd1 == 0x00DA && cmd2 == 0x0001 -> {
+                val samples = TelemetryDecoders.decodeRestingHeartRateBatch(payload)
+                samples.lastOrNull()?.let { _restingHeartRate.value = it.bpm }
             }
 
-            // SPO2 (0x0055, 0x00DB, 0x00E1)
-            cmd1 == 0x0055 || cmd1 == 0x00DB || cmd1 == 0x00E1 -> {
+            cmd1 == 0x0055 && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeSpO2Batch(payload)
-                if (samples.isNotEmpty()) {
-                    managerScope.launch {
-                        for (sample in samples) {
-                            _spO2Flow.emit(sample)
-                        }
-                    }
-                    Log.i(TAG, "Decoded SpO2 batch (${samples.size} samples, latest: ${samples.last().percentage}%)")
-                }
+                if (samples.isNotEmpty()) _spO2Batches.tryEmit(samples)
             }
 
-            // STRESS (0x009D 0x0001)
             cmd1 == 0x009D && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeStressBatch(payload)
-                if (samples.isNotEmpty()) {
-                    managerScope.launch {
-                        for (sample in samples) {
-                            _stressFlow.emit(sample)
-                        }
-                    }
-                    Log.i(TAG, "Decoded Stress batch (${samples.size} samples, latest: ${samples.last().score})")
-                }
+                if (samples.isNotEmpty()) _stressBatches.tryEmit(samples)
             }
 
-            // ACTIVITY_DATA / STEP_INTERVALS (0x0056)
-            cmd1 == 0x0056 -> {
+            cmd1 == 0x0056 && cmd2 == 0x0001 -> {
                 val intervals = TelemetryDecoders.decodeStepIntervalBatch(payload)
-                if (intervals.isNotEmpty()) {
-                    managerScope.launch {
-                        for (interval in intervals) {
-                            _stepFlow.emit(interval)
-                        }
-                    }
-                    Log.i(TAG, "Decoded StepInterval batch (${intervals.size} intervals)")
-                }
+                if (intervals.isNotEmpty()) _stepBatches.tryEmit(intervals)
             }
 
-            // SLEEP_DATA (0x0058)
-            cmd1 == 0x0058 -> {
-                val session = TelemetryDecoders.decodeSleepData(payload)
-                if (session != null) {
-                    managerScope.launch { _sleepFlow.emit(session) }
-                    Log.i(TAG, "Decoded Sleep Session: ${session.totalSleepMinutes} mins")
-                }
+            cmd1 == 0x0058 && cmd2 == 0x0001 -> {
+                TelemetryDecoders.decodeSleepData(payload)?.let { _sleepSessions.tryEmit(it) }
             }
 
-            // WORKOUT_SUMMARY OR LIVE WORKOUT STATUS (0x0057 or 0x0160)
-            cmd1 == 0x0057 || cmd1 == 0x0160 -> {
-                val liveStatus = TelemetryDecoders.decodeLiveWorkoutStatus(payload)
-                if (liveStatus != null) {
-                    val (isActive, sport) = liveStatus
-                    _activeWorkoutType.value = sport.displayName
-                    _isWorkoutActive.value = isActive
-                    if (!isActive) {
-                        _liveWorkoutHeartRate.value = null
-                        triggerSync()
-                    }
-                    Log.i(TAG, "Decoded Live Workout Status from watch: active=$isActive, sport=${sport.displayName}")
-                } else {
-                    // Completed workout summary batch from watch (32 or 54 bytes per record)
-                    val workouts = TelemetryDecoders.decodeWorkoutSummaryBatch(payload)
-                    if (workouts.isNotEmpty()) {
-                        _isWorkoutActive.value = false
-                        _liveWorkoutHeartRate.value = null
-                        managerScope.launch {
-                            for (w in workouts) {
-                                _workoutFlow.emit(w)
-                            }
-                        }
-                        Log.i(TAG, "Decoded ${workouts.size} Completed Workout Summaries from watch. Latest: ${workouts.last().type} (${workouts.last().durationSeconds}s)")
-                    }
-                }
+            (cmd1 == 0x0057 || cmd1 == 0x0160) && cmd2 == 0x0001 -> handleWorkoutSummary(payload, isV3 = cmd1 == 0x0160)
+
+            opcode == OP_FETCH_ACK_1 -> when (payload.firstOrNull()?.toInt()) {
+                0x01 -> scope.launch { send(OP_FETCH_2, A5) }
+                0x02 -> finishSync()
+                else -> Log.w(TAG, "Unexpected fetch ACK_1 payload")
             }
 
-            // ACTIVITY_FETCH_1 acknowledgement: send the second fetch only after
-            // the watch has finished processing the first request.
-            cmd1 == 0xFFFF && cmd2 == 0x0005 -> {
-                sendFrameAsync(0xFFFF, 0x9057, byteArrayOf(0xA5.toByte()), useEncryption = true)
-            }
+            opcode == OP_FETCH_ACK_2 -> Unit // watch reports the range it is about to send
+
+            opcode == OP_WATCHFACE_IDS -> handleInstalledWatchfaceIds(payload)
         }
     }
 
-    private suspend fun setDeviceTime() {
-        val now = Instant.now()
-        val epochSec = now.epochSecond
-        val zone = ZoneId.systemDefault()
-        val offsetMs = zone.rules.getOffset(now).totalSeconds * 1000
-
-        val timePayload = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-        timePayload.putInt(epochSec.toInt())
-        timePayload.putInt(offsetMs)
-
-        Log.i(TAG, "Setting watch time (epochSec=$epochSec, offsetMs=$offsetMs)...")
-        sendFrame(0xFFFF, 0x8004, timePayload.array(), useEncryption = true)
-    }
-
-    fun fetchBattery() {
-        sendFrameAsync(0x005C, 0x0002, byteArrayOf(0xA5.toByte()), useEncryption = true)
-    }
-
-    fun enableRealtimeStream() {
-        managerScope.launch {
-            Log.i(TAG, "Enabling live realtime telemetry push stream from watch...")
-            sendFrame(0x0053, 0x8001, byteArrayOf(0x01), useEncryption = true)
-            delay(300)
-            sendFrame(0x0056, 0x8001, byteArrayOf(0x01), useEncryption = true)
-            delay(300)
-            sendFrame(0x0055, 0x8001, byteArrayOf(0x01), useEncryption = true)
+    private fun handleWorkoutSummary(payload: ByteArray, isV3: Boolean) {
+        TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)?.let { marker ->
+            // A marker for the same session again means it is still running.
+            if (workoutMarker?.startTime != marker.startTime) Log.i(TAG, "Workout started on watch: ${marker.sport.displayName}")
+            workoutMarker = marker
+            endSignalAt = null
+            _activeWorkoutType.value = marker.sport.displayName
+            _workoutStartedAt.value = marker.startTime
+            evaluateWorkoutState()
+            return
         }
+        val workouts = TelemetryDecoders.decodeWorkoutSummaryBatch(payload, isV3)
+        if (workouts.isEmpty()) return
+        _workouts.tryEmit(workouts)
+        val started = _workoutStartedAt.value ?: workoutMarker?.startTime
+        // The finished summary of the running session: it's over.
+        val finished = started != null &&
+            workouts.any { Duration.between(it.startTime, started).abs() < Duration.ofMinutes(2) }
+        if (finished) endWorkout("summary received")
+        evaluateWorkoutState()
     }
-
-    fun disableRealtimeStream() {
-        managerScope.launch {
-            Log.i(TAG, "Disabling live realtime telemetry push stream to save battery...")
-            sendFrame(0x0053, 0x8001, byteArrayOf(0x00), useEncryption = true)
-            delay(200)
-            sendFrame(0x0056, 0x8001, byteArrayOf(0x00), useEncryption = true)
-            delay(200)
-            sendFrame(0x0055, 0x8001, byteArrayOf(0x00), useEncryption = true)
-        }
-    }
-
-    fun findMyWatch() {
-        Log.i(TAG, "Sending FIND_MY_WATCH ping command (0xFFFF 8006)...")
-        sendFrameAsync(0xFFFF, 0x8006, byteArrayOf(0x01), useEncryption = true)
-    }
-
-    fun startWorkoutMode(sport: CmfSport = CmfSport.OUTDOOR_RUN) {
-        managerScope.launch {
-            Log.i(TAG, "Starting Live Workout Mode on watch for ${sport.displayName} (ID: ${sport.id})...")
-            _isWorkoutActive.value = true
-            _activeWorkoutType.value = sport.displayName
-
-            // 1. Enable continuous real-time push streams (HR 0x0053, Activity 0x0056, SpO2 0x0055)
-            enableRealtimeStream()
-            delay(200)
-
-            // 2. Prepare CMF Watch SPORT_START command (opcode 0x0057 0x8001)
-            // Payload: [action: 0x01, sportId: u8, startTimestamp: u32_le, targetType: u32_le, targetVal: u32_le]
-            val nowSec = Instant.now().epochSecond.toInt()
-            val sportStartPayload = ByteBuffer.allocate(14).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            sportStartPayload.put(0x01.toByte()) // Action 1 = START
-            sportStartPayload.put(sport.id.toByte()) // Sport ID (e.g. 17=Cricket, 3=Cycling, 1=Run)
-            sportStartPayload.putInt(nowSec)
-            sportStartPayload.putInt(0) // Open goal target
-            sportStartPayload.putInt(0)
-
-            Log.i(TAG, "Sending SPORT_START (0x0057 0x8001) to watch for ${sport.displayName}...")
-            sendFrame(0x0057, 0x8001, sportStartPayload.array(), useEncryption = true)
-            delay(200)
-
-            // 3. Send alternative control opcode 0x0160 0x8001
-            sendFrame(0x0160, 0x8001, byteArrayOf(0x01, sport.id.toByte()), useEncryption = true)
-            delay(200)
-
-            // 4. Send workout HR stream enable (0x00E0 0x8001)
-            sendFrame(0x00E0, 0x8001, byteArrayOf(0x01), useEncryption = true)
-        }
-    }
-
-    fun stopWorkoutMode(sport: CmfSport = CmfSport.OUTDOOR_RUN) {
-        managerScope.launch {
-            Log.i(TAG, "Stopping Live Workout Mode on watch for ${sport.displayName}...")
-            _isWorkoutActive.value = false
-            _liveWorkoutHeartRate.value = null
-
-            val nowSec = Instant.now().epochSecond.toInt()
-            val sportStopPayload = ByteBuffer.allocate(6).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            sportStopPayload.put(0x00.toByte()) // Action 0 = STOP
-            sportStopPayload.put(sport.id.toByte())
-            sportStopPayload.putInt(nowSec)
-
-            // Send SPORT_STOP (0x0057 0x8001) to watch
-            sendFrame(0x0057, 0x8001, sportStopPayload.array(), useEncryption = true)
-            delay(200)
-            sendFrame(0x0160, 0x8001, byteArrayOf(0x00, sport.id.toByte()), useEncryption = true)
-            delay(200)
-            sendFrame(0x00E0, 0x8001, byteArrayOf(0x00), useEncryption = true)
-            delay(500)
-            triggerSync()
-        }
-    }
-
-    fun triggerSync() {
-        managerScope.launch {
-            _connectionState.value = DeviceConnectionState.SYNCING
-            enableRealtimeStream()
-            delay(300)
-            fetchBattery()
-            delay(300)
-            sendFrame(0xFFFF, 0x8005, byteArrayOf(0xA5.toByte()), useEncryption = true) // ACTIVITY_FETCH_1
-            delay(2500)
-            _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
-        }
-    }
-
-    fun flashWatchface(
-        binBytes: ByteArray,
-        onProgress: (Float) -> Unit,
-        onComplete: (Boolean) -> Unit
-    ) {
-        managerScope.launch {
-            try {
-                Log.i(TAG, "Starting Watch Face Flash: ${binBytes.size} bytes...")
-                withContext(Dispatchers.Main) { onProgress(0.05f) }
-
-                // 1. DATA_TRANSFER_WATCHFACE_INIT_1 (0xFFFF 0x8052)
-                sendFrame(0xFFFF, 0x8052, byteArrayOf(0xA5.toByte()), useEncryption = true)
-                delay(300)
-                withContext(Dispatchers.Main) { onProgress(0.15f) }
-
-                // 2. DATA_TRANSFER_WATCHFACE_INIT_2 (0xFFFF 0x9063)
-                val crc = java.util.zip.CRC32().apply { update(binBytes) }.value
-                val init2Payload = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-                init2Payload.putInt(binBytes.size)
-                init2Payload.putInt(crc.toInt())
-                init2Payload.putInt(-1) // 0xFFFFFFFF = auto-append slot
-                sendFrame(0xFFFF, 0x9063, init2Payload.array(), useEncryption = true)
-                delay(400)
-                withContext(Dispatchers.Main) { onProgress(0.25f) }
-
-                // 3. Chunk transmission
-                // Use 224 bytes chunk size so each chunk fits cleanly in a 247-byte MTU frame
-                val chunkSize = 224
-                val totalChunks = (binBytes.size + chunkSize - 1) / chunkSize
-                for (chunkIdx in 0 until totalChunks) {
-                    val start = chunkIdx * chunkSize
-                    val end = minOf(binBytes.size, start + chunkSize)
-                    val chunk = binBytes.copyOfRange(start, end)
-
-                    var ok = sendFrame(0xFFFF, 0x9064, chunk, useEncryption = false)
-                    if (!ok) {
-                        Log.w(TAG, "Chunk $chunkIdx write failed, retrying...")
-                        delay(50)
-                        ok = sendFrame(0xFFFF, 0x9064, chunk, useEncryption = false)
-                        if (!ok) {
-                            Log.e(TAG, "Chunk $chunkIdx write failed after retry")
-                        }
-                    }
-                    delay(20)
-                    val progress = 0.25f + 0.65f * ((chunkIdx + 1).toFloat() / totalChunks)
-                    withContext(Dispatchers.Main) { onProgress(progress) }
-                }
-
-                // 4. DATA_TRANSFER_WATCHFACE_FINISH (0xFFFF 0x9065)
-                sendFrame(0xFFFF, 0x9065, byteArrayOf(0x01), useEncryption = true)
-                delay(800)
-                withContext(Dispatchers.Main) {
-                    onProgress(1.0f)
-                    onComplete(true)
-                }
-                Log.i(TAG, "Watch Face Flash Completed Successfully!")
-            } catch (e: Exception) {
-                Log.e(TAG, "Watch Face Flash Error: ${e.message}")
-                withContext(Dispatchers.Main) {
-                    onComplete(false)
-                }
-            }
-        }
-    }
-
-    private fun sendFrameAsync(cmd1: Int, cmd2: Int, payload: ByteArray, useEncryption: Boolean) {
-        managerScope.launch {
-            sendFrame(cmd1, cmd2, payload, useEncryption)
-        }
-    }
-
-    private suspend fun sendFrame(cmd1: Int, cmd2: Int, payload: ByteArray, useEncryption: Boolean): Boolean {
-        return gattWriteMutex.withLock {
-            val gatt = bluetoothGatt ?: return@withLock false
-            val target = cmdWriteCharacteristic ?: cmdCharacteristic ?: return@withLock false
-
-            val key = if (useEncryption) sessionKey else null
-
-            val frames = ProtocolFramer.buildFrames(
-                cmd1 = cmd1,
-                cmd2 = cmd2,
-                payload = payload,
-                sessionKey = key
-            )
-
-            var allOk = true
-            for (frameBytes in frames) {
-                try {
-                    val completion = CompletableDeferred<Boolean>()
-                    pendingGattWrite = completion
-                    target.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeCharacteristic(target, frameBytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
-                    } else {
-                        target.value = frameBytes
-                        gatt.writeCharacteristic(target)
-                    }
-                    Log.i(TAG, "sendFrame writeCharacteristic (cmd1=0x%04X, cmd2=0x%04X, len=${frameBytes.size}, enc=$useEncryption) res=$res".format(cmd1, cmd2, frameBytes.size, useEncryption))
-                    val writeResult = if (!res) {
-                        false
-                    } else {
-                        withTimeoutOrNull(5000) { completion.await() } ?: false
-                    }
-                    pendingGattWrite = null
-                    if (!writeResult) {
-                        Log.w(TAG, "GATT write did not complete successfully for cmd1=0x%04X cmd2=0x%04X".format(cmd1, cmd2))
-                        allOk = false
-                    }
-                } catch (e: SecurityException) {
-                    Log.e(TAG, "SecurityException writing characteristic: ${e.message}")
-                    allOk = false
-                }
-            }
-            allOk
-        }
-    }
-
-    private fun signChallenge(rnd: ByteArray, secret: ByteArray): ByteArray {
-        val md = MessageDigest.getInstance("SHA-256")
-        md.update(rnd)
-        md.update(secret)
-        return md.digest()
-    }
-
-    private fun bytesFromHex(hex: String): ByteArray {
-        val clean = hex.replace(" ", "").removePrefix("0x").trim()
-        require(clean.length % 2 == 0) { "Invalid hex length: ${clean.length}" }
-        return clean.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    }
-
-    // ==========================================
-    // SYSTEM BLUETOOTH BOND MANAGEMENT
-    // ==========================================
 
     /**
-     * Initiates createBond() AFTER the CMF Watch proprietary authentication is complete.
-     * This is the correct timing — CMF watches reject system-level bonding before
-     * their own app-level handshake finishes. After auth, the watch accepts the bond
-     * and the device appears in the phone's system Bluetooth settings.
+     * The watch says something about a workout changed (started, paused, stopped). Sync right
+     * away so a start shows up in seconds rather than at the next scheduled sync; if one was
+     * running, remember the time so it can end if nothing confirms it's still going.
      */
-    private fun initiateSystemBondAfterAuth() {
-        val device = bluetoothGatt?.device ?: return
-        try {
-            val bondState = device.bondState
-            if (bondState == BluetoothDevice.BOND_BONDED) {
-                Log.i(TAG, "Device already bonded at system level. Skipping createBond().")
-                return
-            }
-            if (bondState == BluetoothDevice.BOND_BONDING) {
-                Log.i(TAG, "Device already bonding at system level. Waiting for completion.")
-                pendingBondDevice = device
-                registerBondStateReceiver()
-                return
-            }
-            Log.i(TAG, "Post-auth: Initiating createBond() for system-level pairing (device will appear in phone Bluetooth settings).")
-            pendingBondDevice = device
-            registerBondStateReceiver()
-            val bondResult = device.createBond()
-            if (!bondResult) {
-                Log.w(TAG, "createBond() returned false after auth. Device may not appear in system Bluetooth settings.")
-                unregisterBondStateReceiver()
-            }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException during post-auth createBond: ${e.message}")
+    private fun onWorkoutSignal() {
+        if (_isWorkoutActive.value) endSignalAt = Instant.now()
+        signalSyncJob?.cancel()
+        signalSyncJob = scope.launch {
+            delay(1_500) // the watch sends several frames around the change; sync once
+            requestSync()
+            // Re-check once the grace period has passed, even if the scheduler is asleep.
+            delay(WORKOUT_END_GRACE.toMillis() + 2_000)
+            evaluateWorkoutState()
+            if (_isWorkoutActive.value) requestSync()
         }
     }
 
-    private fun registerBondStateReceiver() {
-        unregisterBondStateReceiver()
-        bondStateReceiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent == null) return
-                if (intent.action == BluetoothDevice.ACTION_PAIRING_REQUEST) {
-                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+    private fun endWorkout(reason: String) {
+        if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended ($reason).")
+        workoutMarker = null
+        newestWorkoutHr = null
+        endSignalAt = null
+        _isWorkoutActive.value = false
+        _workoutStartedAt.value = null
+        _liveWorkoutHeartRate.value = null
+    }
+
+    private fun evaluateWorkoutState(now: Instant = Instant.now()) {
+        val marker = workoutMarker
+        if (marker != null && Duration.between(marker.startTime, now) > WORKOUT_MAX_LENGTH) {
+            endWorkout("too old")
+            return
+        }
+        val hr = newestWorkoutHr
+        val hrFresh = hr != null && Duration.between(hr, now) < WORKOUT_HR_FRESHNESS
+        val signal = endSignalAt
+        // Stopped: the watch signalled a change and no workout heart rate came after it.
+        if (signal != null && Duration.between(signal, now) >= WORKOUT_END_GRACE && (hr == null || !hr.isAfter(signal))) {
+            endWorkout("no activity after stop signal")
+            return
+        }
+        val active = hrFresh || marker != null
+        if (!active && _isWorkoutActive.value) {
+            endWorkout("no recent workout data")
+            return
+        }
+        _isWorkoutActive.value = active
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Sync
+    // ------------------------------------------------------------------------------------
+
+    /** Ask the watch for new history now (no-op unless connected). */
+    fun triggerSync() {
+        scope.launch { requestSync() }
+    }
+
+    /** Sync now, or straight after the sync that is already running. */
+    private suspend fun requestSync() {
+        if (_connectionState.value == DeviceConnectionState.SYNCING) resyncRequested = true else syncNow()
+    }
+
+    /** Foreground apps sync every minute; background every 30 minutes. */
+    fun setAppInForeground(foreground: Boolean) {
+        scope.launch {
+            appInForeground = foreground
+            if (foreground) {
+                if (Duration.between(lastSyncStartedAt, Instant.now()) > SYNC_INTERVAL_FOREGROUND) syncNow()
+                reconnectSavedWatch()
+            }
+        }
+    }
+
+    private suspend fun syncNow() {
+        if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED) return
+        if (watchfaceTransferActive) return
+        lastSyncStartedAt = Instant.now()
+        _connectionState.value = DeviceConnectionState.SYNCING
+        bumpSyncIdleTimer()
+        send(OP_BATTERY_GET, A5)
+        if (!send(OP_FETCH_1, A5)) finishSync()
+    }
+
+    private fun bumpSyncIdleTimer() {
+        syncIdleJob?.cancel()
+        syncIdleJob = scope.launch {
+            delay(SYNC_IDLE_TIMEOUT.toMillis())
+            // The watch went quiet without the "finished" ACK; whatever arrived is saved.
+            finishSync()
+        }
+    }
+
+    private fun finishSync() {
+        syncIdleJob?.cancel()
+        syncIdleJob = null
+        if (_connectionState.value == DeviceConnectionState.SYNCING) {
+            _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
+            _syncCompleted.tryEmit(Instant.now())
+            evaluateWorkoutState()
+            if (resyncRequested) {
+                resyncRequested = false
+                scope.launch { delay(500); syncNow() }
+            }
+        }
+    }
+
+    private suspend fun syncSchedulerLoop() {
+        while (scope.isActive) {
+            delay(15_000)
+            evaluateWorkoutState()
+            val interval = when {
+                _isWorkoutActive.value -> SYNC_INTERVAL_WORKOUT
+                appInForeground -> SYNC_INTERVAL_FOREGROUND
+                else -> SYNC_INTERVAL_BACKGROUND
+            }
+            if (Duration.between(lastSyncStartedAt, Instant.now()) >= interval) syncNow()
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Device actions
+    // ------------------------------------------------------------------------------------
+
+    /** Makes the watch vibrate/ring. Calls [onResult] on the main thread with whether it was sent. */
+    fun findMyWatch(onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ok = _connectionState.value.let {
+                it == DeviceConnectionState.CONNECTED_PAIRED || it == DeviceConnectionState.SYNCING
+            } && send(OP_FIND_WATCH, ByteArray(0))
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /** Removes the pairing on this phone (and the system bond). */
+    fun unpair() {
+        scope.launch {
+            userDisconnected = true
+            stopScanInternal()
+            reconnectJob?.cancel()
+            connectionJob?.cancel()
+            val mac = getSavedDeviceMac()
+            teardown()
+            if (mac != null) {
+                runCatching {
+                    val device = adapter?.getRemoteDevice(mac)
+                    if (device != null && device.bondState == BluetoothDevice.BOND_BONDED) {
+                        device.javaClass.getMethod("removeBond").invoke(device)
                     }
-                    Log.i(TAG, "ACTION_PAIRING_REQUEST received for ${device?.address}")
-                    return
-                }
-                if (intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
-                val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                }.onFailure { Log.w(TAG, "Could not remove system bond: ${it.message}") }
+            }
+            clearPairing()
+            _batteryState.value = null
+            _firmwareVersion.value = null
+            _discoveredDevices.value = emptyList()
+            _isReconnecting.value = false
+            _connectionMessage.value = null
+            _connectionState.value = DeviceConnectionState.IDLE
+            reconnectAttempt = 0
+        }
+    }
+
+    private fun createSystemBondIfNeeded(device: BluetoothDevice) {
+        // Bonding after authentication lets the watch appear in system Bluetooth settings and
+        // enables its call/notification features. CMF watches reject bonding before auth.
+        try {
+            when (device.bondState) {
+                BluetoothDevice.BOND_BONDED, BluetoothDevice.BOND_BONDING -> return
+            }
+            registerBondReceiver(device.address)
+            if (!device.createBond()) unregisterBondReceiver()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "createBond not permitted: ${e.message}")
+        }
+    }
+
+    private fun registerBondReceiver(address: String) {
+        unregisterBondReceiver()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                 }
-                if (device?.address != pendingBondDevice?.address) return
-
-                val newBondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
-                val prevBondState = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_NONE)
-                Log.i(TAG, "Bond state changed: $prevBondState -> $newBondState for ${device?.address}")
-
-                when (newBondState) {
-                    BluetoothDevice.BOND_BONDED -> {
-                        Log.i(TAG, "System bond ESTABLISHED! Device will now appear in phone's Bluetooth settings.")
-                        unregisterBondStateReceiver()
-                        // No need to discover services here — services were already discovered
-                        // before authentication. This bond was created AFTER auth success.
-                    }
-                    BluetoothDevice.BOND_NONE -> {
-                        Log.w(TAG, "Bonding FAILED or was rejected by the watch. Device may not show in phone Bluetooth settings.")
-                        unregisterBondStateReceiver()
-                        // Connection still works — bonding is cosmetic for system settings visibility
-                    }
+                if (device?.address != address) return
+                val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+                if (state == BluetoothDevice.BOND_BONDED || state == BluetoothDevice.BOND_NONE) {
+                    Log.i(TAG, "System bond finished: state=$state")
+                    scope.launch { unregisterBondReceiver() }
                 }
             }
         }
-        val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
-            addAction(BluetoothDevice.ACTION_PAIRING_REQUEST)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(bondStateReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            context.registerReceiver(bondStateReceiver, filter)
-        }
-        Log.i(TAG, "Registered BondStateReceiver for system-level pairing events.")
+        // System broadcast: must be exported to receive it on API 33+.
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        bondReceiver = receiver
     }
 
-    private fun unregisterBondStateReceiver() {
-        bondStateReceiver?.let {
-            try {
-                context.unregisterReceiver(it)
-            } catch (_: IllegalArgumentException) {
-                // Receiver was not registered
-            }
+    private fun unregisterBondReceiver() {
+        bondReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        bondReceiver = null
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Watch faces
+    // ------------------------------------------------------------------------------------
+
+    /** Ids the watch listed in its last 0xA055 (stock and gallery faces; side-loaded ones are left out). */
+    private var reportedFaceIds: List<Int> = emptyList()
+
+    private fun handleInstalledWatchfaceIds(payload: ByteArray) {
+        if (payload.size < 4) return
+        // 4-byte header (…, active?, count, capacity) then u32 LE ids; 0xFFFFFFFF separates groups.
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.position(4)
+        val ids = mutableListOf<Int>()
+        while (buffer.remaining() >= 4) {
+            val id = buffer.int
+            if (id != -1 && id != 0) ids += id
         }
-        bondStateReceiver = null
-        pendingBondDevice = null
+        reportedFaceIds = ids
+        watchfaceIdListReceived = true
+        Log.i(TAG, "Watch faces on watch: $ids (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }})")
+        publishFaces()
+    }
+
+    private fun publishFaces() {
+        val names = appInstalledFaceNames()
+        val merged = reportedFaceIds + appendedFaceIds().filter { it !in reportedFaceIds }
+        _installedFaces.value = merged.map { id ->
+            val stock = StockFaces.of(id)
+            InstalledFace(
+                id = id,
+                name = stock?.name ?: names[id] ?: "Custom face",
+                detail = stock?.group?.let { "$it face" } ?: if (id in names) "Installed from this app" else "Installed earlier",
+                fromThisApp = id in names
+            )
+        }
     }
 
     /**
-     * Full unpair: removes system bond, clears auth key, clears saved device.
-     * The watch will disappear from phone's Bluetooth settings.
+     * Removes a face from the watch. [onDone] runs on the main thread with whether it worked
+     * and, if not, why.
      */
-    fun unpair() {
-        userExplicitDisconnect = true
-        stopScan()
-
-        // Remove system Bluetooth bond via reflection (no public API)
-        val mac = getSavedDeviceMac() ?: bluetoothGatt?.device?.address
-        if (mac != null) {
+    fun deleteWatchface(id: Int, onDone: (Boolean, String?) -> Unit) {
+        scope.launch {
+            suspend fun done(ok: Boolean, why: String?) = withContext(Dispatchers.Main) { onDone(ok, why) }
+            if (watchfaceTransferActive) return@launch done(false, "Another watch face change is still running.")
+            if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
+            if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null) {
+                return@launch done(false, "Your watch isn't connected.")
+            }
+            while (watchfaceEvents.tryReceive().isSuccess) Unit
+            watchfaceTransferActive = true
+            _faceTransferBusy.value = true
             try {
-                val device = bluetoothAdapter?.getRemoteDevice(mac)
-                if (device != null && device.bondState == BluetoothDevice.BOND_BONDED) {
-                    val removeBondMethod = device.javaClass.getMethod("removeBond")
-                    val result = removeBondMethod.invoke(device) as Boolean
-                    Log.i(TAG, "removeBond() result: $result for $mac")
+                val code = deleteFace(id)
+                if (code == FINISH_OK) {
+                    reportedFaceIds = reportedFaceIds.filter { it != id }
+                    publishFaces()
+                    done(true, null)
+                } else {
+                    done(false, "The watch wouldn't remove this face (code 0x%02X). Faces built into the watch can't always be removed.".format(code))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Could not remove system bond: ${e.message}")
+                Log.e(TAG, "Removing watch face $id failed: ${e.message}")
+                done(false, "The connection dropped. Keep the watch close and try again.")
+            } finally {
+                watchfaceTransferActive = false
+                _faceTransferBusy.value = false
             }
         }
-
-        // Disconnect GATT
-        try {
-            bluetoothGatt?.disconnect()
-            bluetoothGatt?.close()
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException during unpair disconnect: ${e.message}")
-        }
-        bluetoothGatt = null
-
-        // Clear all saved pairing data
-        clearPairedDevice()
-        _connectionState.value = DeviceConnectionState.IDLE
-        _batteryState.value = null
-        lastConnectedMac = null
-        reconnectAttemptCount = 0
-        unregisterBondStateReceiver()
-
-        Log.i(TAG, "Watch fully unpaired. System bond removed, auth key cleared.")
     }
 
-    fun destroy() {
-        unregisterBondStateReceiver()
-        managerScope.cancel()
+    /** Why the last watch-face install failed, worded for the user; null after a success. */
+    @Volatile
+    var lastWatchfaceError: String? = null
+        private set
+
+    /**
+     * Install a watch-face .bin. Callbacks are delivered on the main thread.
+     *
+     * Follows the upload rules verified on a Watch Pro 2 (fw 1.0.0.73) by the FMC project
+     * (cmf-watch-utils, protocol/ble.md §4.1): faces are always *appended* (old id 0) under a
+     * positive id derived from the face's name; replacing in place is unreliable on this
+     * firmware. A full watch only says no at the very end (finish 0x0A), so then the oldest
+     * face this app added is deleted and the upload runs once more.
+     */
+    fun flashWatchface(
+        binBytes: ByteArray,
+        onProgress: (Float) -> Unit,
+        onComplete: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            suspend fun progress(p: Float) = withContext(Dispatchers.Main) { onProgress(p) }
+            suspend fun complete(ok: Boolean) = withContext(Dispatchers.Main) { onComplete(ok) }
+            fun fail(message: String): Nothing = throw WatchfaceFailure(message)
+
+            lastWatchfaceError = null
+            if (watchfaceTransferActive) {
+                lastWatchfaceError = "Another watch face is still installing."
+                return@launch complete(false)
+            }
+            val name = WatchfaceFile.nameOf(binBytes)
+            if (name == null) {
+                lastWatchfaceError = "This file isn't a watch face for the Watch Pro 2."
+                return@launch complete(false)
+            }
+            if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
+            if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null || dataNotifyChar == null) {
+                lastWatchfaceError = "Your watch isn't connected."
+                return@launch complete(false)
+            }
+
+            while (watchfaceEvents.tryReceive().isSuccess) Unit
+            watchfaceTransferActive = true
+            _faceTransferBusy.value = true
+            try {
+                val newId = WatchfaceFile.dialId(name)
+                Log.i(TAG, "Installing watch face \"$name\" (${binBytes.size} B) as id $newId")
+
+                // The watch refuses a face replacing itself, so an earlier copy goes first.
+                if (newId in appendedFaceIds() || newId in reportedFaceIds) {
+                    progress(0.02f)
+                    deleteFace(newId)
+                }
+
+                progress(0.05f)
+                var finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                if (finish == FINISH_NOT_ACTIVATED) {
+                    // All slots taken: make room by removing the oldest face this app added.
+                    val oldest = appendedFaceIds().firstOrNull()
+                        ?: fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
+                    Log.i(TAG, "Watch face slots full; removing oldest app-installed face $oldest")
+                    if (deleteFace(oldest) != FINISH_OK) forgetAppendedFace(oldest)
+                    progress(0.05f)
+                    finish = uploadFace(oldId = 0, newId = newId, data = binBytes) { pct -> progress(0.05f + 0.9f * pct / 100f) }
+                }
+                Log.i(TAG, "Watch face finish code 0x%02X".format(finish))
+                when (finish) {
+                    FINISH_OK -> {
+                        rememberAppendedFace(newId, name)
+                        publishFaces()
+                        progress(1f)
+                        complete(true)
+                    }
+                    FINISH_NOT_ACTIVATED -> fail("Your watch is full. Remove a face under “On your watch” at the top of this page, then install again.")
+                    else -> fail("The watch didn't accept this face (code 0x%02X). It may not be made for the Watch Pro 2.".format(finish))
+                }
+            } catch (e: CancellationException) {
+                lastWatchfaceError = "The install was interrupted."
+                complete(false)
+                throw e
+            } catch (e: WatchfaceFailure) {
+                Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = e.message
+                complete(false)
+            } catch (e: Exception) {
+                Log.e(TAG, "Watch face install failed: ${e.message}")
+                lastWatchfaceError = "The connection dropped during the install. Keep the watch close and try again."
+                complete(false)
+            } finally {
+                watchfaceTransferActive = false
+                _faceTransferBusy.value = false
+            }
+        }
+    }
+
+    private class WatchfaceFailure(message: String) : Exception(message)
+
+    /**
+     * One upload exchange on the data channel. Returns the watch's finish code: 0x01 accepted,
+     * 0x0A stored but not activated (no free slot, or [oldId] isn't installed).
+     */
+    private suspend fun uploadFace(oldId: Int, newId: Int, data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
+        check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "init 1 write failed" }
+        val init1 = awaitWatchfaceEvent(0x0052, 15_000)
+        if (init1.payload.firstOrNull() != 0x01.toByte()) {
+            throw WatchfaceFailure("The watch isn't ready to receive a face. Open the watch face screen on the watch and try again.")
+        }
+
+        // type 3 | old id | new id | size — little-endian
+        val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+            .put(3).putInt(oldId).putInt(newId).putInt(data.size).array()
+        check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "init 2 write failed" }
+        val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
+        if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
+            Log.w(TAG, "init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
+            return FINISH_NOT_ACTIVATED
+        }
+
+        // The watch pulls the file: it asks for byte ranges, we answer each with that slice.
+        while (true) {
+            val event = withTimeout(30_000) { watchfaceEvents.receive() }
+            if (event.cmd1 != 0xFFFF) continue
+            when (event.cmd2) {
+                0xA064 -> {
+                    check(event.payload.size >= 9) { "short chunk request" }
+                    val req = ByteBuffer.wrap(event.payload).order(ByteOrder.BIG_ENDIAN)
+                    val offset = req.int.toLong() and 0xFFFFFFFFL
+                    val length = req.int.toLong() and 0xFFFFFFFFL
+                    val pct = req.get().toInt() and 0xFF
+                    check(length > 0 && offset + length <= data.size) { "chunk request out of range: $offset+$length" }
+                    check(send(0xFFFF to 0x9064, data.copyOfRange(offset.toInt(), (offset + length).toInt()), encrypted = false, dataChannel = true)) {
+                        "chunk write failed"
+                    }
+                    onPercent(pct.coerceAtMost(100))
+                }
+                0xA065 -> {
+                    runCatching { send(0xFFFF to 0x9065, A5, dataChannel = true) } // best effort
+                    return event.payload.firstOrNull()?.toInt()?.and(0xFF) ?: -1
+                }
+            }
+        }
+    }
+
+    /** Removes a face this app added: an upload with new id 0 deletes [id] (data is filler). */
+    private suspend fun deleteFace(id: Int): Int {
+        val code = uploadFace(oldId = id, newId = 0, data = ByteArray(4096)) {}
+        Log.i(TAG, "Delete watch face $id: finish 0x%02X".format(code))
+        if (code == FINISH_OK) {
+            forgetAppendedFace(id)
+            reportedFaceIds = reportedFaceIds.filter { it != id }
+        }
+        return code
+    }
+
+    private fun appendedFaceIds(): List<Int> =
+        prefs.getString(KEY_APPENDED_FACES, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
+
+    private fun rememberAppendedFace(id: Int, name: String) {
+        val list = appendedFaceIds().filter { it != id } + id
+        val names = org.json.JSONObject(appInstalledFaceNames().mapKeys { it.key.toString() }).put(id.toString(), name)
+        prefs.edit()
+            .putString(KEY_APPENDED_FACES, list.joinToString(","))
+            .putString(KEY_APPENDED_FACE_NAMES, names.toString())
+            .apply()
+    }
+
+    private fun appInstalledFaceNames(): Map<Int, String> = runCatching {
+        val o = org.json.JSONObject(prefs.getString(KEY_APPENDED_FACE_NAMES, null) ?: "{}")
+        o.keys().asSequence().mapNotNull { k -> k.toIntOrNull()?.let { it to o.getString(k) } }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun forgetAppendedFace(id: Int) {
+        prefs.edit().putString(KEY_APPENDED_FACES, appendedFaceIds().filter { it != id }.joinToString(",")).apply()
+    }
+
+    private suspend fun awaitWatchfaceEvent(cmd2: Int, timeoutMs: Long): DataTransferEvent = withTimeout(timeoutMs) {
+        while (true) {
+            val event = watchfaceEvents.receive()
+            if (event.cmd1 == 0xFFFF && event.cmd2 == cmd2) return@withTimeout event
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------------------------
+
+    private fun sha256(a: ByteArray, b: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").apply { update(a); update(b) }.digest()
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.replace(" ", "").removePrefix("0x")
+        require(clean.length % 2 == 0 && clean.isNotEmpty()) { "Invalid hex" }
+        return ByteArray(clean.length / 2) { clean.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 }
+
+/** Something the watch asked the phone to do. */
+sealed interface WatchEvent {
+    data class FindPhone(val start: Boolean) : WatchEvent
+    /** Raw button code from the watch's music screen; see [com.cmfwatch.companion.ble.WatchCommands.MusicButton]. */
+    data class MusicButton(val code: Int) : WatchEvent
+}
+
+/** A face on the watch, as shown in the app. */
+data class InstalledFace(val id: Int, val name: String, val detail: String, val fromThisApp: Boolean)

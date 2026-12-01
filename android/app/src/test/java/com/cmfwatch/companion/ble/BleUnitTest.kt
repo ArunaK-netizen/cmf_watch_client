@@ -1,277 +1,255 @@
 package com.cmfwatch.companion.ble
 
-import org.junit.Assert.*
+import com.cmfwatch.companion.domain.algorithms.PairingQr
+import com.cmfwatch.companion.domain.models.CmfSport
+import com.cmfwatch.companion.domain.models.SleepStage
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Instant
 
 class BleUnitTest {
 
+    private val now: Instant = Instant.ofEpochSecond(1_764_000_000) // fixed clock for determinism
+    private val key = ByteArray(16) { (it * 7 + 3).toByte() }
+
+    private fun le(size: Int): ByteBuffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+
+    // ---------------------------------------------------------------- crypto
+
     @Test
-    fun testCrc32Calculation() {
-        val testData = "123456789".toByteArray(Charsets.UTF_8)
-        val crcBytes = CryptoEngine.calculateCrc32Bytes(testData)
-        // CRC32 for "123456789" is 0xcbf43926 in Little-Endian: [0x26, 0x39, 0xf4, 0xcb]
-        assertEquals(4, crcBytes.size)
-        val expected = byteArrayOf(0x26.toByte(), 0x39.toByte(), 0xF4.toByte(), 0xCB.toByte())
-        assertArrayEquals(expected, crcBytes)
+    fun crc32IsLittleEndian() {
+        val crc = CryptoEngine.calculateCrc32Bytes("123456789".toByteArray())
+        assertArrayEquals(byteArrayOf(0x26, 0x39, 0xF4.toByte(), 0xCB.toByte()), crc)
     }
 
     @Test
-    fun testSessionKeyDerivation() {
-        val watchNonce = ByteArray(16) { 0x0A }
-        val authKey = ByteArray(16) { 0x0B }
-        val sessionKey = CryptoEngine.deriveSessionKey(watchNonce, authKey)
-        assertEquals(16, sessionKey.size)
+    fun keyDerivationsAre16Bytes() {
+        assertEquals(16, CryptoEngine.deriveSessionKey(ByteArray(16) { 1 }, key).size)
+        assertEquals(16, CryptoEngine.deriveAuthKey(ByteArray(16), ByteArray(16), ByteArray(16)).size)
+    }
+
+    // ---------------------------------------------------------------- framing
+
+    @Test
+    fun framesNeverExceedNegotiatedMtu() {
+        val payload = ByteArray(1000) { it.toByte() }
+        for (mtu in listOf(23, 64, 185, 247, 517)) {
+            val maxWrite = maxOf(20, mtu - 3)
+            ProtocolFramer.buildFrames(0xFFFF, 0x9064, payload, null, mtu).forEach {
+                assertTrue("plaintext frame ${it.size} > $maxWrite at MTU $mtu", it.size <= maxWrite)
+            }
+            if (mtu >= 64) {
+                ProtocolFramer.buildFrames(0x0056, 0x0001, payload, key, mtu).forEach {
+                    assertTrue("encrypted frame ${it.size} > $maxWrite at MTU $mtu", it.size <= maxWrite)
+                }
+            }
+        }
     }
 
     @Test
-    fun testProtocolFramerBuildAndParsePlaintext() {
-        val payload = "Hello CMF".toByteArray(Charsets.UTF_8)
-        val frames = ProtocolFramer.buildFrames(
-            cmd1 = 0xFFFF,
-            cmd2 = 0x8049,
-            payload = payload,
-            sessionKey = null
-        )
-
-        assertNotNull(frames)
-        assertEquals(1, frames.size)
-        val frameBytes = frames[0]
-        assertTrue(frameBytes.size >= 11)
-        assertEquals(0xF5.toByte(), frameBytes[0])
-
+    fun encryptedMultiChunkRoundTrip() {
+        val payload = ByteArray(700) { (it % 251).toByte() }
+        val frames = ProtocolFramer.buildFrames(0x0056, 0x0001, payload, key, mtu = 185)
+        assertTrue(frames.size > 1)
         val assembler = FrameAssembler()
-        val result = assembler.processRawNotification(frameBytes, sessionKey = null)
+        var result: Pair<Pair<Int, Int>, ByteArray>? = null
+        frames.forEach { result = assembler.processRawNotification(it, key) ?: result }
         assertNotNull(result)
-        assertEquals(Pair(0xFFFF, 0x8049), result!!.first)
-        val body = result.second
-        // Body contains payload + 4B CRC32
-        val payloadExtracted = body.copyOfRange(0, body.size - 4)
-        assertArrayEquals(payload, payloadExtracted)
+        assertEquals(0x0056 to 0x0001, result!!.first)
+        assertArrayEquals(payload, result!!.second)
     }
 
     @Test
-    fun testBatteryDecoder() {
-        val payload = byteArrayOf(86.toByte(), 0.toByte())
-        val battery = TelemetryDecoders.decodeBattery(payload)
-        assertNotNull(battery)
-        assertEquals(86, battery!!.level)
-        assertFalse(battery.isCharging)
+    fun outOfOrderChunkDiscardsPartialMessage() {
+        val frames = ProtocolFramer.buildFrames(0x0056, 0x0001, ByteArray(700) { 1 }, key, mtu = 185)
+        assertTrue(frames.size >= 3)
+        val assembler = FrameAssembler()
+        assertNull(assembler.processRawNotification(frames[0], key))
+        assertNull(assembler.processRawNotification(frames[2], key)) // skipped chunk 2
+        // The rest of the stream must not complete into a corrupted message.
+        var completed: Pair<Pair<Int, Int>, ByteArray>? = null
+        frames.drop(3).forEach { completed = assembler.processRawNotification(it, key) ?: completed }
+        assertNull(completed)
     }
 
     @Test
-    fun testHeartRateBatchDecoderTakesNewestSample() {
-        // Build payload with 3 samples:
-        // Sample 1 (oldest, 1 month ago): 86 BPM at epoch 1700000000
-        // Sample 2: 72 BPM at epoch 1700001000
-        // Sample 3 (newest, modern): 68 BPM at epoch 1700002000
-        val buffer = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(1700000000)
-        buffer.putInt(86)
-        buffer.putInt(1700001000)
-        buffer.putInt(72)
-        buffer.putInt(1700002000)
-        buffer.putInt(68)
-
-        val batch = TelemetryDecoders.decodeHeartRateBatch(buffer.array())
-        assertEquals(3, batch.size)
-        assertEquals(86, batch[0].bpm)
-        assertEquals(72, batch[1].bpm)
-        assertEquals(68, batch[2].bpm)
-
-        // decodeHeartRate MUST return the newest sample (68), NOT the oldest sample (86)
-        val latest = TelemetryDecoders.decodeHeartRate(buffer.array())
-        assertNotNull(latest)
-        assertEquals(68, latest!!.bpm)
+    fun frameSplitAcrossNotificationsIsReassembled() {
+        val payload = ByteArray(60) { it.toByte() }
+        val frame = ProtocolFramer.buildFrames(0x0058, 0x0001, payload, key, mtu = 247).single()
+        val assembler = FrameAssembler()
+        assertNull(assembler.processRawNotification(frame.copyOfRange(0, 20), key))
+        val result = assembler.processRawNotification(frame.copyOfRange(20, frame.size), key)
+        assertArrayEquals(payload, result!!.second)
     }
 
     @Test
-    fun testHeartRateDecoderLivePushByte() {
-        // Single byte live pulse stream push from watch (e.g. 75 BPM)
-        val payload = byteArrayOf(75.toByte())
-        val sample = TelemetryDecoders.decodeHeartRate(payload)
-        assertNotNull(sample)
-        assertEquals(75, sample!!.bpm)
+    fun corruptedCiphertextIsRejected() {
+        val frame = ProtocolFramer.buildFrames(0x005C, 0x0001, byteArrayOf(80, 0), key).single()
+        frame[frame.size - 1] = (frame[frame.size - 1].toInt() xor 0xFF).toByte()
+        assertNull(FrameAssembler().processRawNotification(frame, key))
+    }
+
+    // ---------------------------------------------------------------- telemetry
+
+    @Test
+    fun batteryRejectsImpossibleLevel() {
+        assertEquals(86, TelemetryDecoders.decodeBattery(byteArrayOf(86, 1))!!.level)
+        assertTrue(TelemetryDecoders.decodeBattery(byteArrayOf(86, 1))!!.isCharging)
+        assertNull(TelemetryDecoders.decodeBattery(byteArrayOf(200.toByte(), 0)))
     }
 
     @Test
-    fun testRestingHeartRateDecoder5ByteFormat() {
-        val buffer = java.nio.ByteBuffer.allocate(10).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        // Record 1: ts = 1700000000, hr = 62
-        buffer.putInt(1700000000)
-        buffer.put(62.toByte())
-        // Record 2: ts = 1700001000, hr = 59
-        buffer.putInt(1700001000)
-        buffer.put(59.toByte())
-
-        val samples = TelemetryDecoders.decodeRestingHeartRateBatch(buffer.array())
-        assertEquals(2, samples.size)
-        assertEquals(62, samples[0].bpm)
-        assertEquals(59, samples[1].bpm)
+    fun heartRateBatchIsSortedAndNewestWins() {
+        val b = le(24).putInt(1_700_002_000).putInt(68).putInt(1_700_000_000).putInt(86).putInt(1_700_001_000).putInt(72)
+        val batch = TelemetryDecoders.decodeHeartRateBatch(b.array(), now = now)
+        assertEquals(listOf(86, 72, 68), batch.map { it.bpm })
+        assertEquals(68, TelemetryDecoders.decodeHeartRate(b.array(), now = now)!!.bpm)
     }
 
     @Test
-    fun testStepIntervalBatchDecoder() {
-        val buffer = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        // Interval 1 (32 bytes: 16-byte data + 16-byte padding)
-        buffer.putInt(1700000000)
-        buffer.putInt(120)
-        buffer.putInt(90000)
-        buffer.putInt(4500)
-        buffer.put(ByteArray(16))
-        // Interval 2 (32 bytes: 16-byte data + 16-byte padding)
-        buffer.putInt(1700000900)
-        buffer.putInt(250)
-        buffer.putInt(180000)
-        buffer.putInt(9000)
-        buffer.put(ByteArray(16))
-
-        val intervals = TelemetryDecoders.decodeStepIntervalBatch(buffer.array())
-        assertEquals(2, intervals.size)
-        assertEquals(120, intervals[0].steps)
-        assertEquals(90.0f, intervals[0].distanceMeters, 0.01f)
-        assertEquals(45.0f, intervals[0].caloriesKcal, 0.01f)
-        assertEquals(250, intervals[1].steps)
-        assertEquals(180.0f, intervals[1].distanceMeters, 0.01f)
-        assertEquals(90.0f, intervals[1].caloriesKcal, 0.01f)
+    fun shortPayloadsNeverBecomeFabricatedReadings() {
+        // 0xA5 is the protocol's generic ack byte; it used to decode as a fake 165 BPM.
+        assertTrue(TelemetryDecoders.decodeHeartRateBatch(byteArrayOf(0xA5.toByte()), now = now).isEmpty())
+        assertTrue(TelemetryDecoders.decodeHeartRateBatch(byteArrayOf(75), now = now).isEmpty())
+        assertTrue(TelemetryDecoders.decodeSpO2Batch(byteArrayOf(0x60, 0x01), now = now).isEmpty())
     }
 
     @Test
-    fun testLiveWorkoutStatusDecoderCricketAndCycling() {
-        // Watch sends [action=1 (START), sportId=17 (Cricket)]
-        val cricketStartPayload = byteArrayOf(0x01.toByte(), 17.toByte())
-        val cricketStatus = TelemetryDecoders.decodeLiveWorkoutStatus(cricketStartPayload)
-        assertNotNull(cricketStatus)
-        assertTrue(cricketStatus!!.first) // isActive == true
-        assertEquals("Cricket", cricketStatus.second.displayName)
-
-        // Watch sends [action=1 (START), sportId=3 (Cycling)]
-        val cycleStartPayload = byteArrayOf(0x01.toByte(), 3.toByte())
-        val cycleStatus = TelemetryDecoders.decodeLiveWorkoutStatus(cycleStartPayload)
-        assertNotNull(cycleStatus)
-        assertTrue(cycleStatus!!.first) // isActive == true
-        assertEquals("Cycling", cycleStatus.second.displayName)
-
-        // Watch sends [action=0 (STOP), sportId=17]
-        val stopPayload = byteArrayOf(0x00.toByte(), 17.toByte())
-        val stopStatus = TelemetryDecoders.decodeLiveWorkoutStatus(stopPayload)
-        assertNotNull(stopStatus)
-        assertFalse(stopStatus!!.first) // isActive == false
+    fun recordsWithGarbageTimestampsAreDropped() {
+        val b = le(16).putInt(12345).putInt(70).putInt((now.epochSecond + 30L * 86400).toInt()).putInt(70)
+        assertTrue(TelemetryDecoders.decodeHeartRateBatch(b.array(), now = now).isEmpty())
     }
 
     @Test
-    fun testDecodeWorkoutSummaryPackedStructFreeTraining() {
-        val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(1700000000) // startSec
-        buffer.putShort(96.toShort()) // duration: 96 seconds
-        buffer.put(11.toByte()) // sport type: Free Training (11)
-        buffer.put(0x49.toByte()) // flags
-        buffer.putInt(0) // distance: 0m
-        buffer.putInt(12) // calories: 12 kcal
-        buffer.put(105.toByte()) // avg HR: 105
-        buffer.put(120.toByte()) // max HR: 120
-        buffer.putShort(0.toShort()) // avg pace: 0
-        buffer.put(ByteArray(8)) // padding
+    fun restingHeartRate5ByteRecords() {
+        val b = le(10).putInt(1_700_000_000).put(62).putInt(1_700_001_000).put(59)
+        assertEquals(listOf(62, 59), TelemetryDecoders.decodeRestingHeartRateBatch(b.array(), now = now).map { it.bpm })
+    }
 
-        val workout = TelemetryDecoders.decodeWorkoutSummary(buffer.array())
-        assertNotNull(workout)
-        assertEquals("Free Training", workout!!.type)
-        assertEquals(96, workout.durationSeconds)
-        assertEquals(1, workout.durationMinutes)
-        assertEquals(0.0f, workout.distanceKm, 0.001f)
-        assertEquals(12, workout.caloriesKcal)
-        assertEquals(105, workout.avgHr)
-        assertEquals(120, workout.maxHr)
+    private fun activityPayload(vararg recs: IntArray): ByteArray {
+        val b = le(32 * recs.size)
+        recs.forEach { r -> b.putInt(r[0]).putInt(r[1]).putInt(r[2]).putInt(r[3]).put(ByteArray(16)) }
+        return b.array()
     }
 
     @Test
-    fun testDecodeWorkoutSummaryRunning() {
-        val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(1700000000) // startSec
-        buffer.putShort(1800.toShort()) // duration: 1800 seconds (30 min)
-        buffer.put(1.toByte()) // sport type: Outdoor Run (1)
-        buffer.put(0x01.toByte()) // flags
-        buffer.putInt(5000) // distance: 5000m = 5.0 km
-        buffer.putInt(320) // calories: 320 kcal
-        buffer.put(145.toByte()) // avg HR: 145
-        buffer.put(165.toByte()) // max HR: 165
-        buffer.putShort(360.toShort()) // avg pace: 360 sec/km (6 min/km)
-        buffer.put(ByteArray(8)) // padding
-
-        val workout = TelemetryDecoders.decodeWorkoutSummary(buffer.array())
-        assertNotNull(workout)
-        assertEquals("Outdoor Run", workout!!.type)
-        assertEquals(1800, workout.durationSeconds)
-        assertEquals(30, workout.durationMinutes)
-        assertEquals(5.0f, workout.distanceKm, 0.001f)
-        assertEquals(320, workout.caloriesKcal)
-        assertEquals(145, workout.avgHr)
+    fun activityDistanceInMetresAndGramCalories() {
+        // Spec units: 1,000 steps ≈ 760 m, ≈ 40 kcal (40,000 cal).
+        val p = activityPayload(intArrayOf(1_700_000_000, 1000, 760, 40_000))
+        val i = TelemetryDecoders.decodeStepIntervalBatch(p, now = now).single()
+        assertEquals(760f, i.distanceMeters, 0.01f)
+        assertEquals(40f, i.caloriesKcal, 0.01f)
     }
 
     @Test
-    fun testDecodeWorkoutSummaryBatchMultiRecords() {
-        val buffer = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        // Record 1: Old workout (Outdoor Run, 10 mins)
-        buffer.putInt(1700000000)
-        buffer.putShort(600.toShort())
-        buffer.put(1.toByte()) // Outdoor Run
-        buffer.put(0x01.toByte())
-        buffer.putInt(1500)
-        buffer.putInt(90)
-        buffer.put(130.toByte())
-        buffer.put(145.toByte())
-        buffer.putShort(400.toShort())
-        buffer.put(ByteArray(12)) // padding to 32 bytes
-
-        // Record 2: New workout (Cricket, 45 mins)
-        buffer.putInt(1700005000)
-        buffer.putShort(2700.toShort())
-        buffer.put(17.toByte()) // Cricket
-        buffer.put(0x01.toByte())
-        buffer.putInt(3000)
-        buffer.putInt(280)
-        buffer.put(140.toByte())
-        buffer.put(160.toByte())
-        buffer.putShort(0.toShort())
-        buffer.put(ByteArray(12)) // padding to 32 bytes
-
-        val batch = TelemetryDecoders.decodeWorkoutSummaryBatch(buffer.array())
-        assertEquals(2, batch.size)
-        assertEquals("Outdoor Run", batch[0].type)
-        assertEquals(600, batch[0].durationSeconds)
-        assertEquals("Cricket", batch[1].type)
-        assertEquals(2700, batch[1].durationSeconds)
-
-        val latest = TelemetryDecoders.decodeWorkoutSummary(buffer.array())
-        assertNotNull(latest)
-        assertEquals("Cricket", latest!!.type)
-        assertEquals(2700, latest.durationSeconds)
+    fun activityDistanceInMillimetresAndCentiKcalIsDetected() {
+        // Alternate interpretation: 760,000 mm and 4,000 centi-kcal for the same walk.
+        val p = activityPayload(intArrayOf(1_700_000_000, 1000, 760_000, 4_000))
+        val i = TelemetryDecoders.decodeStepIntervalBatch(p, now = now).single()
+        assertEquals(760f, i.distanceMeters, 0.01f)
+        assertEquals(40f, i.caloriesKcal, 0.01f)
     }
 
     @Test
-    fun testDecodeLiveWorkoutStatusInitialStart32Bytes() {
-        val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(1700000000) // startSec
-        buffer.putShort(0.toShort()) // duration: 0 (just started!)
-        buffer.put(17.toByte()) // Cricket (17)
-        buffer.put(0x01.toByte()) // flags
-        buffer.put(ByteArray(24)) // padding
-
-        val status = TelemetryDecoders.decodeLiveWorkoutStatus(buffer.array())
-        assertNotNull(status)
-        assertTrue(status!!.first) // isActive == true
-        assertEquals("Cricket", status.second.displayName)
+    fun sleepSessionDecodesSecondDurations() {
+        val b = le(18 + 16)
+            .putInt(1_700_000_000).putInt(1_700_028_800) // 8 h window
+            .putShort(5400).putShort(14400).putShort(5400).putShort(3600).putShort(0)
+            .putInt(1_700_000_000).putShort(5400).putShort(1) // 90 min deep
+            .putInt(1_700_005_400).putShort(1800).putShort(4) // 30 min awake
+        val s = TelemetryDecoders.decodeSleepData(b.array(), now = now)!!
+        assertEquals((5400 + 14400 + 5400) / 60, s.totalSleepMinutes)
+        assertEquals(SleepStage.DEEP, s.epochs[0].stage)
+        assertEquals(90, s.epochs[0].durationMinutes)
+        assertEquals(SleepStage.AWAKE, s.epochs[1].stage)
+        assertEquals(30, s.epochs[1].durationMinutes)
     }
 
     @Test
-    fun testDecodeLiveWorkoutStatusCompletedReturnsNullForSummaryBatch() {
-        val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(1700000000) // startSec
-        buffer.putShort(300.toShort()) // duration: 300 seconds (> 0)
-        buffer.put(1.toByte()) // Outdoor Run (1)
-        buffer.put(0x01.toByte()) // flags
-        buffer.put(ByteArray(24))
+    fun sleepWithInvertedWindowIsRejected() {
+        val b = le(18).putInt(1_700_028_800).putInt(1_700_000_000).putShort(100).putShort(100).putShort(100).putShort(0).putShort(0)
+        assertNull(TelemetryDecoders.decodeSleepData(b.array(), now = now))
+    }
 
-        val status = TelemetryDecoders.decodeLiveWorkoutStatus(buffer.array())
-        assertNull(status) // Must return null so it falls through to decodeWorkoutSummaryBatch!
+    private fun workoutRecord(start: Int, duration: Int, sport: Int, dist: Int = 0, kcal: Int = 0, avg: Int = 0, max: Int = 0, end: Int = start + duration): ByteArray {
+        val b = le(32)
+        b.putInt(start).putShort(duration.toShort()).put(sport.toByte()).put(0)
+        b.putInt(dist).putInt(kcal).put(avg.toByte()).put(max.toByte()).putShort(0)
+        b.position(26)
+        b.putInt(end).put(0).put(0)
+        return b.array()
+    }
+
+    @Test
+    fun workoutSportCodesFollowWatchTable() {
+        val run = TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 1800, 0x02, 5000, 320, 145, 165), now = now)!!
+        assertEquals("Outdoor Run", run.type)
+        assertEquals(0x02, run.sportCode)
+        assertEquals(1800, run.durationSeconds)
+        assertEquals(5.0f, run.distanceKm, 0.001f)
+        assertEquals(320, run.caloriesKcal)
+        assertEquals(145, run.avgHr)
+        assertEquals(165, run.maxHr)
+        assertEquals(360, run.avgPaceSec)
+
+        assertEquals("Cricket", TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 2700, 0x0B), now = now)!!.type)
+        assertEquals(CmfSport.UNKNOWN.displayName, TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 600, 0xEE), now = now)!!.type)
+    }
+
+    @Test
+    fun implausibleWorkoutMetricsAreDroppedNotShown() {
+        // 10 minutes can't cover 400 km or burn 90,000 kcal; HR 20 isn't real.
+        val w = TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 600, 0x02, 400_000, 90_000, 20, 25), now = now)!!
+        assertEquals(0f, w.distanceKm, 0f)
+        assertEquals(0, w.caloriesKcal)
+        assertEquals(0, w.avgHr)
+        assertEquals(0, w.maxHr)
+    }
+
+    @Test
+    fun workoutBatchOfTwoRecords() {
+        val p = workoutRecord(1_700_005_000, 2700, 0x0B) + workoutRecord(1_700_000_000, 600, 0x02)
+        val batch = TelemetryDecoders.decodeWorkoutSummaryBatch(p, now = now)
+        assertEquals(listOf("Outdoor Run", "Cricket"), batch.map { it.type })
+    }
+
+    @Test
+    fun zeroDurationRecordIsAStartMarkerOnlyWhenRecent() {
+        val fresh = workoutRecord((now.epochSecond - 600).toInt(), 0, 0x0B, end = 0)
+        val marker = TelemetryDecoders.decodeWorkoutStartMarker(fresh, now = now)
+        assertNotNull(marker)
+        assertEquals(CmfSport.CRICKET, marker!!.sport)
+        assertTrue(TelemetryDecoders.decodeWorkoutSummaryBatch(fresh, now = now).isEmpty())
+
+        val stale = workoutRecord((now.epochSecond - 3 * 86400).toInt(), 0, 0x0B, end = 0)
+        assertNull(TelemetryDecoders.decodeWorkoutStartMarker(stale, now = now))
+        val finished = workoutRecord((now.epochSecond - 600).toInt(), 300, 0x0B)
+        assertNull(TelemetryDecoders.decodeWorkoutStartMarker(finished, now = now))
+    }
+
+    // ---------------------------------------------------------------- pairing QR
+
+    @Test
+    fun pairingQrExtractsMacFromCommonFormats() {
+        assertEquals("3C:B0:ED:3F:BA:70", PairingQr.extractMac("3C:B0:ED:3F:BA:70"))
+        assertEquals("3C:B0:ED:3F:BA:70", PairingQr.extractMac("https://example.invalid/pair?mac=3cb0ed3fba70&n=CMF"))
+        assertEquals("3C:B0:ED:3F:BA:70", PairingQr.extractMac("CMF Watch Pro 2|3C-B0-ED-3F-BA-70|v1"))
+        assertEquals("3C:B0:ED:3F:BA:70", PairingQr.extractMac("addr%3D3C%3AB0%3AED%3A3F%3ABA%3A70"))
+        assertEquals("C7:01:02:03:04:05", PairingQr.extractMac("ble:C7:01:02:03:04:05")) // random static address
+    }
+
+    @Test
+    fun pairingQrRejectsTextWithoutAnAddress() {
+        assertNull(PairingQr.extractMac("https://nothing.tech/download"))
+        assertNull(PairingQr.extractMac("00:00:00:00:00:00"))
+        assertNull(PairingQr.extractMac("serial 1234567890123456")) // 16 hex digits, not 12
+        assertFalse(PairingQr.extractMac("") != null)
     }
 }

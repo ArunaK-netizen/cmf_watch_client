@@ -3,6 +3,9 @@ contact_links:
   - name: Contribution guidelines
     url: https://github.com/ArunaK-netizen/cmf_watch_client/blob/main/CONTRIBUTING.md
     about: Read the development, testing, and privacy guidelines before contributing.
+  - name: Getting support
+    url: https://github.com/ArunaK-netizen/cmf_watch_client/blob/main/SUPPORT.md
+    about: Find the right issue form and information to include.
   - name: Security and privacy policy
     url: https://github.com/ArunaK-netizen/cmf_watch_client/blob/main/SECURITY.md
     about: Report security issues privately; do not post vulnerability details publicly.

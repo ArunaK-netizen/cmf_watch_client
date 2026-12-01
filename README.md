@@ -64,6 +64,9 @@ Health and device data are stored locally by default. Google Drive backup is opt
 - [BLE protocol specification](docs/protocol-spec.md)
 - [Packet and opcode reference](docs/packets-and-opcodes.md)
 - [Contributing](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Getting support](SUPPORT.md)
+- [Accessibility](ACCESSIBILITY.md)
 - [Security policy](SECURITY.md)
 
 Pull requests run Android unit tests in GitHub Actions. See the [CI workflow](.github/workflows/ci.yml).

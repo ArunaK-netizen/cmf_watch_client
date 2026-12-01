@@ -2,6 +2,8 @@
 
 Thanks for helping improve the CMF Watch Companion. Contributions to the Android app, BLE protocol documentation, tests, and examples are welcome.
 
+All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Before opening an issue or pull request
 
 - Search existing issues and pull requests for related work.

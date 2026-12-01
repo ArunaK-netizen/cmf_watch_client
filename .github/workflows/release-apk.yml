@@ -127,15 +127,38 @@ jobs:
           APK_PATH: ${{ steps.meta.outputs.apk_path }}
         run: |
           if [ "$SIGNING_MODE" = "release-secret" ]; then
-            SIGN_NOTE="Signed with the repository release keystore (\`KEYSTORE_BASE64\` secret)."
+            SIGN_NOTE="This APK is signed with the repository release key, so it can update existing installations signed with the same key."
           else
-            SIGN_NOTE="Signed with an ephemeral CI key (configure \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` repository secrets for consistent update signatures)."
+            SIGN_NOTE="This APK uses a temporary CI signing key. It may not install as an in-place update over a build signed with a different key. Configure the \`KEYSTORE_BASE64\`, \`KEYSTORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` repository secrets for consistent update signatures."
           fi
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          # CMF Watch Companion v${VERSION_NAME}
+
+          The latest Android companion app build is ready to download.
+
+          ## Download and install
+
+          - Download the APK attached to this release.
+          - Install it on a device running Android 8.0 or later.
+
+          ## Build details
+
+          | Version | Version code | Build | Source |
+          | --- | ---: | ---: | --- |
+          | ${VERSION_NAME} | ${VERSION_CODE} | ${GITHUB_RUN_NUMBER} | [\`${SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |
+
+          ## Signing
+
+          ${SIGN_NOTE}
+
+          ## Changes
+
+          GitHub's automatically generated change summary follows.
+          EOF
 
           gh release create "$TAG" "$APK_PATH" \
             --target "$GITHUB_SHA" \
-            --title "CMF Watch Companion v${VERSION_NAME} (build ${GITHUB_RUN_NUMBER})" \
-            --notes "Automated release built from \`main\` commit \`${SHORT_SHA}\` (version \`${VERSION_NAME}\`, code \`${VERSION_CODE}\`).
-
-          ${SIGN_NOTE}" \
+            --title "CMF Watch Companion v${VERSION_NAME} - Build ${GITHUB_RUN_NUMBER}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             --generate-notes

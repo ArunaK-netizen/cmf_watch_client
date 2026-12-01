@@ -73,6 +73,8 @@ class WatchFeatureController private constructor(context: Context) {
     private fun launchSend(onResult: (Boolean) -> Unit, block: suspend () -> Boolean) {
         scope.launch {
             val ok = runCatching { block() }.getOrDefault(false)
+            com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
+                .scheduleAutoBackup(minIntervalMs = 30_000L)
             withContext(Dispatchers.Main) { onResult(ok) }
         }
     }

@@ -1,5 +1,7 @@
 package com.cmfwatch.companion.ble
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import java.io.ByteArrayOutputStream
 
 /**
@@ -69,6 +71,44 @@ object WatchfaceFit {
             return Result.Refused(reason)
         }
         return Result.Ready(fitted.first, fitted.second)
+    }
+
+    /** Extracts the main-screen preview thumbnail bitmap from a `.bin` watch-face package, if present. */
+    fun extractPreviewBitmap(bin: ByteArray): Bitmap? {
+        return try {
+            val face = parseBin(bin)
+            val main = face.screens.firstOrNull { it.tag == TAG_MAIN } ?: face.screens.firstOrNull() ?: return null
+            fun findPreviewResIndex(nodes: List<FaceNode>?): Int? {
+                nodes ?: return null
+                for (n in nodes) {
+                    if (n.tag == TAG_PREVIEW) {
+                        n.subs?.firstNotNullOfOrNull { it.images?.firstOrNull() }?.let { return it }
+                        n.images?.firstOrNull()?.let { return it }
+                    }
+                    findPreviewResIndex(n.subs)?.let { return it }
+                }
+                return null
+            }
+            val resIdx = findPreviewResIndex(main.subs)
+                ?: main.subs?.firstNotNullOfOrNull { it.images?.firstOrNull() }
+                ?: return null
+            val r = face.resources.getOrNull(resIdx) ?: return null
+            when (r.cf) {
+                1 -> BitmapFactory.decodeByteArray(r.data, 0, r.data.size)
+                4, 5, 24 -> {
+                    if (r.w <= 0 || r.h <= 0) return null
+                    val rgba = decodePixels(r)
+                    val argb = IntArray(r.w * r.h) { i ->
+                        val o = i * 4
+                        (rgba[o + 3] shl 24) or (rgba[o] shl 16) or (rgba[o + 1] shl 8) or rgba[o + 2]
+                    }
+                    Bitmap.createBitmap(argb, r.w, r.h, Bitmap.Config.ARGB_8888)
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**

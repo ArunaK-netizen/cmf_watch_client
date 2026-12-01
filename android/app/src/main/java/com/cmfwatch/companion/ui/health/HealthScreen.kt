@@ -103,6 +103,7 @@ private data class HrBar(
 @Composable
 fun HealthScreen(
     summary: DashboardSummary,
+    accountInitials: String? = null,
     onHeartRateClick: () -> Unit = {},
     onSpO2Click: () -> Unit = {},
     onStressClick: () -> Unit = {},
@@ -132,6 +133,7 @@ fun HealthScreen(
         CmfAppHeader(
             connected = connected,
             battery = summary.deviceBatteryLevel,
+            accountInitials = accountInitials,
             onAvatarClick = onAvatarClick
         )
 

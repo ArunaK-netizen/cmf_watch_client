@@ -77,6 +77,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { ble.connectedDeviceName.collect { n -> _uiState.update { it.copy(deviceName = n) } } }
         viewModelScope.launch { ble.firmwareVersion.collect { v -> _uiState.update { it.copy(firmwareVersion = v) } } }
         viewModelScope.launch {
+            ble.activeWatchface.collect { face ->
+                _uiState.update {
+                    it.copy(
+                        activeWatchfaceName = face?.name,
+                        activeWatchfaceGroup = face?.group,
+                        activeWatchfacePreviewPath = face?.previewPath
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             ble.isPairedWithWatch.collect { paired ->
                 _uiState.update { it.copy(isPairedWithWatch = paired) }
                 if (paired) startBackgroundService()
@@ -94,6 +105,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             ble.syncCompleted.collect { at ->
                 _uiState.update { it.copy(lastSyncedAt = at) }
                 persistSnapshot()
+                com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
+                    .scheduleAutoBackup(minIntervalMs = 10 * 60 * 1000L)
             }
         }
     }
@@ -389,6 +402,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerSync() = ble.triggerSync()
 
+    fun refreshAfterRestore() {
+        viewModelScope.launch {
+            refreshFromStore()
+        }
+    }
+
     fun findMyWatch(onResult: (Boolean) -> Unit) = ble.findMyWatch(onResult)
 
     fun canSync(): Boolean = _uiState.value.connectionState.isReady()
@@ -400,6 +419,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { store.setStandHoursToday(stands) }
             refreshActivity()
+            com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
+                .scheduleAutoBackup(minIntervalMs = 30_000L)
         }
     }
 }

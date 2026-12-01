@@ -343,16 +343,42 @@ class WatchSettingsStore private constructor(context: Context) {
 
     fun clear() {
         prefs.edit().clear().apply()
-        _settings.value = WatchSettings()
-        _alarms.value = emptyList()
-        _notifications.value = NotificationPrefs()
-        _contacts.value = emptyList()
-        _sports.value = null
-        _weatherLocation.value = null
-        _weatherStatus.value = null
-        _worldClockCities.value = emptyList()
-        _womensHealth.value = null
-        _taskReminders.value = emptyList()
+        reloadFlows()
+    }
+
+    fun exportToJson(): JSONObject = JSONObject().apply {
+        listOf(
+            KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
+            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
+        ).forEach { key ->
+            prefs.getString(key, null)?.let { put(key, it) }
+        }
+    }
+
+    fun importFromJson(o: JSONObject) {
+        val edit = prefs.edit()
+        val keys = listOf(
+            KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
+            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
+        )
+        keys.forEach { key ->
+            if (o.has(key)) edit.putString(key, o.getString(key))
+        }
+        edit.apply()
+        reloadFlows()
+    }
+
+    private fun reloadFlows() {
+        _settings.value = readSettings()
+        _alarms.value = readAlarms()
+        _notifications.value = readNotificationPrefs()
+        _contacts.value = readContacts()
+        _sports.value = readSports()
+        _weatherLocation.value = readWeatherLocation()
+        _weatherStatus.value = readWeatherStatus()
+        _worldClockCities.value = readWorldClockCities()
+        _womensHealth.value = readWomensHealth()
+        _taskReminders.value = readTaskReminders()
     }
 
     // ------------------------------------------------------------------------------------

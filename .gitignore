@@ -23,6 +23,7 @@ htmlcov/
 # Sensitive Device Credentials & Real Telemetry Data (STRICT PRIVACY)
 cmf_config.json
 health_sync_latest.json
+client_secret_*.json
 *.json.bak
 
 # Proprietary Binaries, APKs & Extracted Artifacts

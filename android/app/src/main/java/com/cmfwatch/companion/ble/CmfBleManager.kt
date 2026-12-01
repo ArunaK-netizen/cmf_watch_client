@@ -19,6 +19,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -55,6 +56,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -160,6 +163,9 @@ class CmfBleManager private constructor(private val context: Context) {
         private const val KEY_FACE_ID = "last_custom_watchface_id"
         private const val KEY_APPENDED_FACES = "app_installed_face_ids"
         private const val KEY_APPENDED_FACE_NAMES = "app_installed_face_names"
+        private const val KEY_ACTIVE_FACE_ID = "active_face_id"
+        private const val KEY_ACTIVE_FACE_NAME = "active_face_name"
+        private const val KEY_ACTIVE_FACE_GROUP = "active_face_group"
         /** Faces the watch holds (FMC, verified on hardware; the 0xA055 header claims 7). */
         const val FACE_CAPACITY = 6
         private const val FINISH_OK = 0x01
@@ -213,6 +219,10 @@ class CmfBleManager private constructor(private val context: Context) {
     /** Faces on the watch; null until the watch has reported its list this session. */
     private val _installedFaces = MutableStateFlow<List<InstalledFace>?>(null)
     val installedFaces: StateFlow<List<InstalledFace>?> = _installedFaces.asStateFlow()
+
+    /** Currently active watch face (name, group, and optional cached preview PNG path). */
+    private val _activeWatchface = MutableStateFlow<ActiveWatchface?>(loadSavedActiveFace())
+    val activeWatchface: StateFlow<ActiveWatchface?> = _activeWatchface.asStateFlow()
 
     /** Total watch-face count reported in the last 0xA055 header (includes side-loaded faces). */
     private val _reportedFaceCount = MutableStateFlow<Int?>(null)
@@ -440,11 +450,16 @@ class CmfBleManager private constructor(private val context: Context) {
             .remove(KEY_FACE_ID)
             .remove(KEY_APPENDED_FACES)
             .remove(KEY_APPENDED_FACE_NAMES)
+            .remove(KEY_ACTIVE_FACE_ID)
+            .remove(KEY_ACTIVE_FACE_NAME)
+            .remove(KEY_ACTIVE_FACE_GROUP)
             .apply()
+        runCatching { facePreviewDir().deleteRecursively() }
         currentCustomWatchfaceId = null
         reportedFaceIds = emptyList()
         _reportedFaceCount.value = null
         _installedFaces.value = null
+        _activeWatchface.value = null
         _isPairedWithWatch.value = false
         _connectedDeviceName.value = null
     }
@@ -1439,17 +1454,109 @@ class CmfBleManager private constructor(private val context: Context) {
         publishFaces()
     }
 
+    fun refreshKnownFaceNames() {
+        scope.launch { publishFaces() }
+    }
+
     private fun publishFaces() {
         val names = appInstalledFaceNames()
-        val merged = reportedFaceIds + appendedFaceIds().filter { it !in reportedFaceIds }
+        val fmcIndex = runCatching { com.cmfwatch.companion.features.FmcCatalog.cachedDialIndex(context) }.getOrDefault(emptyMap())
+        val appended = appendedFaceIds()
+        val merged = reportedFaceIds + appended.filter { it !in reportedFaceIds }
         _installedFaces.value = merged.map { id ->
             val stock = StockFaces.of(id)
+            val catalogFace = fmcIndex[id]
+            val resolvedName = stock?.name ?: names[id] ?: catalogFace?.name
+            val fromApp = id in names || id in appended
             InstalledFace(
                 id = id,
-                name = stock?.name ?: names[id] ?: "Custom face",
-                detail = stock?.group?.let { "$it face" } ?: if (id in names) "Installed from this app" else "Installed earlier",
-                fromThisApp = id in names
+                name = resolvedName ?: "Watch face #${id % 10000}",
+                detail = when {
+                    stock != null -> "${stock.group} face"
+                    fromApp -> "Installed from this app"
+                    catalogFace != null -> "Community face · ${catalogFace.creator.ifBlank { "FMC" }}"
+                    else -> "Side-loaded face"
+                },
+                fromThisApp = fromApp
             )
+        }
+        resolveAndSaveActiveFace(names, fmcIndex, appended, merged)
+    }
+
+    private fun resolveAndSaveActiveFace(
+        names: Map<Int, String>,
+        fmcIndex: Map<Int, com.cmfwatch.companion.features.FmcFace>,
+        appended: List<Int>,
+        mergedIds: List<Int>
+    ) {
+        val rawActiveId = rawListedFaceIds.getOrNull(activeSlotIndex)
+        val candidateId = when {
+            rawActiveId != null && rawActiveId > 0 -> rawActiveId
+            else -> {
+                // Firmware sets activeIndex past reported stock/gallery faces (or at sentinel -1) for side-loaded faces.
+                val listedCount = rawListedFaceIds.count { it > 0 }
+                val sideLoadedOffset = (activeSlotIndex - listedCount).coerceAtLeast(0)
+                val savedId = prefs.getInt(KEY_ACTIVE_FACE_ID, -1).takeIf { it > 0 && (it in appended || it in reportedFaceIds) }
+                appended.getOrNull(sideLoadedOffset)
+                    ?: savedId
+                    ?: appended.lastOrNull()
+                    ?: mergedIds.getOrNull(activeSlotIndex)
+            }
+        } ?: return
+
+        val stock = StockFaces.of(candidateId)
+        val catalogFace = fmcIndex[candidateId]
+        val name = stock?.name ?: names[candidateId] ?: catalogFace?.name ?: return
+        val group = stock?.group ?: "Custom"
+        saveActiveFace(candidateId, name, group)
+        if (existingPreviewPath(candidateId) == null && catalogFace?.previewUrl != null) {
+            fetchAndCacheGalleryPreview(candidateId, name, group, catalogFace.previewUrl)
+        }
+    }
+
+    private fun fetchAndCacheGalleryPreview(id: Int, name: String, group: String?, url: String) {
+        scope.launch {
+            val bmp = runCatching {
+                com.cmfwatch.companion.features.FmcCatalog.getInstance(context).image(url)
+            }.getOrNull() ?: return@launch
+            val androidBmp = android.graphics.Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+            val buffer = IntArray(bmp.width * bmp.height)
+            bmp.readPixels(buffer)
+            androidBmp.setPixels(buffer, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            cacheFacePreview(id, androidBmp)
+            if (_activeWatchface.value?.id == id) {
+                saveActiveFace(id, name, group)
+            }
+        }
+    }
+
+    private fun saveActiveFace(id: Int, name: String, group: String?) {
+        prefs.edit()
+            .putInt(KEY_ACTIVE_FACE_ID, id)
+            .putString(KEY_ACTIVE_FACE_NAME, name)
+            .putString(KEY_ACTIVE_FACE_GROUP, group ?: "Custom")
+            .apply()
+        _activeWatchface.value = ActiveWatchface(id, name, group, existingPreviewPath(id))
+    }
+
+    private fun loadSavedActiveFace(): ActiveWatchface? {
+        val id = prefs.getInt(KEY_ACTIVE_FACE_ID, -1).takeIf { it > 0 } ?: return null
+        val name = prefs.getString(KEY_ACTIVE_FACE_NAME, null) ?: return null
+        val group = prefs.getString(KEY_ACTIVE_FACE_GROUP, null)
+        return ActiveWatchface(id, name, group, existingPreviewPath(id))
+    }
+
+    private fun facePreviewDir(): File = File(context.filesDir, "face_previews").apply { mkdirs() }
+
+    private fun existingPreviewPath(id: Int): String? =
+        File(facePreviewDir(), "$id.png").takeIf { it.exists() && it.length() > 0 }?.absolutePath
+
+    private fun cacheFacePreview(id: Int, bitmap: Bitmap?) {
+        bitmap ?: return
+        runCatching {
+            FileOutputStream(File(facePreviewDir(), "$id.png")).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            }
         }
     }
 
@@ -1520,7 +1627,9 @@ class CmfBleManager private constructor(private val context: Context) {
         onProgress: (Float) -> Unit,
         onComplete: (Boolean) -> Unit,
         replaceFaceId: Int? = null,
-        seed: String? = null
+        seed: String? = null,
+        previewBitmap: Bitmap? = null,
+        displayName: String? = null
     ) {
         scope.launch {
             suspend fun progress(p: Float) = withContext(Dispatchers.Main) { onProgress(p) }
@@ -1599,6 +1708,7 @@ class CmfBleManager private constructor(private val context: Context) {
                 Log.i(TAG, "Watch face finish code 0x%02X".format(finish))
                 when (finish) {
                     FINISH_OK -> {
+                        val label = displayName?.takeIf { it.isNotBlank() } ?: name
                         if (targetOldId != 0) {
                             forgetAppendedFace(targetOldId)
                             reportedFaceIds = reportedFaceIds.filter { it != targetOldId }
@@ -1606,10 +1716,16 @@ class CmfBleManager private constructor(private val context: Context) {
                         } else {
                             _reportedFaceCount.value = (_reportedFaceCount.value ?: reportedFaceIds.size) + 1
                         }
-                        rememberAppendedFace(newId, name)
+                        rememberAppendedFace(newId, label)
+                        val preview = withContext(Dispatchers.Default) {
+                            previewBitmap ?: WatchfaceFit.extractPreviewBitmap(fittedBytes)
+                        }
+                        cacheFacePreview(newId, preview)
+                        saveActiveFace(newId, label, "Custom")
                         publishFaces()
                         delay(300)
                         runCatching { refreshWatchfaceList(timeoutMs = 2_000) }
+                        saveActiveFace(newId, label, "Custom")
                         progress(1f)
                         complete(true)
                     }
@@ -1724,7 +1840,7 @@ class CmfBleManager private constructor(private val context: Context) {
         prefs.getString(KEY_APPENDED_FACES, null)?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
 
     private fun saveAppendedFaces(ids: List<Int>) {
-        val keep = ids.toSet()
+        val keep = ids.toSet() + reportedFaceIds.toSet()
         val names = org.json.JSONObject().apply {
             appInstalledFaceNames().forEach { (k, v) -> if (k in keep) put(k.toString(), v) }
         }
@@ -1784,3 +1900,6 @@ sealed interface WatchEvent {
 
 /** A face on the watch, as shown in the app. */
 data class InstalledFace(val id: Int, val name: String, val detail: String, val fromThisApp: Boolean)
+
+/** Currently active watch face shown in the device showcase. */
+data class ActiveWatchface(val id: Int?, val name: String, val group: String?, val previewPath: String?)

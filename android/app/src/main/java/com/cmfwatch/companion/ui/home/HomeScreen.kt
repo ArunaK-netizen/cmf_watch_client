@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Air
 import androidx.compose.material.icons.outlined.Adjust
 import androidx.compose.material.icons.outlined.BatteryChargingFull
@@ -30,10 +31,7 @@ import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +56,9 @@ import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.ui.components.CmfAppHeader
+import com.cmfwatch.companion.ui.components.CmfDialogActions
+import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -92,6 +93,7 @@ private val CardShadow = Color(0x14000000)
 @Composable
 fun HomeScreen(
     summary: DashboardSummary,
+    accountInitials: String? = null,
     onActivityClick: () -> Unit = {},
     onHeartRateClick: () -> Unit = {},
     onSpO2Click: () -> Unit = {},
@@ -148,6 +150,7 @@ fun HomeScreen(
         CmfAppHeader(
             connected = summary.connectionState.isCmfConnected(),
             battery = summary.deviceBatteryLevel,
+            accountInitials = accountInitials,
             onAvatarClick = onWatchCardClick
         )
 
@@ -233,73 +236,89 @@ fun HomeScreen(
 
         if (showStandCalibrateDialog) {
             var tempStand by remember { mutableStateOf(standVal) }
-            AlertDialog(
+            CmfPopupDialog(
+                title = "Calibrate Stand Hours",
+                subtitle = "Match what your CMF Watch currently shows for today",
+                icon = Icons.Outlined.AccessibilityNew,
                 onDismissRequest = { showStandCalibrateDialog = false },
-                title = {
-                    Text(
-                        text = "Calibrate Stand Hours",
-                        fontFamily = HeadlineFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = CmfOnSurface
-                    )
-                },
-                text = {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = "Match the Stand Hours with what your CMF Watch currently displays on its screen today.",
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            color = CmfOnSurfaceVariant
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            IconButton(
-                                onClick = { if (tempStand > 0) tempStand-- },
-                                modifier = Modifier.clip(CircleShape).background(CmfSurfaceContainer)
-                            ) {
-                                Text("-", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
-                            }
-                            Spacer(modifier = Modifier.width(20.dp))
-                            Text(
-                                text = "$tempStand hrs",
-                                fontFamily = HeadlineFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 28.sp,
-                                color = CmfOnSurface
-                            )
-                            Spacer(modifier = Modifier.width(20.dp))
-                            IconButton(
-                                onClick = { if (tempStand < 24) tempStand++ },
-                                modifier = Modifier.clip(CircleShape).background(CmfSurfaceContainer)
-                            ) {
-                                Text("+", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
+                footer = {
+                    CmfDialogActions(
+                        confirmText = "Save & Match Watch",
+                        onConfirm = {
                             onSetStandHours(tempStand)
                             showStandCalibrateDialog = false
-                        }
+                        },
+                        dismissText = "Cancel",
+                        onDismiss = { showStandCalibrateDialog = false }
+                    )
+                }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CmfSurfaceLow)
+                        .padding(vertical = 18.dp, horizontal = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Text("Save & Match Watch")
+                        IconButton(
+                            onClick = { if (tempStand > 0) tempStand-- },
+                            modifier = Modifier.size(44.dp).clip(CircleShape).background(CmfSurfaceLowest)
+                        ) {
+                            Text("−", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
+                        }
+                        Spacer(modifier = Modifier.width(24.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "$tempStand",
+                                fontFamily = HeadlineFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 36.sp,
+                                color = CmfOnSurface
+                            )
+                            Text(
+                                text = "of $standGoal hrs goal",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = CmfOnSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(24.dp))
+                        IconButton(
+                            onClick = { if (tempStand < 24) tempStand++ },
+                            modifier = Modifier.size(44.dp).clip(CircleShape).background(CmfSurfaceLowest)
+                        ) {
+                            Text("+", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
+                        }
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showStandCalibrateDialog = false }) {
-                        Text("Cancel")
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(4, 8, 10, 12).forEach { preset ->
+                            val selected = tempStand == preset
+                            Box(
+                                modifier = Modifier
+                                    .clip(CmfPillShape)
+                                    .background(if (selected) CmfPrimaryContainer else CmfSurfaceLowest)
+                                    .clickable { tempStand = preset }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "${preset}h",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = if (selected) Color.White else CmfOnSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
-            )
+            }
         }
     }
 }

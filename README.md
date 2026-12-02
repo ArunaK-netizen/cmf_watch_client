@@ -69,7 +69,7 @@ Health and device data are stored locally by default. Google Drive backup is opt
 - [Accessibility](ACCESSIBILITY.md)
 - [Security policy](SECURITY.md)
 
-Pull requests run Android unit tests in GitHub Actions. See the [CI workflow](.github/workflows/ci.yml).
+Pull requests that change files under `android/` run Android unit tests, lint, and a release build in GitHub Actions. Other changes keep the required CI check but skip those Android tasks. See the [CI workflow](.github/workflows/ci.yml).
 
 ## Credits
 

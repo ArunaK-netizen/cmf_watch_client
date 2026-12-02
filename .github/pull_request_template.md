@@ -1,6 +1,6 @@
 ## Description
 
-<!-- Target companion-overhaul as the base branch. Pull requests to main are not accepted. -->
+<!-- Community pull requests should target companion-overhaul. Only maintainers may promote companion-overhaul to main. -->
 
 <!-- What does this change do, and what problem does it solve? -->
 

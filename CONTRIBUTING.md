@@ -9,7 +9,7 @@ All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md
 - Search existing issues and pull requests for related work.
 - Use the issue forms for bug reports, feature requests, and protocol or compatibility reports.
 - For larger changes, open an issue first to agree on scope and approach.
-- Open pull requests against `companion-overhaul`, not `main`. The `main` branch is reserved for project releases.
+- Community pull requests must target `companion-overhaul`, not `main`. The `main` branch is reserved for releases; only maintainers may open a promotion pull request from this repository's `companion-overhaul` branch.
 - Keep pull requests focused and describe what changed, why, and how it was tested.
 
 ## Development setup

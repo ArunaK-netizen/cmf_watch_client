@@ -97,7 +97,7 @@ jobs:
         run: rm -rf android/keystore android/keystore.properties
 
       - name: Upload APK workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CMF-Watch-Companion-v${{ steps.meta.outputs.version_name }}-b${{ github.run_number }}
           path: ${{ steps.meta.outputs.apk_path }}

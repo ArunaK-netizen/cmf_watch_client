@@ -38,7 +38,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -245,8 +244,9 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
 
 @Composable
 private fun FacePreview(url: String?, catalog: FmcCatalog, size: Dp? = null, modifier: Modifier = Modifier) {
-    val image by produceState(initialValue = null as androidx.compose.ui.graphics.ImageBitmap?, url) {
-        value = url?.let { catalog.image(it) }
+    var image by remember(url) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(url) {
+        image = url?.let { catalog.image(it) }
     }
     Box(
         modifier.then(if (size != null) Modifier.size(size) else Modifier.fillMaxWidth().aspectRatio(1f))

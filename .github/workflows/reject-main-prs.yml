@@ -13,7 +13,10 @@ permissions:
 
 jobs:
   reject-main-target:
-    if: github.event.pull_request.base.ref == 'main'
+    if: >-
+      github.event.pull_request.base.ref == 'main' &&
+      (github.event.pull_request.head.ref != 'companion-overhaul' ||
+       github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     steps:
       - name: Explain and close pull request
@@ -27,7 +30,7 @@ jobs:
               owner,
               repo,
               issue_number: pull_number,
-              body: "This repository only accepts pull requests against `companion-overhaul`. This pull request targets `main`, so it has been closed automatically. Please open a new pull request with `companion-overhaul` as the base branch."
+              body: "Community pull requests must target `companion-overhaul`. Pull requests to `main` are only allowed from this repository's `companion-overhaul` branch for maintainer-led promotion."
             });
 
             await github.rest.pulls.update({

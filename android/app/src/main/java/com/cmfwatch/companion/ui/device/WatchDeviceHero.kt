@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,8 +101,9 @@ fun WatchFrontHero(
     modifier: Modifier = Modifier
 ) {
     val model = remember(deviceName) { WatchFormFactor.fromDeviceName(deviceName) }
-    val previewImage by produceState<ImageBitmap?>(initialValue = null, facePreviewPath) {
-        value = facePreviewPath?.let { path ->
+    var previewImage by remember(facePreviewPath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(facePreviewPath) {
+        previewImage = facePreviewPath?.let { path ->
             withContext(Dispatchers.IO) {
                 runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
             }

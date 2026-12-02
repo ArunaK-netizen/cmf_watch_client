@@ -49,7 +49,7 @@ jobs:
 
           changed_files="$(git diff --name-only "$base_sha" "$head_sha")"
 
-          if grep -Eq '^android/' <<< "$changed_files"; then
+          if grep -Eq '^(android/|\.github/workflows/ci\.yml$)' <<< "$changed_files"; then
             echo "android=true" >> "$GITHUB_OUTPUT"
           else
             echo "android=false" >> "$GITHUB_OUTPUT"

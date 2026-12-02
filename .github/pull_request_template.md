@@ -1,5 +1,7 @@
 ## Description
 
+<!-- Target companion-overhaul as the base branch. Pull requests to main are not accepted. -->
+
 <!-- What does this change do, and what problem does it solve? -->
 
 Closes #

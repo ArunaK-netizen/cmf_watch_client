@@ -1,20 +1,38 @@
-# CMF Watch Companion
+# CMF Watch Client
 
-[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](android/)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Android%20app-7F52FF?logo=kotlin&logoColor=white)](android/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+<p align="center">
+  <img width="99%" alt="CMF Watch Client promotional banner" src="assets/CMF%20Watch%20Client%20Promotional%20Banner.png" />
+</p>
 
-An independent, offline-first Android companion for CMF by Nothing smartwatches. Pair your watch, sync health data, manage watch settings and faces, and keep your data on your phone by default.
+<p align="center">
+  Independent companion app for CMF by Nothing smartwatches
+</p>
 
-This repository contains the native Android app, implemented in Kotlin with Jetpack Compose. It communicates with the watch directly over Bluetooth LE.
+<p align="center">
+  <a href="https://github.com/ArunaK-netizen/cmf_watch_client/releases"><img alt="GitHub downloads" src="https://img.shields.io/github/downloads/ArunaK-netizen/cmf_watch_client/total?style=for-the-badge&logo=android&logoColor=white&label=Downloads" /></a>
+  <a href="https://github.com/ArunaK-netizen/cmf_watch_client/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BBug%5D%3A%22"><img alt="Open bug reports" src="https://img.shields.io/github/issues-search/ArunaK-netizen/cmf_watch_client?query=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BBug%5D%3A%22&style=for-the-badge&logo=github&logoColor=white&label=Bugs" /></a>
+  <a href="https://github.com/ArunaK-netizen/cmf_watch_client/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22"><img alt="Open feature requests" src="https://img.shields.io/github/issues-search/ArunaK-netizen/cmf_watch_client?query=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22&style=for-the-badge&logo=github&logoColor=white&label=Feature%20requests" /></a>
+</p>
 
-## What the app does
+---
 
-- Pair with a watch using its QR code or nearby-device scanning, then connect and sync over Bluetooth LE.
-- View activity, heart-rate, sleep, SpO₂, stress, and workout information collected from the watch.
+## Navigation
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Screenshots](#screenshots)
+- [Installation](#installation)
+- [Privacy](#privacy)
+- [Contributing](CONTRIBUTING.md)
+
+## Features
+
+- Pair with a watch using its QR code or nearby-device scanning, then connect directly over Bluetooth LE.
+- Sync activity, heart-rate, sleep, SpO₂, stress, and workout data.
 - Manage supported watch settings, alarms, notifications, media controls, and phone/watch finder features.
-- Browse community watch faces or install local watch-face files, with compatibility checks and optimization.
-- Optionally back up app data to the app's private Google Drive area and check for APK updates from GitHub Releases.
+- Browse community watch faces or install local watch-face files.
+- Optionally back up app data to your private Google Drive app-data area.
+- Check for app updates from GitHub Releases.
 
 Watch capabilities vary by model and firmware. See the [implementation status](docs/app/IMPLEMENTATION_STATUS.md) for what has been tested on-device versus implemented from documented protocol formats.
 
@@ -28,36 +46,68 @@ Watch capabilities vary by model and firmware. See the [implementation status](d
 
 Compatibility can differ between firmware versions. Please include the watch model and firmware version in bug reports, but never include a MAC address, pairing key, or personal health data.
 
-## Get the Android app
+## Screenshots
 
-Download an APK from [GitHub Releases](https://github.com/ArunaK-netizen/cmf_watch_client/releases). Install it on Android 8.0 or later. Android may ask you to allow installation from the browser or file manager you used to download it.
+<p align="center">
+  <img width="32%" alt="Home screen" src="assets/Today%20Screen.png" />
+  <img width="32%" alt="Vitals screen" src="assets/Vitals%20Screen.png" />
+  <img width="32%" alt="Device screen" src="assets/Device%20Screen.png" />
+</p>
 
-## Build from source
+## Requirements
 
-Requirements: JDK 17 or newer and the Android SDK (the project targets API 34).
+- Android 8.0 or later.
+- A supported CMF watch; compatibility varies by model and firmware.
 
-```bash
-cd android
-./gradlew testDebugUnitTest
-./gradlew lintDebug
-./gradlew assembleDebug
-./gradlew assembleRelease
-```
+## Installation
 
-On Windows, run `.\gradlew.bat` instead of `./gradlew`. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+Download the APK from the project's [official GitHub Releases](https://github.com/ArunaK-netizen/cmf_watch_client/releases) page and install it on Android 8.0 or later. If Android asks, allow the browser or file manager you used to download the APK to install apps.
+
+### If Play Protect blocks installation
+
+Some Android devices may block an APK installed outside the Play Store when device protection or Play Protect is enabled. First make sure the APK came from the official release page. If Play Protect identifies it as harmful, do not install it or turn off protection to get around that warning.
+
+The screenshots below show one Android settings layout; menu names and locations can differ by device. Pausing device protection or Play Protect reduces your phone's security. Only consider doing this if you have verified the APK source and accept that risk; do not do it on a work-managed device. Turn both protections back on immediately after installation, and disable the install-from-this-source permission for your browser or file manager.
+
+1. If you see the block screen, cancel and confirm you downloaded the official APK.
+
+   <p align="center">
+     <img width="45%" alt="Android Play Protect blocked-app warning" src="assets/0%20-%20App%20Installation%20Blocked.png" />
+   </p>
+
+2. In Android Settings, search for **Advanced Protection**.
+
+   <p align="center">
+     <img width="31%" alt="Settings screen" src="assets/1%20-%20Settings.png" />
+     <img width="31%" alt="Searching Settings for Advanced Protection" src="assets/2%20-%20Search.png" />
+     <img width="31%" alt="Advanced Protection device-protection control" src="assets/3%20-%20Advanced%20Protection.png" />
+   </p>
+
+3. If you decide to proceed with the verified APK, you can temporarily pause device protection from that screen. Restore it as soon as the installation is complete.
+
+4. Open the Play Store, tap your account icon, and select **Play Protect**.
+
+   <p align="center">
+     <img width="31%" alt="Play Store" src="assets/4%20-%20Play%20Store.png" />
+     <img width="31%" alt="Play Store account menu" src="assets/5%20-%20Play%20Store%20Settings.png" />
+     <img width="31%" alt="Play Protect screen and settings control" src="assets/6%20-%20Play%20Protect.png" />
+   </p>
+
+5. Open Play Protect settings. If you chose to proceed, temporarily switch off **Scan apps with Play Protect** for this installation only. Leave **Improve harmful app detection** on, then restore scanning immediately after installation.
+
+   <p align="center">
+     <img width="35%" alt="Play Protect scanning settings" src="assets/7%20-%20Play%20Protect%20Settings.png" />
+   </p>
 
 ## Privacy
 
 Health and device data are stored locally by default. Google Drive backup is optional and uses the user's private app-data area. The app also uses the internet for community watch faces, weather, optional backup, and release update checks. See [Privacy & Security](docs/app/PRIVACY.md).
 
-## Repository map
+## Related project
 
-- [`android/`](android/) — the primary native Android companion app.
-- [`docs/app/`](docs/app/) — Android architecture, behavior, privacy, and implementation status.
-- [`docs/`](docs/) and [`reverse-engineering/`](reverse-engineering/) — BLE protocol documentation and research.
-- [Python BLE client](https://github.com/ArunaK-netizen/cmf_watch_python_client) — the separately maintained Python library and CLI, for users who want to work with watches from Python. It is not required to build or run this Android app.
+The [Python BLE client](https://github.com/ArunaK-netizen/cmf_watch_python_client) is maintained separately for users who want to work with CMF watches from Python. It is not required to build or run this Android app.
 
-## Protocol and contribution docs
+## Documentation
 
 - [Android app architecture](docs/app/ARCHITECTURE.md)
 - [Android implementation status](docs/app/IMPLEMENTATION_STATUS.md)
@@ -70,6 +120,12 @@ Health and device data are stored locally by default. Google Drive backup is opt
 - [Security policy](SECURITY.md)
 
 Pull requests that change files under `android/` or the CI workflow run Android unit tests, lint, and a release build in GitHub Actions. Other changes keep the required CI check but skip those Android tasks. See the [CI workflow](.github/workflows/ci.yml).
+
+## Report a bug or suggest a feature
+
+- [Report a bug](https://github.com/ArunaK-netizen/cmf_watch_client/issues/new?template=bug_report.yml)
+- [Request a feature](https://github.com/ArunaK-netizen/cmf_watch_client/issues/new?template=feature_request.yml)
+- [Browse existing issues](https://github.com/ArunaK-netizen/cmf_watch_client/issues)
 
 ## Credits
 
@@ -87,3 +143,19 @@ This project builds on public protocol research and community work:
 ## License
 
 Distributed under the [MIT License](LICENSE).
+
+## Contributors
+
+<a href="https://github.com/ArunaK-netizen/cmf_watch_client/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=ArunaK-netizen/cmf_watch_client" alt="Repository contributors" />
+</a>
+
+## Stars
+
+<a href="https://star-history.com/#ArunaK-netizen/cmf_watch_client&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ArunaK-netizen/cmf_watch_client&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ArunaK-netizen/cmf_watch_client&type=Date" />
+    <img alt="Star history chart" src="https://api.star-history.com/svg?repos=ArunaK-netizen/cmf_watch_client&type=Date" />
+  </picture>
+</a>

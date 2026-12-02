@@ -105,7 +105,7 @@ dependencies {
     // Pairing: scan the QR code shown on the watch (Google code scanner — no camera permission)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // Optional Google Sign-In & Drive appDataFolder authorization for cloud backup
-    implementation("com.google.android.gms:play-services-auth:21.2.0")
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
     // Play services pulls in an old androidx.fragment; registerForActivityResult needs >= 1.3.
     implementation("androidx.fragment:fragment-ktx:1.8.2")
 

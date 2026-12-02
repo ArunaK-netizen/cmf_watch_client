@@ -15,23 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pull-request-target:
-    name: Pull request target policy
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require companion-overhaul as base
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: |
-          if [ "$BASE_REF" != "companion-overhaul" ]; then
-            echo "::error::Pull requests must target companion-overhaul, not $BASE_REF."
-            exit 1
-          fi
-
   android:
     name: Android unit tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'companion-overhaul'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

@@ -15,25 +15,80 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Android changes
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect Android-related changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base_sha="$PR_BASE_SHA"
+            head_sha="$PUSH_HEAD_SHA"
+          else
+            base_sha="$PUSH_BEFORE_SHA"
+            head_sha="$PUSH_HEAD_SHA"
+            if [[ "$base_sha" =~ ^0+$ ]]; then
+              echo "android=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          changed_files="$(git diff --name-only "$base_sha" "$head_sha")"
+
+          if grep -Eq '^(android/|\.github/workflows/ci\.yml$)' <<< "$changed_files"; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          fi
+
   android:
     name: Android unit tests
+    needs: changes
+    if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Fail if change detection failed
+        if: always() && needs.changes.result != 'success'
+        run: exit 1
+
+      - name: Skip Android checks when app files are unchanged
+        if: needs.changes.result == 'success' && needs.changes.outputs.android != 'true'
+        run: echo "No Android app or CI workflow changes detected; skipping Android checks."
+
       - name: Check out repository
+        if: needs.changes.outputs.android == 'true'
         uses: actions/checkout@v7
 
       - name: Set up JDK
+        if: needs.changes.outputs.android == 'true'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
+        if: needs.changes.outputs.android == 'true'
         uses: gradle/actions/setup-gradle@v6
 
       - name: Make Gradle wrapper executable
+        if: needs.changes.outputs.android == 'true'
         run: chmod +x android/gradlew
 
       - name: Run Android checks
+        if: needs.changes.outputs.android == 'true'
         working-directory: android
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon

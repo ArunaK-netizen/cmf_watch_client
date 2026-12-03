@@ -36,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfConfirmPopup
+import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -126,6 +128,10 @@ fun DeviceScreen(
     val ready = summary.connectionState.isReady()
     val name = summary.deviceName ?: "CMF Watch Pro 2"
 
+    LaunchedEffect(ready) {
+        if (ready) com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).refreshWatchfaces()
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -134,6 +140,7 @@ fun DeviceScreen(
         CmfAppHeader(
             connected = summary.connectionState.isCmfConnected(),
             battery = summary.deviceBatteryLevel,
+            deviceName = summary.deviceName,
             accountInitials = accountInitials,
             onAvatarClick = onAvatarClick
         )
@@ -150,8 +157,7 @@ fun DeviceScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(CardShape)
-                        .background(CmfSurfaceLowest)
+                        .cmfCard()
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -311,7 +317,7 @@ fun DeviceScreen(
             // Connection management
             item {
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(CardShape).background(CmfSurfaceLowest)
+                    modifier = Modifier.fillMaxWidth().cmfCard()
                 ) {
                     if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
                         PlainRow("Disconnect for now", "The app reconnects when you tap Reconnect", CmfOnSurface, onDisconnectDevice)
@@ -434,8 +440,7 @@ private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onCli
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(CardShape)
-            .background(CmfSurfaceLowest)
+            .cmfCard()
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically

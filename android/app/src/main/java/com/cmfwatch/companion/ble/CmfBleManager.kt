@@ -20,7 +20,12 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.cmfwatch.companion.domain.models.CmfSport
@@ -136,14 +141,18 @@ class CmfBleManager private constructor(private val context: Context) {
         private val OP_FIND_PHONE = 0x005B to 0x0001
         private val OP_MUSIC_INFO_ACK = 0xFFFF to 0xA05C
         private val OP_MUSIC_BUTTON = 0xFFFF to 0xA05D
+        private val OP_WORKOUT_GPS = 0xFFFF to 0xA05A
         /**
          * Pushed by the watch on its own right after sign-in and whenever a workout starts or
          * stops (payload 0x5A). Seen on hardware; meaning inferred from timing. We use it as a
          * "something changed, sync now" nudge.
          */
         private val OP_WORKOUT_SIGNAL = 0xFFFF to 0xA06A
+        private val OP_SPORT_LINKAGE_RET = 0xFFFF to 0xA076
+        private val OP_SPORT_LINKAGE_GPS_RET = 0xFFFF to 0xA077
+        private val OP_SPORT_LINKAGE_DATA = 0xFFFF to 0xA078
         /** After a start/stop signal, a workout with no new heart rate this long has ended. */
-        private val WORKOUT_END_GRACE: Duration = Duration.ofMinutes(2)
+        private val WORKOUT_END_GRACE: Duration = Duration.ofSeconds(30)
         /** Hard cap: a start marker older than this is never treated as a running workout. */
         private val WORKOUT_MAX_LENGTH: Duration = Duration.ofHours(8)
 
@@ -154,7 +163,7 @@ class CmfBleManager private constructor(private val context: Context) {
         private val SYNC_INTERVAL_FOREGROUND: Duration = Duration.ofSeconds(60)
         private val SYNC_INTERVAL_BACKGROUND: Duration = Duration.ofMinutes(10)
         private val SYNC_IDLE_TIMEOUT: Duration = Duration.ofSeconds(20)
-        private val WORKOUT_HR_FRESHNESS: Duration = Duration.ofMinutes(3)
+        private val WORKOUT_HR_FRESHNESS: Duration = Duration.ofSeconds(65)
 
         private const val PREFS = "cmf_watch_prefs"
         private const val KEY_MAC = "paired_device_mac"
@@ -246,8 +255,17 @@ class CmfBleManager private constructor(private val context: Context) {
     private val _isWorkoutActive = MutableStateFlow(false)
     val isWorkoutActive: StateFlow<Boolean> = _isWorkoutActive.asStateFlow()
 
+    private val _isWorkoutLinked = MutableStateFlow(false)
+    val isWorkoutLinked: StateFlow<Boolean> = _isWorkoutLinked.asStateFlow()
+
     private val _activeWorkoutType = MutableStateFlow(CmfSport.UNKNOWN.displayName)
     val activeWorkoutType: StateFlow<String> = _activeWorkoutType.asStateFlow()
+
+    private val _activeWorkoutSportCode = MutableStateFlow<Int?>(null)
+    val activeWorkoutSportCode: StateFlow<Int?> = _activeWorkoutSportCode.asStateFlow()
+
+    private val _isWorkoutPaused = MutableStateFlow(false)
+    val isWorkoutPaused: StateFlow<Boolean> = _isWorkoutPaused.asStateFlow()
 
     /** When the watch says the current workout began (marker record or first workout HR sample). */
     private val _workoutStartedAt = MutableStateFlow<Instant?>(null)
@@ -255,6 +273,15 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private val _liveWorkoutHeartRate = MutableStateFlow<Int?>(null)
     val liveWorkoutHeartRate: StateFlow<Int?> = _liveWorkoutHeartRate.asStateFlow()
+
+    private val _liveWorkoutCalories = MutableStateFlow<Int?>(null)
+    val liveWorkoutCalories: StateFlow<Int?> = _liveWorkoutCalories.asStateFlow()
+
+    private val _liveWorkoutDistanceMeters = MutableStateFlow<Int?>(null)
+    val liveWorkoutDistanceMeters: StateFlow<Int?> = _liveWorkoutDistanceMeters.asStateFlow()
+
+    private val _liveWorkoutSteps = MutableStateFlow<Int?>(null)
+    val liveWorkoutSteps: StateFlow<Int?> = _liveWorkoutSteps.asStateFlow()
 
     // Telemetry batches (one emission per decoded watch message).
     private val _heartRateBatches = MutableSharedFlow<List<HeartRateSample>>(extraBufferCapacity = 64)
@@ -277,6 +304,9 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private val _workouts = MutableSharedFlow<List<SavedWorkout>>(extraBufferCapacity = 64)
     val workouts: SharedFlow<List<SavedWorkout>> = _workouts.asSharedFlow()
+
+    private val _gpsBatches = MutableSharedFlow<List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>>(extraBufferCapacity = 64)
+    val gpsBatches: SharedFlow<List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>> = _gpsBatches.asSharedFlow()
 
     /** Emits the completion time of each history sync with the watch. */
     private val _syncCompleted = MutableSharedFlow<Instant>(replay = 1, extraBufferCapacity = 4)
@@ -321,15 +351,27 @@ class CmfBleManager private constructor(private val context: Context) {
     private var syncIdleJob: Job? = null
     private var lastSyncStartedAt: Instant = Instant.EPOCH
     private var appInForeground = false
+    private var gpsPushJob: Job? = null
+    private var gpsListener: LocationListener? = null
+    private var lastGpsPushMs: Long = 0L
+    private var linkageDataLogCount: Int = 0
+    private var linkageAccumulatedActiveMs: Long = 0L
+    private var linkageActiveSince: Instant? = null
+    private var lastLinkageHrSavedAt: Instant? = null
+    private val linkedWorkoutHrSamples = mutableListOf<HeartRateSample>()
+    private val linkedWorkoutGpsPoints = mutableListOf<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>()
+    @Volatile private var solicitedWatchfaceRefresh = false
 
     // Workout detection
     private var newestWorkoutHr: Instant? = null
+    private var lastCompletedWorkoutEnd: Instant? = null
     private var workoutMarker: TelemetryDecoders.WorkoutStartMarker? = null
     /** When the watch last signalled a workout change while one was running (possible stop). */
     private var endSignalAt: Instant? = null
     /** A sync was asked for while one was running; run another as soon as it finishes. */
     private var resyncRequested = false
     private var signalSyncJob: Job? = null
+    private var linkageDataPollJob: Job? = null
 
     // Scan
     private var scanTimeoutJob: Job? = null
@@ -389,6 +431,10 @@ class CmfBleManager private constructor(private val context: Context) {
         ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
     }
+
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun onAdapterStateChanged(state: Int) {
         when (state) {
@@ -591,6 +637,16 @@ class CmfBleManager private constructor(private val context: Context) {
             val mac = getSavedDeviceMac() ?: return@launch
             if (!hasSavedPairing() || !readBluetoothEnabled() || !hasConnectPermission()) return@launch
             if (connectionJob?.isActive == true || reconnectJob?.isActive == true) return@launch
+            startConnection(mac)
+        }
+    }
+
+    /** Forces an immediate connection attempt to the saved watch (e.g. from notification Connect action). */
+    fun reconnectNow() {
+        scope.launch {
+            val mac = getSavedDeviceMac() ?: return@launch
+            if (!hasSavedPairing() || !readBluetoothEnabled() || !hasConnectPermission()) return@launch
+            reconnectAttempt = 0
             startConnection(mac)
         }
     }
@@ -833,6 +889,16 @@ class CmfBleManager private constructor(private val context: Context) {
         createSystemBondIfNeeded(device)
         _sessionReady.tryEmit(Unit)
         syncNow()
+        scope.launch {
+            delay(800)
+            if (!watchfaceTransferActive && (!watchfaceIdListReceived || reportedFaceIds.isEmpty())) {
+                refreshWatchfaceList(timeoutMs = 3_000)
+            }
+            if (!watchfaceTransferActive && reportedFaceIds.isEmpty()) {
+                delay(2_000)
+                if (!watchfaceTransferActive) refreshWatchfaceList(timeoutMs = 3_000)
+            }
+        }
     }
 
     private suspend fun setDeviceTime() {
@@ -964,6 +1030,9 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun teardown() {
         failAllWaiters()
+        stopPhoneGpsPush()
+        linkageDataPollJob?.cancel()
+        linkageDataPollJob = null
         syncIdleJob?.cancel()
         unregisterBondReceiver()
         bluetoothGatt?.let { gatt ->
@@ -989,6 +1058,7 @@ class CmfBleManager private constructor(private val context: Context) {
         negotiatedMtu = DEFAULT_MTU
         frameAssembler.reset()
         dataFrameAssembler.reset()
+        solicitedWatchfaceRefresh = false
         watchfaceIdListReceived = false
         reportedFaceIds = emptyList()
         rawListedFaceIds = emptyList()
@@ -1121,7 +1191,13 @@ class CmfBleManager private constructor(private val context: Context) {
 
             opcode == OP_MUSIC_INFO_ACK -> Unit
 
-            opcode == OP_WORKOUT_SIGNAL -> onWorkoutSignal()
+            opcode == OP_WORKOUT_SIGNAL -> onWorkoutSignal(payload)
+
+            opcode == OP_SPORT_LINKAGE_RET -> handleSportLinkageRet(payload)
+
+            opcode == OP_SPORT_LINKAGE_GPS_RET -> Unit
+
+            opcode == OP_SPORT_LINKAGE_DATA -> handleSportLinkageData(payload)
 
             cmd1 == 0x0053 && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x0053")
@@ -1132,17 +1208,25 @@ class CmfBleManager private constructor(private val context: Context) {
                 val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x00E0")
                 if (samples.isNotEmpty()) {
                     _heartRateBatches.tryEmit(samples)
-                    val newest = samples.last()
-                    val fresh = Duration.between(newest.timestamp, Instant.now()) < WORKOUT_HR_FRESHNESS
-                    // Old workouts' heart rate arrives in every first sync; only fresh readings mean "live".
-                    if (fresh && (newestWorkoutHr == null || newest.timestamp.isAfter(newestWorkoutHr))) {
-                        newestWorkoutHr = newest.timestamp
+                    val endedCutoff = lastCompletedWorkoutEnd
+                    val liveSamples = if (endedCutoff != null) {
+                        samples.filter { it.timestamp.isAfter(endedCutoff) }
+                    } else {
+                        samples
+                    }
+                    val newest = liveSamples.lastOrNull()
+                    val now = Instant.now()
+                    val fresh = newest != null && Duration.between(newest.timestamp, now) < WORKOUT_HR_FRESHNESS
+                    // Old workouts' heart rate arrives in every sync; only fresh samples after the last
+                    // finished workout mean a session is still running.
+                    if (fresh && (newestWorkoutHr == null || newest!!.timestamp.isAfter(newestWorkoutHr))) {
+                        newestWorkoutHr = newest!!.timestamp
                         _liveWorkoutHeartRate.value = newest.bpm
                         if (_workoutStartedAt.value == null) {
-                            _workoutStartedAt.value = workoutMarker?.startTime ?: samples.first().timestamp
+                            _workoutStartedAt.value = workoutMarker?.startTime ?: liveSamples.first().timestamp
                         }
                     }
-                    evaluateWorkoutState()
+                    evaluateWorkoutState(now)
                 }
             }
 
@@ -1172,6 +1256,11 @@ class CmfBleManager private constructor(private val context: Context) {
 
             (cmd1 == 0x0057 || cmd1 == 0x0160) && cmd2 == 0x0001 -> handleWorkoutSummary(payload, isV3 = cmd1 == 0x0160)
 
+            opcode == OP_WORKOUT_GPS -> {
+                val points = TelemetryDecoders.decodeWorkoutGpsBatch(payload)
+                if (points.isNotEmpty()) _gpsBatches.tryEmit(points)
+            }
+
             opcode == OP_FETCH_ACK_1 -> when (payload.firstOrNull()?.toInt()) {
                 0x01 -> scope.launch { send(OP_FETCH_2, A5) }
                 0x02 -> finishSync()
@@ -1181,15 +1270,30 @@ class CmfBleManager private constructor(private val context: Context) {
             opcode == OP_FETCH_ACK_2 -> Unit // watch reports the range it is about to send
 
             opcode == OP_WATCHFACE_IDS -> handleInstalledWatchfaceIds(payload)
+
+            else -> Log.d(TAG, "Unhandled BLE opcode 0x%04X/0x%04X (len=%d)".format(cmd1, cmd2, payload.size))
         }
     }
 
     private fun handleWorkoutSummary(payload: ByteArray, isV3: Boolean) {
-        TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)?.let { marker ->
+        if (!isV3 && payload.size >= 54) {
+            val hasUnmappedTail = (34..39).any { payload[it] != 0.toByte() } || (42..53).any { payload[it] != 0.toByte() }
+            if (hasUnmappedTail) {
+                Log.i(TAG, "Workout 0x0057 extended tail non-zero len=${payload.size} tail=[${payload.copyOfRange(30, payload.size).joinToString(" ") { "%02X".format(it) }}]")
+            }
+        }
+        val marker = TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)
+        if (marker != null) {
+            val cutoff = lastCompletedWorkoutEnd
+            if (cutoff != null && !marker.startTime.isAfter(cutoff)) {
+                evaluateWorkoutState()
+                return
+            }
             // A marker for the same session again means it is still running.
             if (workoutMarker?.startTime != marker.startTime) Log.i(TAG, "Workout started on watch: ${marker.sport.displayName}")
             workoutMarker = marker
             endSignalAt = null
+            _activeWorkoutSportCode.value = marker.sport.id
             _activeWorkoutType.value = marker.sport.displayName
             _workoutStartedAt.value = marker.startTime
             evaluateWorkoutState()
@@ -1198,12 +1302,21 @@ class CmfBleManager private constructor(private val context: Context) {
         val workouts = TelemetryDecoders.decodeWorkoutSummaryBatch(payload, isV3)
         if (workouts.isEmpty()) return
         _workouts.tryEmit(workouts)
+        val now = Instant.now()
+        val latestSummaryEnd = workouts.maxOf { it.startTime.plusSeconds(it.durationSeconds.toLong()) }
+        val safeCutoff = latestSummaryEnd.plusSeconds(10)
+        if (lastCompletedWorkoutEnd == null || safeCutoff.isAfter(lastCompletedWorkoutEnd)) {
+            lastCompletedWorkoutEnd = safeCutoff
+        }
         val started = _workoutStartedAt.value ?: workoutMarker?.startTime
         // The finished summary of the running session: it's over.
-        val finished = started != null &&
-            workouts.any { Duration.between(it.startTime, started).abs() < Duration.ofMinutes(2) }
+        val finished = (started != null && workouts.any {
+            Duration.between(it.startTime, started).abs() < Duration.ofMinutes(5) ||
+                it.startTime.plusSeconds(it.durationSeconds.toLong()).isAfter(started)
+        }) || (_isWorkoutActive.value && !_isWorkoutLinked.value &&
+            Duration.between(latestSummaryEnd, now).abs() < Duration.ofMinutes(2))
         if (finished) endWorkout("summary received")
-        evaluateWorkoutState()
+        evaluateWorkoutState(now)
     }
 
     /**
@@ -1211,7 +1324,10 @@ class CmfBleManager private constructor(private val context: Context) {
      * away so a start shows up in seconds rather than at the next scheduled sync; if one was
      * running, remember the time so it can end if nothing confirms it's still going.
      */
-    private fun onWorkoutSignal() {
+    private fun onWorkoutSignal(payload: ByteArray) {
+        val sigByte = payload.firstOrNull()?.toInt()?.and(0xFF)
+        if (sigByte != null) Log.i(TAG, "Watch 0xA06A signal byte=0x%02X".format(sigByte))
+        triggerPhoneGpsPush()
         if (_isWorkoutActive.value) endSignalAt = Instant.now()
         signalSyncJob?.cancel()
         signalSyncJob = scope.launch {
@@ -1224,14 +1340,321 @@ class CmfBleManager private constructor(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun triggerPhoneGpsPush() {
+        if (!hasLocationPermission()) {
+            Log.i(TAG, "Watch requested GPS (0xA06A), but phone location permission is not granted.")
+            return
+        }
+        if (sessionKey == null || cmdWriteChar == null) return
+        val lm = context.getSystemService(LocationManager::class.java) ?: return
+
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+        }
+        val bestLast = providers.mapNotNull { p ->
+            runCatching { lm.getLastKnownLocation(p) }.getOrNull()
+        }.filter {
+            System.currentTimeMillis() - it.time <= 120_000L && (it.latitude != 0.0 || it.longitude != 0.0)
+        }.maxByOrNull { it.time }
+
+        if (bestLast != null) {
+            pushLocationToWatch(bestLast)
+        }
+
+        if (gpsListener == null) {
+            val listener = LocationListener { loc -> pushLocationToWatch(loc) }
+            gpsListener = listener
+            Handler(Looper.getMainLooper()).post {
+                providers.forEach { p ->
+                    runCatching {
+                        if (lm.isProviderEnabled(p)) {
+                            lm.requestLocationUpdates(p, 1_000L, 0f, listener, Looper.getMainLooper())
+                        }
+                    }
+                }
+            }
+        }
+
+        gpsPushJob?.cancel()
+        gpsPushJob = scope.launch {
+            delay(30_000L)
+            if (!_isWorkoutActive.value) stopPhoneGpsPush()
+        }
+    }
+
+    private fun pushLocationToWatch(loc: Location) {
+        if (loc.latitude == 0.0 && loc.longitude == 0.0) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastGpsPushMs < 850L) return
+        lastGpsPushMs = nowMs
+        val epochSec = (loc.time / 1000L).takeIf { it > 1_600_000_000L } ?: Instant.now().epochSecond
+        val linkedSport = _activeWorkoutSportCode.value?.let { CmfSport.fromId(it) }
+        val sendLinkageGps = _isWorkoutActive.value && _isWorkoutLinked.value &&
+            (linkedSport?.isGpsEnabled == true || _activeWorkoutSportCode.value != null)
+        scope.launch {
+            if (sendLinkageGps && !_isWorkoutPaused.value) {
+                val pt = com.cmfwatch.companion.domain.models.WorkoutGpsPoint(
+                    timestamp = Instant.ofEpochSecond(epochSec),
+                    latitude = loc.latitude,
+                    longitude = loc.longitude
+                )
+                linkedWorkoutGpsPoints.add(pt)
+                _gpsBatches.tryEmit(listOf(pt))
+            }
+            send(WatchCommands.GPS_PUSH, WatchCommands.gpsPush(epochSec, loc.longitude, loc.latitude))
+            if (sendLinkageGps) {
+                send(
+                    WatchCommands.SPORT_LINKAGE_GPS,
+                    WatchCommands.sportLinkageGps(
+                        epochSeconds = epochSec,
+                        longitude = loc.longitude,
+                        latitude = loc.latitude,
+                        speedCmPerSec = if (loc.hasSpeed()) Math.round(loc.speed * 100f) else 0,
+                        altitudeMeters = if (loc.hasAltitude()) Math.round(loc.altitude).toInt() else 0,
+                        bearingDeg = if (loc.hasBearing()) Math.round(loc.bearing) else 0
+                    )
+                )
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopPhoneGpsPush() {
+        gpsPushJob?.cancel()
+        gpsPushJob = null
+        val listener = gpsListener ?: return
+        gpsListener = null
+        val lm = context.getSystemService(LocationManager::class.java) ?: return
+        Handler(Looper.getMainLooper()).post {
+            runCatching { lm.removeUpdates(listener) }
+        }
+    }
+
+    private fun pauseLinkageTimer(now: Instant = Instant.now()) {
+        if (_isWorkoutPaused.value) return
+        linkageActiveSince?.let { since ->
+            linkageAccumulatedActiveMs += Duration.between(since, now).toMillis().coerceAtLeast(0L)
+        }
+        linkageActiveSince = null
+        _isWorkoutPaused.value = true
+    }
+
+    private fun resumeLinkageTimer(now: Instant = Instant.now()) {
+        if (!_isWorkoutPaused.value && linkageActiveSince != null) return
+        linkageActiveSince = now
+        _isWorkoutPaused.value = false
+    }
+
+    /** Active workout duration in seconds, freezing cleanly while paused on watch or phone. */
+    fun currentWorkoutActiveSeconds(now: Instant = Instant.now()): Int {
+        if (!_isWorkoutActive.value) return 0
+        if (_isWorkoutLinked.value) {
+            val runningMs = linkageActiveSince?.let { Duration.between(it, now).toMillis().coerceAtLeast(0L) } ?: 0L
+            return ((linkageAccumulatedActiveMs + runningMs) / 1000L).toInt().coerceAtLeast(0)
+        }
+        val started = _workoutStartedAt.value ?: return 0
+        return Duration.between(started, now).seconds.coerceAtLeast(0L).toInt()
+    }
+
+    private fun handleSportLinkageRet(payload: ByteArray) {
+        val hex = payload.joinToString("") { "%02x".format(it) }
+        if (payload.size < 3) {
+            Log.i(TAG, "Watch 0xA076 len=${payload.size} hex=$hex")
+            return
+        }
+        val who = payload[0].toInt() and 0xFF
+        val sportCode = payload[1].toInt() and 0xFF
+        val action = payload[2].toInt() and 0xFF
+        val baseAction = action and 0x7F
+        Log.i(TAG, "Watch 0xA076 linkage ret: who=$who sport=$sportCode action=$action hex=$hex")
+
+        if (who == 0) {
+            val ack = when (baseAction) {
+                1 -> 0x82
+                2, 4 -> 0x82
+                3 -> 0x83
+                else -> 0x80
+            }
+            scope.launch {
+                send(WatchCommands.SPORT_LINKAGE_SET, WatchCommands.sportLinkageControl(sportCode, ack, initiator = 2))
+            }
+        }
+
+        val now = Instant.now()
+        val sport = CmfSport.fromId(sportCode)
+        when {
+            action == 0x80 || baseAction == WatchCommands.LinkageAction.STOP -> {
+                endWorkout("watch linkage stopped")
+                scope.launch {
+                    delay(1_500)
+                    requestSync()
+                }
+            }
+            baseAction == WatchCommands.LinkageAction.PAUSE -> {
+                _isWorkoutLinked.value = true
+                pauseLinkageTimer(now)
+                newestWorkoutHr = now
+            }
+            baseAction == WatchCommands.LinkageAction.PREPARE ||
+                baseAction == WatchCommands.LinkageAction.START ||
+                baseAction == WatchCommands.LinkageAction.RESUME -> {
+                val activeSport = sportCode.takeIf { it > 0 } ?: _activeWorkoutSportCode.value
+                _activeWorkoutSportCode.value = activeSport
+                if (sport != CmfSport.UNKNOWN) _activeWorkoutType.value = sport.displayName
+                if (_workoutStartedAt.value == null) _workoutStartedAt.value = now
+                _isWorkoutLinked.value = true
+                resumeLinkageTimer(now)
+                newestWorkoutHr = now
+                _isWorkoutActive.value = true
+                if (sport.isGpsEnabled) triggerPhoneGpsPush()
+            }
+        }
+    }
+
+    private fun ensureLinkageDataPolling() {
+        if (linkageDataPollJob?.isActive == true) return
+        linkageDataPollJob = scope.launch {
+            while (scope.isActive && _isWorkoutActive.value) {
+                val ready = _connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                    _connectionState.value == DeviceConnectionState.SYNCING
+                if (ready && !watchfaceTransferActive && !_isWorkoutLinked.value) {
+                    send(WatchCommands.SPORT_LINKAGE_DATA_GET, WatchCommands.sportLinkageDataQuery())
+                }
+                delay(2_000)
+            }
+        }
+    }
+
+    private fun handleSportLinkageData(payload: ByteArray) {
+        val now = Instant.now()
+        val isLinked = _isWorkoutLinked.value
+        if (isLinked || _isWorkoutActive.value) {
+            if (linkageDataLogCount < 3 || linkageDataLogCount % 15 == 0) {
+                Log.i(TAG, "Watch 0xA078 len=${payload.size} hex=${payload.joinToString("") { "%02x".format(it) }}")
+            }
+            linkageDataLogCount++
+        }
+        if (!isLinked && !_isWorkoutActive.value) return
+        // Only linkage-streamed packets drive active freshness; polled 0x9078 updates metrics
+        // for watch-started workouts without preventing `0x00E0` / `0x0057` end detection.
+        if (isLinked) newestWorkoutHr = now
+        val decoded = TelemetryDecoders.decodeSportLinkageData(payload)
+        if (decoded != null) {
+            decoded.hr?.let { bpm ->
+                _liveWorkoutHeartRate.value = bpm
+                if (isLinked) {
+                    val sample = HeartRateSample(timestamp = now, bpm = bpm, opcode = "0xA078")
+                    linkedWorkoutHrSamples.add(sample)
+                    val lastSaved = lastLinkageHrSavedAt
+                    if (lastSaved == null || Duration.between(lastSaved, now).seconds >= 5) {
+                        lastLinkageHrSavedAt = now
+                        _heartRateBatches.tryEmit(listOf(sample))
+                    }
+                }
+            }
+            decoded.caloriesKcal?.let { kcal ->
+                _liveWorkoutCalories.value = maxOf(_liveWorkoutCalories.value ?: 0, kcal)
+            }
+            decoded.steps?.let { steps ->
+                _liveWorkoutSteps.value = maxOf(_liveWorkoutSteps.value ?: 0, steps)
+            }
+            decoded.distanceMeters?.let { dist ->
+                _liveWorkoutDistanceMeters.value = maxOf(_liveWorkoutDistanceMeters.value ?: 0, dist)
+            }
+        }
+        if (isLinked && !_isWorkoutActive.value) {
+            if (_workoutStartedAt.value == null) _workoutStartedAt.value = now
+            if (linkageActiveSince == null && !_isWorkoutPaused.value) linkageActiveSince = now
+            _isWorkoutActive.value = true
+        }
+    }
+
+    private fun computeGpsTrackDistanceMeters(points: List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>): Float {
+        if (points.size < 2) return 0f
+        var sum = 0.0
+        val res = FloatArray(1)
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            Location.distanceBetween(a.latitude, a.longitude, b.latitude, b.longitude, res)
+            if (res[0] in 0.5f..500f) sum += res[0]
+        }
+        return sum.toFloat()
+    }
+
+    private fun persistLinkedWorkoutIfNeeded(now: Instant = Instant.now()) {
+        if (!_isWorkoutLinked.value) return
+        val started = _workoutStartedAt.value ?: return
+        val durSec = currentWorkoutActiveSeconds(now)
+        if (durSec < 5) return
+        if (linkedWorkoutHrSamples.isNotEmpty()) {
+            _heartRateBatches.tryEmit(linkedWorkoutHrSamples.toList())
+        }
+        val sportCode = _activeWorkoutSportCode.value ?: -1
+        val sport = if (sportCode >= 0) CmfSport.fromId(sportCode) else CmfSport.fromName(_activeWorkoutType.value)
+        val rawWatchMeters = (_liveWorkoutDistanceMeters.value ?: 0).toFloat()
+        val gpsTrackMeters = computeGpsTrackDistanceMeters(linkedWorkoutGpsPoints)
+        val distKm = if (sport.tracksDistance) {
+            val bestMeters = if (rawWatchMeters > 0f) rawWatchMeters else gpsTrackMeters
+            (bestMeters / 1000f).coerceAtLeast(0f)
+        } else 0f
+        val avgHr = linkedWorkoutHrSamples.takeIf { it.isNotEmpty() }?.map { it.bpm }?.average()?.toInt() ?: 0
+        val maxHr = linkedWorkoutHrSamples.maxOfOrNull { it.bpm } ?: 0
+        val avgPace = if (sport.tracksDistance && distKm >= 0.05f) (durSec / distKm).toInt() else 0
+        val hasGps = linkedWorkoutGpsPoints.size >= 2
+        if (linkedWorkoutGpsPoints.isNotEmpty()) {
+            _gpsBatches.tryEmit(linkedWorkoutGpsPoints.toList())
+        }
+        val record = SavedWorkout(
+            type = _activeWorkoutType.value.takeIf { it.isNotBlank() && it != CmfSport.UNKNOWN.displayName } ?: sport.displayName,
+            startTime = started,
+            durationMinutes = ((durSec + 30) / 60).coerceAtLeast(1),
+            distanceKm = distKm,
+            caloriesKcal = _liveWorkoutCalories.value ?: 0,
+            avgHr = avgHr,
+            maxHr = maxHr,
+            avgPaceSec = avgPace,
+            durationSeconds = durSec,
+            sportCode = sportCode,
+            hasGps = hasGps
+        )
+        _workouts.tryEmit(listOf(record))
+        Log.i(TAG, "Saved phone-linked workout: ${record.type} ${durSec}s ${record.caloriesKcal}kcal ${distKm}km hasGps=$hasGps")
+    }
+
     private fun endWorkout(reason: String) {
-        if (_isWorkoutActive.value) Log.i(TAG, "Workout on watch ended ($reason).")
+        val now = Instant.now()
+        if (_isWorkoutActive.value) {
+            Log.i(TAG, "Workout on watch ended ($reason).")
+            persistLinkedWorkoutIfNeeded(now)
+            val cutoff = maxOf(lastCompletedWorkoutEnd ?: Instant.MIN, now)
+            lastCompletedWorkoutEnd = cutoff
+        }
+        linkageDataPollJob?.cancel()
+        linkageDataPollJob = null
+        stopPhoneGpsPush()
         workoutMarker = null
         newestWorkoutHr = null
         endSignalAt = null
+        linkageDataLogCount = 0
+        linkageAccumulatedActiveMs = 0L
+        linkageActiveSince = null
+        lastLinkageHrSavedAt = null
+        linkedWorkoutHrSamples.clear()
+        linkedWorkoutGpsPoints.clear()
+        _activeWorkoutSportCode.value = null
+        _activeWorkoutType.value = CmfSport.UNKNOWN.displayName
+        _isWorkoutLinked.value = false
+        _isWorkoutPaused.value = false
         _isWorkoutActive.value = false
         _workoutStartedAt.value = null
         _liveWorkoutHeartRate.value = null
+        _liveWorkoutCalories.value = null
+        _liveWorkoutDistanceMeters.value = null
+        _liveWorkoutSteps.value = null
     }
 
     private fun evaluateWorkoutState(now: Instant = Instant.now()) {
@@ -1243,8 +1666,10 @@ class CmfBleManager private constructor(private val context: Context) {
         val hr = newestWorkoutHr
         val hrFresh = hr != null && Duration.between(hr, now) < WORKOUT_HR_FRESHNESS
         val signal = endSignalAt
-        // Stopped: the watch signalled a change and no workout heart rate came after it.
-        if (signal != null && Duration.between(signal, now) >= WORKOUT_END_GRACE && (hr == null || !hr.isAfter(signal))) {
+        // Stopped: the watch signalled a change and no new workout HR arrived well after it.
+        if (signal != null && Duration.between(signal, now) >= WORKOUT_END_GRACE &&
+            (hr == null || !hr.isAfter(signal.plusSeconds(10)))
+        ) {
             endWorkout("no activity after stop signal")
             return
         }
@@ -1254,6 +1679,9 @@ class CmfBleManager private constructor(private val context: Context) {
             return
         }
         _isWorkoutActive.value = active
+        if (active && !_isWorkoutLinked.value) {
+            ensureLinkageDataPolling()
+        }
     }
 
     // ------------------------------------------------------------------------------------
@@ -1337,6 +1765,84 @@ class CmfBleManager private constructor(private val context: Context) {
             val ok = _connectionState.value.let {
                 it == DeviceConnectionState.CONNECTED_PAIRED || it == DeviceConnectionState.SYNCING
             } && send(OP_FIND_WATCH, ByteArray(0))
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /** Starts a linked workout on the watch (`0xFFFF / 0x9076`) and begins phone GPS streaming when GPS-enabled. */
+    fun startWatchWorkout(sport: CmfSport, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ready = _connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                _connectionState.value == DeviceConnectionState.SYNCING
+            if (!ready || _isWorkoutActive.value) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launch
+            }
+            val prepOk = send(
+                WatchCommands.SPORT_LINKAGE_SET,
+                WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.PREPARE)
+            )
+            delay(60)
+            val startOk = send(
+                WatchCommands.SPORT_LINKAGE_SET,
+                WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.START)
+            )
+            val ok = prepOk && startOk
+            if (ok) {
+                val now = Instant.now()
+                _activeWorkoutSportCode.value = sport.id
+                _activeWorkoutType.value = sport.displayName
+                _workoutStartedAt.value = now
+                linkageAccumulatedActiveMs = 0L
+                linkageActiveSince = now
+                lastLinkageHrSavedAt = null
+                linkedWorkoutHrSamples.clear()
+                linkedWorkoutGpsPoints.clear()
+                _liveWorkoutCalories.value = 0
+                _liveWorkoutDistanceMeters.value = 0
+                _liveWorkoutSteps.value = 0
+                _isWorkoutLinked.value = true
+                _isWorkoutPaused.value = false
+                newestWorkoutHr = now
+                linkageDataLogCount = 0
+                _isWorkoutActive.value = true
+                if (sport.isGpsEnabled) triggerPhoneGpsPush()
+            }
+            withContext(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /** Pauses, resumes, or stops an active phone-linked workout on the watch (`0xFFFF / 0x9076`). */
+    fun controlWatchWorkout(action: Int, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ready = (_connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                _connectionState.value == DeviceConnectionState.SYNCING) &&
+                _isWorkoutActive.value && _isWorkoutLinked.value
+            if (!ready) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launch
+            }
+            val code = _activeWorkoutSportCode.value
+                ?: CmfSport.entries.firstOrNull { it.displayName == _activeWorkoutType.value }?.id
+                ?: CmfSport.OUTDOOR_WALK.id
+            val ok = send(
+                WatchCommands.SPORT_LINKAGE_SET,
+                WatchCommands.sportLinkageControl(code, action)
+            )
+            if (ok) {
+                val now = Instant.now()
+                when (action) {
+                    WatchCommands.LinkageAction.PAUSE -> pauseLinkageTimer(now)
+                    WatchCommands.LinkageAction.RESUME -> resumeLinkageTimer(now)
+                    WatchCommands.LinkageAction.STOP -> {
+                        endWorkout("stopped from phone")
+                        scope.launch {
+                            delay(1_500)
+                            requestSync()
+                        }
+                    }
+                }
+            }
             withContext(Dispatchers.Main) { onResult(ok) }
         }
     }
@@ -1430,6 +1936,19 @@ class CmfBleManager private constructor(private val context: Context) {
     private fun handleInstalledWatchfaceIds(payload: ByteArray) {
         wfListEvents.trySend(payload)
         val parsed = WatchfaceInventory.parse(payload) ?: return
+        // Watch Pro 2 sometimes emits an unsolicited empty `01 00 00 07` handshake frame right
+        // after auth before its dial inventory is ready. Do not overwrite/wipe saved dials on
+        // that transient frame; instead schedule a solicited `0x9055` read if one isn't in flight.
+        if (parsed.totalCount == 0 && parsed.ids.isEmpty() && !solicitedWatchfaceRefresh) {
+            Log.i(TAG, "Watch faces transient empty push (header ${payload.copyOfRange(0, 4).joinToString(" ") { "%02x".format(it) }}) — requesting list")
+            scope.launch {
+                delay(600)
+                if (!watchfaceTransferActive && !solicitedWatchfaceRefresh && reportedFaceIds.isEmpty()) {
+                    refreshWatchfaceList(timeoutMs = 3_000)
+                }
+            }
+            return
+        }
         reportedFaceIds = parsed.ids
         rawListedFaceIds = parsed.rawIds
         activeSlotIndex = parsed.activeIndex
@@ -1795,20 +2314,35 @@ class CmfBleManager private constructor(private val context: Context) {
         }
     }
 
+    fun refreshWatchfaces() {
+        scope.launch {
+            val ready = _connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                _connectionState.value == DeviceConnectionState.SYNCING
+            if (ready && !watchfaceTransferActive) {
+                refreshWatchfaceList(timeoutMs = 4_000)
+            }
+        }
+    }
+
     /** Requests a fresh `0xA055` dial list from the watch (`StockSession.installedDials`). */
     private suspend fun refreshWatchfaceList(timeoutMs: Long = 4_000): Boolean {
         while (wfListEvents.tryReceive().isSuccess) Unit
-        if (!send(OP_WATCHFACE_LIST, byteArrayOf(0x00))) return false
-        return runCatching {
-            withTimeout(timeoutMs) {
-                while (true) {
-                    val p = wfListEvents.receive()
-                    if (p.size >= 4) return@withTimeout true
+        solicitedWatchfaceRefresh = true
+        return try {
+            if (!send(OP_WATCHFACE_LIST, byteArrayOf(0x00))) return false
+            runCatching {
+                withTimeout(timeoutMs) {
+                    while (true) {
+                        val p = wfListEvents.receive()
+                        if (p.size >= 4) return@withTimeout true
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    false
                 }
-                @Suppress("UNREACHABLE_CODE")
-                false
-            }
-        }.getOrDefault(false)
+            }.getOrDefault(false)
+        } finally {
+            solicitedWatchfaceRefresh = false
+        }
     }
 
     /**

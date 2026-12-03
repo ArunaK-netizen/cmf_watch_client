@@ -4,7 +4,10 @@ import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepSession
 import com.cmfwatch.companion.domain.models.SleepStage
 import java.time.Duration
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -103,14 +106,61 @@ object SleepAnalytics {
     }
 
     /**
-     * Chronological, de-duplicated nights (oldest first). Sessions with a non-positive
+     * Chronological, de-duplicated nights (oldest wake-up first). Sessions with a non-positive
      * window or no sleep are dropped since they cannot be rendered meaningfully.
      */
     fun orderedNights(sessions: List<SleepSession>): List<SleepSession> =
         sessions
             .filter { it.endTime.isAfter(it.startTime) && it.totalSleepMinutes > 0 }
             .distinctBy { it.startTime }
-            .sortedBy { it.startTime }
+            .sortedBy { it.endTime }
+
+    /** Latest valid sleep session regardless of calendar date. */
+    fun latestNight(sessions: List<SleepSession>): SleepSession? =
+        orderedNights(sessions).lastOrNull()
+
+    /** Latest valid sleep session whose wake-up date equals [date] in [zone]. */
+    fun sessionForWakeDate(
+        sessions: List<SleepSession>,
+        date: LocalDate,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): SleepSession? = orderedNights(sessions)
+        .filter { it.endTime.atZone(zone).toLocalDate() == date }
+        .maxWithOrNull(compareBy<SleepSession> { it.endTime }.thenBy { it.totalSleepMinutes })
+
+    /** Latest valid sleep session whose wake-up date is on or after [sinceDate]. */
+    fun latestNightSince(
+        sessions: List<SleepSession>,
+        sinceDate: LocalDate,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): SleepSession? = orderedNights(sessions)
+        .lastOrNull { !it.endTime.atZone(zone).toLocalDate().isBefore(sinceDate) }
+
+    fun shortNightLabel(
+        night: SleepSession,
+        today: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val wakeDate = night.endTime.atZone(zone).toLocalDate()
+        return when (wakeDate) {
+            today -> "Today"
+            today.minusDays(1) -> "Yesterday"
+            else -> wakeDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
+        }
+    }
+
+    fun relativeNightLabel(
+        night: SleepSession,
+        today: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val wakeDate = night.endTime.atZone(zone).toLocalDate()
+        return when (wakeDate) {
+            today -> "Last night · Today"
+            today.minusDays(1) -> "Yesterday · " + wakeDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+            else -> wakeDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))
+        }
+    }
 
     fun trend(nights: List<SleepSession>, zone: ZoneId = ZoneId.systemDefault()): Trend {
         if (nights.isEmpty()) return Trend(0, null, null, null)

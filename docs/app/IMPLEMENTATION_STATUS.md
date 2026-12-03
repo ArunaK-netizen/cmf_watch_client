@@ -10,6 +10,8 @@ This status snapshot predates some app features now present in the source. In pa
 
 Protocol facts come from Gadgetbridge's CMF Watch Pro driver (byte formats only; this is an
 independent implementation) and from traffic logged on the watch.
+For goals, a successful BLE write callback confirms transport only; this app has no
+application-level acknowledgement or read-back to prove the watch applied them.
 
 ## Connection
 
@@ -43,7 +45,7 @@ independent implementation) and from traffic logged on the watch.
 | Raise to wake | 0x0062/0x0001 | Verified (acked) |
 | Move reminder | 0x0060/0x0001 | Verified (acked) |
 | Water reminder | 0x0061/0x0001 | Verified (acked) |
-| Goals | 0x005E/0x0001 | Verified (acked) |
+| Goals | 0x005E/0x0001 | Built (BLE write only; application not confirmed) |
 | Alarms | 0x0063/0x0001 | Verified (acked) |
 | Music info | 0xFFFF/0x905C | Verified (acked) |
 | Notifications and incoming calls | 0x0065/0x0001 | Built |

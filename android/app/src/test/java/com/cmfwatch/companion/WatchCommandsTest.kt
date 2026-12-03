@@ -233,4 +233,35 @@ class WatchCommandsTest {
         assertEquals("0101" + "0301" + "%08x".format(1_760_000_000) + "00150507" + hex("Standup".toByteArray()), hex(payload))
         assertEquals("0100", hex(WatchCommands.taskReminders(emptyList())))
     }
+
+    @Test
+    fun gpsPushEncodes16ByteBigEndianWithLongitudeFirst() {
+        assertEquals(0xFFFF to 0x906A, WatchCommands.GPS_PUSH)
+        val p = WatchCommands.gpsPush(epochSeconds = 1_764_000_000L, longitude = 77.5945627, latitude = 12.9715987)
+        assertEquals(16, p.size)
+        // ts=0x69248100, lon=775945627 (0x2E3FFD9B), lat=129715987 (0x07BB4F13), pad=00000000
+        assertEquals("69248100" + "2e3ffd9b" + "07bb4f13" + "00000000", hex(p))
+    }
+
+    @Test
+    fun sportLinkageCommandsEncodeExpectedLayouts() {
+        assertEquals(0xFFFF to 0x9076, WatchCommands.SPORT_LINKAGE_SET)
+        assertEquals(0xFFFF to 0x9077, WatchCommands.SPORT_LINKAGE_GPS)
+        assertEquals(0xFFFF to 0x9078, WatchCommands.SPORT_LINKAGE_DATA_GET)
+        assertEquals("00", hex(WatchCommands.sportLinkageQuery()))
+        assertEquals("00", hex(WatchCommands.sportLinkageDataQuery()))
+        assertEquals("010102", hex(WatchCommands.sportLinkageControl(1, WatchCommands.LinkageAction.START)))
+        assertEquals("010205", hex(WatchCommands.sportLinkageControl(2, WatchCommands.LinkageAction.STOP)))
+
+        val gps = WatchCommands.sportLinkageGps(
+            epochSeconds = 1_764_000_000L,
+            longitude = 77.5945627,
+            latitude = 12.9715987,
+            speedCmPerSec = 150,
+            altitudeMeters = 920,
+            bearingDeg = 180
+        )
+        assertEquals(24, gps.size)
+        assertEquals("69248100" + "2e3ffd9b" + "07bb4f13" + "00000096" + "00000398" + "000000b4", hex(gps))
+    }
 }

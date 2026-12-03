@@ -31,6 +31,10 @@ object WatchCommands {
     val WORLD_CLOCK_DST = 0xFFFF to 0x9083
     val FEMALE_CYCLE = 0xFFFF to 0x9071
     val TASK_REMINDER = 0xFFFF to 0x9072
+    val GPS_PUSH = 0xFFFF to 0x906A
+    val SPORT_LINKAGE_SET = 0xFFFF to 0x9076
+    val SPORT_LINKAGE_GPS = 0xFFFF to 0x9077
+    val SPORT_LINKAGE_DATA_GET = 0xFFFF to 0x9078
 
     // --------------------------------------------------------------------------------------
     // Notifications
@@ -531,6 +535,64 @@ object WatchCommands {
         }
         return buf.array()
     }
+
+    // --------------------------------------------------------------------------------------
+    // Connected GPS Push (0xFFFF / 0x906A & 0xFFFF / 0x9077)
+    // Layout prefix: epoch_s u32 BE || lon_1e7 i32 BE || lat_1e7 i32 BE
+    // --------------------------------------------------------------------------------------
+
+    private fun allocateCoordBuffer(size: Int, epochSeconds: Long, longitude: Double, latitude: Double): ByteBuffer =
+        ByteBuffer.allocate(size).order(ByteOrder.BIG_ENDIAN)
+            .putInt((epochSeconds and 0xFFFFFFFFL).toInt())
+            .putInt(Math.round(longitude * 1e7).toInt())
+            .putInt(Math.round(latitude * 1e7).toInt())
+
+    fun gpsPush(epochSeconds: Long, longitude: Double, latitude: Double): ByteArray =
+        allocateCoordBuffer(16, epochSeconds, longitude, latitude)
+            .putInt(0)
+            .array()
+
+    fun sportLinkageGps(
+        epochSeconds: Long,
+        longitude: Double,
+        latitude: Double,
+        speedCmPerSec: Int = 0,
+        altitudeMeters: Int = 0,
+        bearingDeg: Int = 0
+    ): ByteArray =
+        allocateCoordBuffer(24, epochSeconds, longitude, latitude)
+            .putInt(speedCmPerSec)
+            .putInt(altitudeMeters)
+            .putInt(bearingDeg)
+            .array()
+
+    // --------------------------------------------------------------------------------------
+    // Phone-triggered Workout Linkage (0xFFFF / 0x9076)
+    // --------------------------------------------------------------------------------------
+
+    object LinkageAction {
+        const val PREPARE = 1
+        const val START = 2
+        const val PAUSE = 3
+        const val RESUME = 4
+        const val STOP = 5
+    }
+
+    /** Queries the active movement-linkage state (`[0x00]`). */
+    fun sportLinkageQuery(): ByteArray = byteArrayOf(0x00)
+
+    /** Queries the watch's live workout metrics (`0xFFFF / 0x9078`, replies with `0xA078`). */
+    fun sportLinkageDataQuery(): ByteArray = byteArrayOf(0x00)
+
+    /**
+     * Controls a linked workout on the watch: `[initiator, sportCode, action]`.
+     * `initiator = 1` for phone-initiated actions; `2` when acknowledging watch events.
+     */
+    fun sportLinkageControl(sportCode: Int, action: Int, initiator: Int = 1): ByteArray = byteArrayOf(
+        initiator.coerceIn(0, 255).toByte(),
+        sportCode.coerceIn(0, 255).toByte(),
+        action.coerceIn(0, 255).toByte()
+    )
 
     // --------------------------------------------------------------------------------------
 

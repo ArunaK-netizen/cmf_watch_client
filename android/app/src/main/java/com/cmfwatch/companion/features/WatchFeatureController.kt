@@ -65,16 +65,22 @@ class WatchFeatureController private constructor(context: Context) {
 
     private suspend fun send(op: Pair<Int, Int>, payload: ByteArray, what: String): Boolean = sendLock.withLock {
         val ok = ble.sendToWatch(op, payload)
-        if (!ok) Log.i(TAG, "Not sent ($what): watch not connected")
+        if (!ok) Log.w(TAG, "Could not send ($what): no active session, GATT write failed, or watchface transfer active")
         ok
     }
 
     /** Runs [block] and reports the outcome on the main thread. */
-    private fun launchSend(onResult: (Boolean) -> Unit, block: suspend () -> Boolean) {
+    private fun launchSend(
+        onResult: (Boolean) -> Unit,
+        scheduleBackup: Boolean = true,
+        block: suspend () -> Boolean
+    ) {
         scope.launch {
             val ok = runCatching { block() }.getOrDefault(false)
-            com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
-                .scheduleAutoBackup(minIntervalMs = 30_000L)
+            if (scheduleBackup) {
+                com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
+                    .scheduleAutoBackup(minIntervalMs = 30_000L)
+            }
             withContext(Dispatchers.Main) { onResult(ok) }
         }
     }
@@ -193,8 +199,10 @@ class WatchFeatureController private constructor(context: Context) {
     }
 
     /** Call after the user edits goals in the app. */
-    fun onGoalsChanged() {
-        if (store.settings.value.syncGoals) scope.launch { pushGoals() }
+    fun onGoalsChanged(onResult: (Boolean) -> Unit = {}) {
+        launchSend(onResult, scheduleBackup = false) {
+            store.settings.value.syncGoals && pushGoals()
+        }
     }
 
     fun saveAlarms(list: List<WatchAlarm>, onResult: (Boolean) -> Unit = {}) {

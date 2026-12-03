@@ -12,8 +12,9 @@ Payload consists of N x 32-byte records:
 - `offset 0..4`: `timestamp` (uint32 LE, epoch seconds)
 - `offset 4..8`: `steps` (uint32 LE)
 - `offset 8..12`: `distance` (uint32 LE, meters)
-- `offset 12..16`: `calories` (uint32 LE, gram-calories). *Divide by 1000 for kcal.*
-- `offset 16..32`: Reserved / padding (16 bytes, zero)
+- `offset 12..16`: `calories` (uint32 LE, gram-calories on documented revisions, or whole `kcal` on Watch Pro 2 hardware).
+- `offset 16..20`: `stand_hours` (uint32 LE, cumulative daily stand count verified on Watch Pro 2 hardware)
+- `offset 20..32`: Reserved / padding (12 bytes, zero)
 
 ### 1.2 Heart Rate — `HEART_RATE_MANUAL_AUTO` (`0053 0001`) & `HEART_RATE_WORKOUT` (`00E0 0001`)
 Payload consists of N x 8-byte records:
@@ -61,3 +62,14 @@ Payload consists of N x 12-byte records:
 - `offset 0..4`: `timestamp` (int32 LE, epoch seconds)
 - `offset 4..8`: `longitude` (int32 LE, deg x 10^7). *Longitude is first.*
 - `offset 8..12`: `latitude` (int32 LE, deg x 10^7)
+
+### 1.8 Workout Summary — `WORKOUT_SUMMARY` (`0057 0001`)
+54-byte Watch Pro 2 summary record (observed on hardware):
+- `offset 0..4`: `start` (uint32 LE, epoch seconds)
+- `offset 4..6`: `duration_s` (uint16 LE, seconds)
+- `offset 6`: `sport_code` (uint8)
+- `offset 7`: `avg_hr` (uint8, bpm)
+- `offset 8..12`: `calories_kcal` (uint32 LE)
+- `offset 12..16`: `distance_m` (uint32 LE, for distance-tracking sports)
+- `offset 26..30`: `end` (uint32 LE, epoch seconds)
+- `offset 30`: `has_gps` (uint8)

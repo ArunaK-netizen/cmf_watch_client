@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -39,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.backup.BackupSyncPolicy
 import com.cmfwatch.companion.backup.DriveActionState
 import com.cmfwatch.companion.backup.DriveAuthOutcome
 import com.cmfwatch.companion.backup.GoogleDriveBackupManager
@@ -87,10 +90,18 @@ fun AccountBackupPopup(
     val manager = remember(context) { GoogleDriveBackupManager.getInstance(context) }
     val account by manager.account.collectAsState()
     val autoBackupEnabled by manager.autoBackupEnabled.collectAsState()
+    val revisions by manager.revisions.collectAsState()
     val actionState by manager.actionState.collectAsState()
     val scope = rememberCoroutineScope()
     var pendingOp by remember { mutableStateOf(PendingDriveOp.SIGN_IN_ONLY) }
+    var pendingRevisionId by remember { mutableStateOf<String?>(null) }
     var showSetupHelp by remember { mutableStateOf(false) }
+
+    LaunchedEffect(account?.email) {
+        if (account != null && activity != null) {
+            manager.loadRevisionsIfSignedIn(activity)
+        }
+    }
 
     val resolutionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -98,7 +109,7 @@ fun AccountBackupPopup(
         if (activity == null) return@rememberLauncherForActivityResult
         scope.launch {
             if (pendingOp == PendingDriveOp.SIGN_IN_ONLY) {
-                val outcome = manager.completeSignInAndAutoRestoreIfEmpty(activity, result.data, onDataRestored)
+                val outcome = manager.completeSignInAndAutoRestore(activity, result.data, onDataRestored)
                 if (outcome is DriveAuthOutcome.Error) {
                     if (outcome.needsOAuthSetup) showSetupHelp = true
                     Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
@@ -110,7 +121,7 @@ fun AccountBackupPopup(
                 is DriveAuthOutcome.Authorized -> {
                     when (pendingOp) {
                         PendingDriveOp.BACKUP -> manager.backupNow(activity) {}
-                        PendingDriveOp.RESTORE -> manager.restoreNow(activity, {}, onDataRestored)
+                        PendingDriveOp.RESTORE -> manager.restoreNow(activity, {}, onDataRestored, pendingRevisionId)
                         PendingDriveOp.SIGN_IN_ONLY -> Unit
                     }
                 }
@@ -189,7 +200,7 @@ fun AccountBackupPopup(
                         manager.clearActionState()
                         scope.launch {
                             when (
-                                val auth = manager.signInAndAutoRestoreIfEmpty(
+                                val auth = manager.signInAndAutoRestore(
                                     activity = activity,
                                     onNeedsResolution = { sender ->
                                         resolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
@@ -312,6 +323,7 @@ fun AccountBackupPopup(
                 ) {
                     if (activity == null) return@ActionChip
                     pendingOp = PendingDriveOp.RESTORE
+                    pendingRevisionId = null
                     scope.launch {
                         manager.restoreNow(
                             activity = activity,
@@ -320,6 +332,80 @@ fun AccountBackupPopup(
                             },
                             onRestored = onDataRestored
                         )
+                    }
+                }
+            }
+
+            val earlierRevisions = remember(revisions) { revisions.filter { !it.isHead }.take(4) }
+            val highlightedRev = remember(revisions) { BackupSyncPolicy.findLargerEarlierRevision(revisions) }
+            if (earlierRevisions.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (highlightedRev != null) CmfPrimaryContainer.copy(alpha = 0.08f)
+                            else CmfSurfaceLow
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            Icons.Outlined.History,
+                            null,
+                            tint = if (highlightedRev != null) CmfPrimary else CmfOnSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (highlightedRev != null) "Earlier larger snapshot found" else "Previous Drive snapshots",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = if (highlightedRev != null) CmfPrimary else CmfOnSurface
+                        )
+                    }
+                    earlierRevisions.forEach { rev ->
+                        val sizeKb = (rev.sizeBytes / 1024L).coerceAtLeast(1L)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${formatBackupTime(rev.modifiedMs).removePrefix("Saved ")} · $sizeKb KB",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                color = CmfOnSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Recover",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                color = CmfPrimary,
+                                modifier = Modifier
+                                    .clip(CmfPillShape)
+                                    .background(CmfPrimaryContainer.copy(alpha = 0.14f))
+                                    .clickable(enabled = !busy && activity != null) {
+                                        if (activity == null) return@clickable
+                                        pendingOp = PendingDriveOp.RESTORE
+                                        pendingRevisionId = rev.id
+                                        scope.launch {
+                                            manager.restoreNow(
+                                                activity = activity,
+                                                onNeedsResolution = { sender ->
+                                                    resolutionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                                },
+                                                onRestored = onDataRestored,
+                                                revisionId = rev.id
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -355,14 +355,21 @@ class WatchSettingsStore private constructor(context: Context) {
         }
     }
 
-    fun importFromJson(o: JSONObject) {
+    fun hasCustomConfig(): Boolean = listOf(
+        KEY_SETTINGS, KEY_ALARMS, KEY_CONTACTS, KEY_SPORTS,
+        KEY_WEATHER_LOC, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
+    ).any { prefs.contains(it) }
+
+    fun importFromJson(o: JSONObject, onlyIfMissing: Boolean = false) {
         val edit = prefs.edit()
         val keys = listOf(
             KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
             KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
         )
         keys.forEach { key ->
-            if (o.has(key)) edit.putString(key, o.getString(key))
+            if (o.has(key) && (!onlyIfMissing || !prefs.contains(key))) {
+                edit.putString(key, o.getString(key))
+            }
         }
         edit.apply()
         reloadFlows()

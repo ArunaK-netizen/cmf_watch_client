@@ -75,7 +75,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -630,12 +629,9 @@ private fun NotificationSettings(
     val toast = rememberResultToast()
     val access = rememberNotificationAccess()
     val pm = context.packageManager
-    val installedApps by produceState<List<Pair<String, String>>?>(
-        initialValue = null,
-        prefs.seenPackages,
-        prefs.mutedPackages
-    ) {
-        value = withContext(Dispatchers.IO) {
+    var installedApps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(prefs.seenPackages, prefs.mutedPackages) {
+        installedApps = withContext(Dispatchers.IO) {
             val map = LinkedHashMap<String, String>()
             val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -812,8 +808,9 @@ private fun NotificationSettings(
         } else {
             items(filteredApps, key = { it.first }) { (pkg, label) ->
                 val allowed = pkg !in prefs.mutedPackages
-                val iconBitmap by produceState<ImageBitmap?>(initialValue = null, pkg) {
-                    value = withContext(Dispatchers.IO) {
+                var iconBitmap by remember(pkg) { mutableStateOf<ImageBitmap?>(null) }
+                LaunchedEffect(pkg) {
+                    iconBitmap = withContext(Dispatchers.IO) {
                         runCatching { pm.getApplicationIcon(pkg).toBitmap(72, 72).asImageBitmap() }.getOrNull()
                     }
                 }

@@ -12,6 +12,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /**
  * Settings this app sends to the watch. The watch can't report its current values, so every
@@ -29,8 +30,64 @@ data class WatchSettings(
     val metricUnits: Boolean? = null,
     val syncTimeFormat: Boolean = true,
     val syncGoals: Boolean = false,
-    val weatherEnabled: Boolean = true
-)
+    val weatherEnabled: Boolean = true,
+    val doNotDisturb: Boolean? = null,
+    val dndSchedule: DndSchedule = DndSchedule(),
+    val workoutDetection: Boolean? = null
+) {
+    /**
+     * Effective DND flag to push to the watch for the given local time, or `null` when neither
+     * manual DND nor a schedule has been configured by the user yet.
+     */
+    fun effectiveDoNotDisturb(now: LocalTime = LocalTime.now()): Boolean? = when {
+        doNotDisturb == true -> true
+        dndSchedule.enabled -> dndSchedule.isActiveAt(now)
+        else -> doNotDisturb
+    }
+}
+
+/** Daily quiet-hours window driven by the companion app over `WatchCommands.DO_NOT_DISTURB`. */
+data class DndSchedule(
+    val enabled: Boolean = false,
+    val startHour: Int = 22,
+    val startMinute: Int = 0,
+    val endHour: Int = 7,
+    val endMinute: Int = 0
+) {
+    fun isActiveAt(time: LocalTime): Boolean = isActiveAt(time.hour, time.minute)
+
+    fun isActiveAt(hour: Int, minute: Int): Boolean {
+        if (!enabled) return false
+        val now = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
+        val start = startHour.coerceIn(0, 23) * 60 + startMinute.coerceIn(0, 59)
+        val end = endHour.coerceIn(0, 23) * 60 + endMinute.coerceIn(0, 59)
+        return when {
+            start == end -> true
+            start < end -> now in start until end
+            else -> now >= start || now < end
+        }
+    }
+
+    /** Epoch millis of the next start or end boundary strictly after [nowMillis], or `null` if disabled/24h. */
+    fun nextTransitionMillis(nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long? {
+        if (!enabled) return null
+        val sh = startHour.coerceIn(0, 23)
+        val sm = startMinute.coerceIn(0, 59)
+        val eh = endHour.coerceIn(0, 23)
+        val em = endMinute.coerceIn(0, 59)
+        if (sh == eh && sm == em) return null
+        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zone)
+        val today = now.toLocalDate()
+        val candidates = buildList {
+            for (offset in 0L..2L) {
+                val d = today.plusDays(offset)
+                add(ZonedDateTime.of(d, LocalTime.of(sh, sm), zone).toInstant().toEpochMilli())
+                add(ZonedDateTime.of(d, LocalTime.of(eh, em), zone).toInstant().toEpochMilli())
+            }
+        }
+        return candidates.filter { it > nowMillis }.minOrNull()
+    }
+}
 
 data class HeartAlerts(val highBpm: Int = 0, val lowBpm: Int = 0, val lowSpo2: Int = 0) {
     val anyOn get() = highBpm != 0 || lowBpm != 0 || lowSpo2 != 0
@@ -224,6 +281,32 @@ class WatchSettingsStore private constructor(context: Context) {
     val taskReminders: StateFlow<List<WatchTaskReminder>> = _taskReminders.asStateFlow()
     val taskRemindersManaged: Boolean get() = prefs.contains(KEY_TASK_REMINDERS)
 
+    private val _quickReplies = MutableStateFlow(readQuickReplies())
+    val quickReplies: StateFlow<List<String>> = _quickReplies.asStateFlow()
+    val quickRepliesManaged: Boolean get() = prefs.contains(KEY_QUICK_REPLIES)
+
+    private val _watchWidgets = MutableStateFlow(readWatchWidgets())
+    val watchWidgets: StateFlow<WatchWidgetConfig?> = _watchWidgets.asStateFlow()
+    val watchWidgetsManaged: Boolean get() = readWatchWidgetsManagedFlag()
+
+    fun saveWatchWidgets(config: WatchWidgetConfig) {
+        _watchWidgets.value = config
+        prefs.edit().putString(KEY_WATCH_WIDGETS, widgetConfigToJson(config, managed = true).toString()).apply()
+    }
+
+    fun cacheWatchWidgetsFromWatch(config: WatchWidgetConfig) {
+        _watchWidgets.value = config
+        if (!watchWidgetsManaged) {
+            prefs.edit().putString(KEY_WATCH_WIDGETS, widgetConfigToJson(config, managed = false).toString()).apply()
+        }
+    }
+
+    fun saveQuickReplies(replies: List<String>) {
+        val clean = replies.map { it.trim() }.filter { it.isNotEmpty() }.take(WatchCommands.MAX_QUICK_REPLIES)
+        _quickReplies.value = clean
+        prefs.edit().putString(KEY_QUICK_REPLIES, JSONArray(clean).toString()).apply()
+    }
+
     fun saveWorldClockCities(ids: List<Int>) {
         val clean = ids.filter { it in 1..WatchCommands.MAX_CITY_ID }.distinct().take(WatchCommands.MAX_WORLD_CLOCK_CITIES)
         _worldClockCities.value = clean
@@ -349,20 +432,30 @@ class WatchSettingsStore private constructor(context: Context) {
     fun exportToJson(): JSONObject = JSONObject().apply {
         listOf(
             KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
-            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
+            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS,
+            KEY_QUICK_REPLIES, KEY_WATCH_WIDGETS
         ).forEach { key ->
             prefs.getString(key, null)?.let { put(key, it) }
         }
     }
 
-    fun importFromJson(o: JSONObject) {
+    fun hasCustomConfig(): Boolean = listOf(
+        KEY_SETTINGS, KEY_ALARMS, KEY_CONTACTS, KEY_SPORTS,
+        KEY_WEATHER_LOC, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS,
+        KEY_QUICK_REPLIES
+    ).any { prefs.contains(it) } || watchWidgetsManaged
+
+    fun importFromJson(o: JSONObject, onlyIfMissing: Boolean = false) {
         val edit = prefs.edit()
         val keys = listOf(
             KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
-            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS
+            KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS,
+            KEY_QUICK_REPLIES, KEY_WATCH_WIDGETS
         )
         keys.forEach { key ->
-            if (o.has(key)) edit.putString(key, o.getString(key))
+            if (o.has(key) && (!onlyIfMissing || !prefs.contains(key))) {
+                edit.putString(key, o.getString(key))
+            }
         }
         edit.apply()
         reloadFlows()
@@ -379,6 +472,8 @@ class WatchSettingsStore private constructor(context: Context) {
         _worldClockCities.value = readWorldClockCities()
         _womensHealth.value = readWomensHealth()
         _taskReminders.value = readTaskReminders()
+        _quickReplies.value = readQuickReplies()
+        _watchWidgets.value = readWatchWidgets()
     }
 
     // ------------------------------------------------------------------------------------
@@ -405,7 +500,18 @@ class WatchSettingsStore private constructor(context: Context) {
             metricUnits = bool("metric"),
             syncTimeFormat = o.optBoolean("timefmt", true),
             syncGoals = o.optBoolean("goals", false),
-            weatherEnabled = o.optBoolean("weatherOn", true)
+            weatherEnabled = o.optBoolean("weatherOn", true),
+            doNotDisturb = bool("dnd"),
+            dndSchedule = o.optJSONObject("dndSched")?.let { j ->
+                DndSchedule(
+                    enabled = j.optBoolean("on", false),
+                    startHour = j.optInt("sh", 22).coerceIn(0, 23),
+                    startMinute = j.optInt("sm", 0).coerceIn(0, 59),
+                    endHour = j.optInt("eh", 7).coerceIn(0, 23),
+                    endMinute = j.optInt("em", 0).coerceIn(0, 59)
+                )
+            } ?: DndSchedule(),
+            workoutDetection = bool("sportDetect")
         )
     }
 
@@ -428,6 +534,19 @@ class WatchSettingsStore private constructor(context: Context) {
         o.put("timefmt", s.syncTimeFormat)
         o.put("goals", s.syncGoals)
         o.put("weatherOn", s.weatherEnabled)
+        s.doNotDisturb?.let { o.put("dnd", it) }
+        if (s.dndSchedule != DndSchedule()) {
+            o.put(
+                "dndSched",
+                JSONObject()
+                    .put("on", s.dndSchedule.enabled)
+                    .put("sh", s.dndSchedule.startHour)
+                    .put("sm", s.dndSchedule.startMinute)
+                    .put("eh", s.dndSchedule.endHour)
+                    .put("em", s.dndSchedule.endMinute)
+            )
+        }
+        s.workoutDetection?.let { o.put("sportDetect", it) }
         return o
     }
 
@@ -522,7 +641,72 @@ class WatchSettingsStore private constructor(context: Context) {
         }
     }
 
+    private fun readQuickReplies(): List<String> {
+        val arr = prefs.getString(KEY_QUICK_REPLIES, null)?.let { runCatching { JSONArray(it) }.getOrNull() }
+            ?: return DEFAULT_QUICK_REPLIES
+        return (0 until arr.length())
+            .mapNotNull { arr.optString(it).trim().takeIf(String::isNotEmpty) }
+            .take(WatchCommands.MAX_QUICK_REPLIES)
+    }
+
+    private fun readWatchWidgetsManagedFlag(): Boolean =
+        prefs.getString(KEY_WATCH_WIDGETS, null)
+            ?.let { runCatching { JSONObject(it).optBoolean("managed", false) }.getOrNull() }
+            ?: false
+
+    private fun readWatchWidgets(): WatchWidgetConfig? {
+        val o = prefs.getString(KEY_WATCH_WIDGETS, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val cycle = o.optBoolean("cycle", false)
+        val arr = o.optJSONArray("cards") ?: return null
+        val cards = (0 until arr.length()).mapNotNull { idx ->
+            val c = arr.optJSONObject(idx) ?: return@mapNotNull null
+            when (c.optInt("type", 1)) {
+                2 -> WatchWidgetCard.FullView(c.optInt("viewId"))
+                1 -> {
+                    val itemsArr = c.optJSONArray("items") ?: JSONArray()
+                    val items = (0 until itemsArr.length()).mapNotNull { j ->
+                        val item = itemsArr.optJSONObject(j) ?: return@mapNotNull null
+                        val wid = item.optInt("id")
+                        if (wid in WatchWidgetCatalog.VALID_WIDGET_IDS) {
+                            WatchWidgetItem(wid, item.optInt("param", 0))
+                        } else null
+                    }
+                    if (items.isEmpty()) null else WatchWidgetCard.Composite(items)
+                }
+                else -> null
+            }
+        }
+        return WatchWidgetConfig(cycleScrolling = cycle, cards = cards)
+    }
+
+    private fun widgetConfigToJson(config: WatchWidgetConfig, managed: Boolean): JSONObject {
+        val cardsArr = JSONArray()
+        config.cards.forEach { card ->
+            when (card) {
+                is WatchWidgetCard.FullView ->
+                    cardsArr.put(JSONObject().put("type", 2).put("viewId", card.viewId))
+                is WatchWidgetCard.Composite -> {
+                    val itemsArr = JSONArray()
+                    card.items.forEach { itemsArr.put(JSONObject().put("id", it.widgetId).put("param", it.paramId)) }
+                    cardsArr.put(JSONObject().put("type", 1).put("items", itemsArr))
+                }
+            }
+        }
+        return JSONObject()
+            .put("managed", managed)
+            .put("cycle", config.cycleScrolling)
+            .put("cards", cardsArr)
+    }
+
     companion object {
+        val DEFAULT_QUICK_REPLIES = listOf(
+            "On my way.",
+            "I'll call you back soon.",
+            "Can't talk right now.",
+            "In a meeting, I'll reply later.",
+            "OK!"
+        )
+
         private const val KEY_SETTINGS = "settings"
         private const val KEY_ALARMS = "alarms"
         private const val KEY_NOTIFICATIONS = "notifications"
@@ -533,6 +717,8 @@ class WatchSettingsStore private constructor(context: Context) {
         private const val KEY_WORLD_CLOCK = "world_clock"
         private const val KEY_WOMENS_HEALTH = "womens_health"
         private const val KEY_TASK_REMINDERS = "task_reminders"
+        private const val KEY_QUICK_REPLIES = "quick_replies"
+        private const val KEY_WATCH_WIDGETS = "watch_widgets"
 
         @Volatile private var instance: WatchSettingsStore? = null
         fun getInstance(context: Context): WatchSettingsStore =

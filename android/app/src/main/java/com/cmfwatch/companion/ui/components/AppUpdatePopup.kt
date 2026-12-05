@@ -3,43 +3,63 @@ package com.cmfwatch.companion.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
+import com.cmfwatch.companion.ui.theme.CmfOutlineVariant
 import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceContainer
+import com.cmfwatch.companion.ui.theme.CmfSurfaceHigh
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.CmfTertiary
 import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
+import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import com.cmfwatch.companion.update.AppUpdateManager
 import com.cmfwatch.companion.update.AppUpdateState
+import com.cmfwatch.companion.update.ReleaseMarkdown
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -95,6 +115,8 @@ fun AppUpdatePopup(
         is AppUpdateState.Available -> {
             val rel = state.release
             val mb = rel.sizeBytes / (1024f * 1024f)
+            val blocks = remember(rel.notes) { ReleaseMarkdown.parseBlocks(rel.notes) }
+            val notesScroll = rememberScrollState()
             CmfPopupDialog(
                 title = "Update available",
                 subtitle = "${rel.tagName} · ${String.format(Locale.US, "%.1f MB", mb)}",
@@ -103,7 +125,7 @@ fun AppUpdatePopup(
                 footer = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CmfDialogActions(
-                            confirmText = "Download & install",
+                            confirmText = "Install",
                             onConfirm = { scope.launch { updater.downloadAndInstall(rel) } },
                             dismissText = "Later",
                             onDismiss = { updater.dismissDialog() }
@@ -124,17 +146,65 @@ fun AppUpdatePopup(
                     }
                 }
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 90.dp, max = 220.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(CmfSurfaceLow)
-                        .padding(14.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .drawWithContent {
+                            drawContent()
+                            val maxScroll = notesScroll.maxValue
+                            if (maxScroll > 0 && size.height > 0f) {
+                                val trackPad = 8.dp.toPx()
+                                val barWidth = 3.5.dp.toPx()
+                                val trackHeight = (size.height - trackPad * 2f).coerceAtLeast(1f)
+                                val contentHeight = size.height + maxScroll
+                                val thumbHeight = (trackHeight * (size.height / contentHeight))
+                                    .coerceIn(24.dp.toPx(), trackHeight)
+                                val fraction = notesScroll.value.toFloat() / maxScroll.toFloat()
+                                val thumbTop = trackPad + (trackHeight - thumbHeight) * fraction
+                                val x = size.width - barWidth - 5.dp.toPx()
+                                drawRoundRect(
+                                    color = CmfOutlineVariant.copy(alpha = 0.45f),
+                                    topLeft = Offset(x, trackPad),
+                                    size = Size(barWidth, trackHeight),
+                                    cornerRadius = CornerRadius(barWidth, barWidth)
+                                )
+                                drawRoundRect(
+                                    color = CmfPrimaryContainer.copy(alpha = 0.85f),
+                                    topLeft = Offset(x, thumbTop),
+                                    size = Size(barWidth, thumbHeight),
+                                    cornerRadius = CornerRadius(barWidth, barWidth)
+                                )
+                            }
+                        }
                 ) {
-                    Text(rel.title, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = CmfOnSurface)
-                    Text(rel.notes, fontFamily = InterFontFamily, fontSize = 12.sp, lineHeight = 17.sp, color = CmfOnSurfaceVariant)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(notesScroll)
+                            .padding(start = 14.dp, top = 12.dp, end = 18.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = rel.title,
+                            fontFamily = HeadlineFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = CmfOnSurface
+                        )
+                        if (blocks.isEmpty()) {
+                            Text(
+                                text = "Bug fixes and performance improvements.",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = CmfOnSurfaceVariant
+                            )
+                        } else {
+                            MarkdownBlocks(blocks)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -230,3 +300,149 @@ fun AppUpdatePopup(
         }
     }
 }
+
+@Composable
+private fun MarkdownBlocks(blocks: List<ReleaseMarkdown.Block>) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is ReleaseMarkdown.Block.Heading -> {
+                    val size = when (block.level) {
+                        1 -> 15.sp
+                        2 -> 14.sp
+                        else -> 13.sp
+                    }
+                    Text(
+                        text = buildMarkdownAnnotatedString(block.spans),
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = size,
+                        color = CmfOnSurface,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                is ReleaseMarkdown.Block.Bullet -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (block.indent * 12).dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 6.dp, end = 8.dp)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(CmfPrimaryContainer)
+                        )
+                        Text(
+                            text = buildMarkdownAnnotatedString(block.spans),
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = CmfOnSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                is ReleaseMarkdown.Block.Numbered -> {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Text(
+                            text = block.number,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = CmfPrimary,
+                            modifier = Modifier.width(20.dp)
+                        )
+                        Text(
+                            text = buildMarkdownAnnotatedString(block.spans),
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = CmfOnSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                is ReleaseMarkdown.Block.Quote -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CmfSurfaceContainer.copy(alpha = 0.7f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(16.dp)
+                                .clip(CmfPillShape)
+                                .background(CmfPrimaryContainer)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = buildMarkdownAnnotatedString(block.spans),
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = CmfOnSurfaceVariant
+                        )
+                    }
+                }
+
+                is ReleaseMarkdown.Block.Paragraph -> {
+                    Text(
+                        text = buildMarkdownAnnotatedString(block.spans),
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+
+                ReleaseMarkdown.Block.Divider -> {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        thickness = 0.75.dp,
+                        color = CmfOutlineVariant.copy(alpha = 0.4f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildMarkdownAnnotatedString(spans: List<ReleaseMarkdown.Span>): AnnotatedString =
+    buildAnnotatedString {
+        spans.forEach { span ->
+            when (span) {
+                is ReleaseMarkdown.Span.Plain -> append(span.text)
+                is ReleaseMarkdown.Span.Bold -> withStyle(
+                    SpanStyle(fontWeight = FontWeight.SemiBold, color = CmfOnSurface)
+                ) { append(span.text) }
+                is ReleaseMarkdown.Span.Italic -> withStyle(
+                    SpanStyle(fontStyle = FontStyle.Italic)
+                ) { append(span.text) }
+                is ReleaseMarkdown.Span.Code -> withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        color = CmfPrimary,
+                        background = CmfSurfaceHigh
+                    )
+                ) { append(" ${span.text} ") }
+                is ReleaseMarkdown.Span.Link -> withStyle(
+                    SpanStyle(
+                        color = CmfPrimary,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = TextDecoration.Underline
+                    )
+                ) { append(span.label) }
+            }
+        }
+    }

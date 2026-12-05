@@ -151,6 +151,13 @@ enum class CmfSport(
     PARKOUR(0x62, "Parkour", SportCategory.OUTDOOR_WINTER),
     UNKNOWN(-1, "Workout", SportCategory.FITNESS_GYM);
 
+    /** Sports that meaningfully track distance & pace (run/walk/cycle/GPS), unlike Cricket or Yoga. */
+    val tracksDistance: Boolean
+        get() = category == SportCategory.RUNNING_WALKING ||
+            category == SportCategory.CYCLING ||
+            isGpsEnabled ||
+            this == STAIRS
+
     companion object {
         private val byId = entries.associateBy { it.id }
 

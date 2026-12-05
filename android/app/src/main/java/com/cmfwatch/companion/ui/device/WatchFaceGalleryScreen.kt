@@ -111,6 +111,10 @@ fun WatchFaceGalleryScreen(
     var opened by remember { mutableStateOf<FmcFace?>(null) }
     var showFileDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(canInstall) {
+        if (canInstall) com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).refreshWatchfaces()
+    }
+
     LaunchedEffect(reload) {
         error = null
         runCatching { catalog.faces(refresh = reload > 0) }

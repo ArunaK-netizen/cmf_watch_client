@@ -43,7 +43,7 @@ object StepAggregation {
                 val safeSteps = s.steps.coerceAtLeast(0)
                 val safeDist = s.distanceMeters.coerceAtLeast(0f)
                 val safeCal = s.caloriesKcal.coerceAtLeast(0f)
-                result += StepInterval(s.timestamp, safeSteps, safeDist, safeCal)
+                result += StepInterval(s.timestamp, safeSteps, safeDist, safeCal, s.standHours)
                 prevSteps = safeSteps
                 prevDist = safeDist
                 prevCal = safeCal
@@ -51,13 +51,44 @@ object StepAggregation {
                 val dSteps = s.steps - prevSteps
                 val dDist = (s.distanceMeters - prevDist).coerceAtLeast(0f)
                 val dCal = (s.caloriesKcal - prevCal).coerceAtLeast(0f)
-                result += StepInterval(s.timestamp, dSteps, dDist, dCal)
+                result += StepInterval(s.timestamp, dSteps, dDist, dCal, s.standHours)
                 prevSteps = s.steps
                 prevDist = maxOf(prevDist, s.distanceMeters)
                 prevCal = maxOf(prevCal, s.caloriesKcal)
             }
         }
         return result
+    }
+
+    /**
+     * Extracts watch-reported daily Stand hours (`0x0056` offset `16..19`) across cumulative
+     * sync snapshots, preserving prior progress if a mid-day watch reset occurs. Returns null
+     * only when no interval in the day carries a watch-reported stand count.
+     */
+    fun summarizeStandHours(
+        intervals: List<StepInterval>,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Int? {
+        val withStand = intervals.filter { it.standHours != null }.sortedBy { it.timestamp }
+        if (withStand.isEmpty()) return null
+
+        var total = 0
+        var runMax = 0
+        var prevSteps = -1
+        var currentDay: LocalDate? = null
+        for (s in withStand) {
+            val day = s.timestamp.atZone(zone).toLocalDate()
+            val stand = s.standHours ?: 0
+            if (day != currentDay || s.steps < prevSteps || stand < runMax) {
+                if (currentDay != null) total += runMax
+                currentDay = day
+                runMax = stand
+            } else {
+                runMax = maxOf(runMax, stand)
+            }
+            prevSteps = s.steps
+        }
+        return total + runMax
     }
 
     fun summarizeDay(

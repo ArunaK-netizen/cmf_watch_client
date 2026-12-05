@@ -36,7 +36,8 @@ data class StepInterval(
     val timestamp: Instant,
     val steps: Int,
     val distanceMeters: Float,
-    val caloriesKcal: Float
+    val caloriesKcal: Float,
+    val standHours: Int? = null
 )
 
 enum class SleepStage {
@@ -69,6 +70,12 @@ data class SpO2Sample(
     val percentage: Int
 )
 
+data class WorkoutGpsPoint(
+    val timestamp: Instant,
+    val latitude: Double,
+    val longitude: Double
+)
+
 data class DashboardSummary(
     val latestHeartRate: Int?,
     val restingHeartRate: Int?,
@@ -88,6 +95,7 @@ data class DashboardSummary(
     val stepIntervalsAll: List<StepInterval> = emptyList(),
     val workoutsToday: List<SavedWorkout> = emptyList(),
     val workoutsAll: List<SavedWorkout> = emptyList(),
+    val gpsPointsAll: List<WorkoutGpsPoint> = emptyList(),
     val activeStandHours: Int = 0,
     val latestSleepSession: SleepSession? = null,
     val sleepSessionsAll: List<SleepSession> = emptyList(),
@@ -96,8 +104,13 @@ data class DashboardSummary(
     val isPairedWithWatch: Boolean = false,
     val bluetoothEnabled: Boolean = true,
     val isWorkoutActive: Boolean = false,
+    val isWorkoutLinked: Boolean = false,
+    val isWorkoutPaused: Boolean = false,
     val liveWorkoutBpm: Int? = null,
     val liveWorkoutDurationSec: Int = 0,
+    val liveWorkoutCaloriesKcal: Int? = null,
+    val liveWorkoutDistanceMeters: Int? = null,
+    val liveWorkoutSteps: Int? = null,
     val activeWorkoutType: String = "Workout",
     /** Why the last connection attempt failed, or a progress hint; null when nothing to say. */
     val connectionMessage: String? = null,
@@ -109,7 +122,8 @@ data class DashboardSummary(
     val isDeviceCharging: Boolean = false,
     val activeWatchfaceName: String? = null,
     val activeWatchfaceGroup: String? = null,
-    val activeWatchfacePreviewPath: String? = null
+    val activeWatchfacePreviewPath: String? = null,
+    val fitnessOverview: com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview? = null
 )
 
 /** True while the link is up and authenticated (including while a sync is running). */

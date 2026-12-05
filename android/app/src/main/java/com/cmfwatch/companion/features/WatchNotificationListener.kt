@@ -1,12 +1,17 @@
 package com.cmfwatch.companion.features
 
 import android.app.Notification
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.cmfwatch.companion.ble.WatchCommands
 
@@ -31,13 +36,18 @@ class WatchNotificationListener : NotificationListenerService() {
         val context = applicationContext
         if (sbn.packageName == packageName) return
         val store = WatchSettingsStore.getInstance(context)
+        if (store.settings.value.dndSchedule.enabled) {
+            WatchFeatureController.getInstance(context).syncScheduledDndIfNeeded()
+        }
         val prefs = store.notifications.value
         if (!prefs.enabled) return
 
         val n = sbn.notification ?: return
         val isCall = n.category == Notification.CATEGORY_CALL
-        if (isCall && !prefs.calls) return
-        if (!isCall) {
+        if (isCall) {
+            val audioMode = getSystemService(AudioManager::class.java)?.mode ?: AudioManager.MODE_NORMAL
+            if (!prefs.calls || !isIncomingCall(n, audioMode)) return
+        } else {
             if (!sbn.isClearable) return
             if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
             if (n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) return
@@ -65,9 +75,37 @@ class WatchNotificationListener : NotificationListenerService() {
         sent[sbn.key] = hash
         while (sent.size > 200) sent.remove(sent.keys.first())
 
+        val timestampSec = sbn.postTime / 1000L
+        val replyAction = findReplyAction(n)
+        if (replyAction != null) {
+            recordPendingReply(
+                PendingReply(
+                    key = sbn.key,
+                    timestampSec = timestampSec,
+                    title = title,
+                    action = replyAction.first,
+                    remoteInput = replyAction.second
+                )
+            )
+        }
+
         val icon = WatchCommands.iconFor(sbn.packageName, isCall, defaultSmsPackage(context))
         WatchFeatureController.getInstance(context)
-            .sendNotification(icon, sbn.postTime / 1000, title, body)
+            .sendNotification(icon, timestampSec, title, body, replyable = replyAction != null)
+    }
+
+    private fun findReplyAction(n: Notification): Pair<Notification.Action, RemoteInput>? {
+        val candidates = buildList {
+            n.actions?.let { addAll(it) }
+            addAll(Notification.WearableExtender(n).actions)
+        }
+        for (action in candidates) {
+            if (action.actionIntent == null) continue
+            val inputs = action.remoteInputs ?: continue
+            val textInput = inputs.firstOrNull { !it.isDataOnly } ?: inputs.firstOrNull()
+            if (textInput != null) return action to textInput
+        }
+        return null
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -123,7 +161,139 @@ class WatchNotificationListener : NotificationListenerService() {
 
     private fun defaultSmsPackage(context: Context): String? = runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
 
+    private fun isIncomingCall(n: Notification, audioMode: Int): Boolean {
+        val extras = n.extras
+        val callType = if (extras != null && extras.containsKey("android.callType")) {
+            extras.getInt("android.callType", -1)
+        } else {
+            -1
+        }
+        val usesChronometer = extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
+        val text = listOfNotNull(
+            extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        ).joinToString(" ")
+        val actionTitles = buildList {
+            n.actions?.forEach { it.title?.toString()?.let(::add) }
+            Notification.WearableExtender(n).actions.forEach { it.title?.toString()?.let(::add) }
+        }
+        return shouldForwardCallNotification(
+            callType = callType,
+            usesChronometer = usesChronometer,
+            hasFullScreenIntent = n.fullScreenIntent != null,
+            isOngoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0,
+            audioMode = audioMode,
+            text = text,
+            actionTitles = actionTitles
+        )
+    }
+
     companion object {
+        private const val TAG = "WatchNotifListener"
+        private const val MAX_PENDING_REPLIES = 40
+        private const val CALL_TYPE_INCOMING = 1
+        private const val CALL_TYPE_ONGOING = 2
+        private const val CALL_TYPE_SCREENING = 3
+
+        /**
+         * Distinguishes genuine incoming ringing calls from outgoing dialing or active calls that
+         * Android also posts with [Notification.CATEGORY_CALL].
+         */
+        internal fun shouldForwardCallNotification(
+            callType: Int,
+            usesChronometer: Boolean,
+            hasFullScreenIntent: Boolean,
+            isOngoing: Boolean,
+            audioMode: Int,
+            text: String,
+            actionTitles: List<String>
+        ): Boolean {
+            if (callType == CALL_TYPE_ONGOING) return false
+            if (callType == CALL_TYPE_INCOMING || callType == CALL_TYPE_SCREENING) return true
+
+            if (usesChronometer) return false
+
+            val lowerActions = actionTitles.map { it.trim().lowercase() }
+            val hasAnswerAction = lowerActions.any { title ->
+                title.contains("answer") || title.contains("accept") || title.contains("pick up")
+            }
+            if (hasAnswerAction) return true
+
+            val hasEndOrMuteAction = lowerActions.any { title ->
+                title.contains("hang up") || title.contains("end call") || title.contains("mute") ||
+                    title.contains("speaker") || title.contains("hold")
+            }
+            if (hasEndOrMuteAction) return false
+
+            val lowerText = text.lowercase()
+            val looksOutgoingOrActive = listOf(
+                "dialing", "dialling", "calling", "outgoing", "ongoing", "in call", "on hold", "reconnecting"
+            ).any { it in lowerText }
+            if (looksOutgoingOrActive) return false
+
+            if (!hasFullScreenIntent && isOngoing &&
+                (audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION)
+            ) {
+                return false
+            }
+
+            if (audioMode == AudioManager.MODE_RINGTONE || hasFullScreenIntent) return true
+            if (audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_IN_COMMUNICATION) {
+                return false
+            }
+            return true
+        }
+
+        private data class PendingReply(
+            val key: String,
+            val timestampSec: Long,
+            val title: String,
+            val action: Notification.Action,
+            val remoteInput: RemoteInput
+        )
+
+        private val pendingReplies = ArrayDeque<PendingReply>()
+
+        private fun recordPendingReply(entry: PendingReply) {
+            synchronized(pendingReplies) {
+                pendingReplies.removeAll { it.key == entry.key }
+                pendingReplies.addLast(entry)
+                while (pendingReplies.size > MAX_PENDING_REPLIES) {
+                    pendingReplies.removeFirst()
+                }
+            }
+        }
+
+        /**
+         * Dispatches a quick-reply [message] chosen on the watch back through the originating Android
+         * notification's [RemoteInput] reply action.
+         */
+        fun dispatchQuickReply(context: Context, timestampSec: Long, sender: String, message: String): Boolean {
+            val match = synchronized(pendingReplies) {
+                pendingReplies.lastOrNull { it.timestampSec == timestampSec }
+                    ?: pendingReplies.lastOrNull {
+                        sender.isNotBlank() && (
+                            it.title.equals(sender, ignoreCase = true) ||
+                                it.title.startsWith(sender, ignoreCase = true) ||
+                                sender.startsWith(it.title, ignoreCase = true)
+                            )
+                    }
+            } ?: return false
+
+            return runCatching {
+                val results = Bundle().apply {
+                    putCharSequence(match.remoteInput.resultKey, message)
+                }
+                val fillIn = Intent()
+                RemoteInput.addResultsToIntent(arrayOf(match.remoteInput), fillIn, results)
+                match.action.actionIntent.send(context, 0, fillIn)
+                true
+            }.onFailure { e ->
+                Log.w(TAG, "Quick reply dispatch failed: ${e.message}")
+            }.getOrDefault(false)
+        }
+
         fun isAccessGranted(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 

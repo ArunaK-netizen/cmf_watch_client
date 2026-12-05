@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,22 +59,25 @@ import java.util.Locale
 
 val CmfCardShape = RoundedCornerShape(32.dp)
 val CmfPillShape = RoundedCornerShape(50)
-val CmfSoftShadow = Color(0x14000000)
+val CmfSoftShadow = Color(0x3D000000)
+val CmfCardAmbientShadow = Color(0x24000000)
+val CmfCardBorder = Color(0x141A1C1E)
 
 fun Modifier.cmfCard(
     radius: Dp = 32.dp,
-    elevation: Dp = 1.dp
+    elevation: Dp = 10.dp
 ): Modifier {
     val shape = RoundedCornerShape(radius)
     return this
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = CmfSoftShadow,
+            ambientColor = CmfCardAmbientShadow,
             spotColor = CmfSoftShadow
         )
         .clip(shape)
         .background(CmfSurfaceLowest)
+        .border(0.75.dp, CmfCardBorder, shape)
 }
 
 @Composable
@@ -202,8 +207,12 @@ fun CmfAppHeader(
     connected: Boolean,
     battery: Int?,
     onAvatarClick: () -> Unit,
+    deviceName: String? = null,
     accountInitials: String? = null
 ) {
+    val modelBadge = remember(deviceName) {
+        WatchModelFormatter.formatBadge(deviceName)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -233,20 +242,23 @@ fun CmfAppHeader(
             Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .clip(CmfPillShape)
                     .background(CmfSurfaceContainer)
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = "PRO",
+                    text = modelBadge,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
-                    letterSpacing = 0.66.sp,
-                    color = CmfOnSurfaceVariant
+                    letterSpacing = 0.4.sp,
+                    color = CmfOnSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Row(
                 modifier = Modifier
                     .clip(CmfPillShape)

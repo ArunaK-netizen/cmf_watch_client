@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.vitals
 
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,9 +29,15 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,11 +63,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.features.HeartAlerts
+import com.cmfwatch.companion.features.WatchFeatureController
+import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
+import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfSectionLabel
 import com.cmfwatch.companion.ui.components.CmfSegmented
 import com.cmfwatch.companion.ui.components.cmfCard
+import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
@@ -120,6 +132,16 @@ fun VitalDetailScreen(
 ) {
     val context = LocalContext.current
     val is24h = DateFormat.is24HourFormat(context)
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val watchSettings by controller.store.settings.collectAsState()
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, goalVersion) { UserGoalStore(context).getGoals() }
+    val sendToast: (Boolean) -> Unit = remember(context) {
+        { sent ->
+            if (!sent) Toast.makeText(context, "Saved. Will sync when your watch connects.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    var pickingGoalType by remember { mutableStateOf<String?>(null) }
     val zone = remember { ZoneId.systemDefault() }
     var period by rememberSaveable { mutableStateOf(Period.DAY) }
     var offset by rememberSaveable(period) { mutableIntStateOf(0) }
@@ -266,7 +288,64 @@ fun VitalDetailScreen(
             }
         }
 
-        // About + the setting that controls how often the watch measures
+        // Goals, alerts & monitoring right on this vital's screen
+        item {
+            CmfSectionLabel("Goal & alerts")
+        }
+        item {
+            val alerts = watchSettings.heartAlerts ?: HeartAlerts()
+            Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                when (vital) {
+                    Vital.HEART_RATE -> {
+                        VitalSettingChoiceRow(
+                            title = "High heart rate alert",
+                            valueText = watchSettings.heartAlerts?.highBpm?.let { if (it == 0) "Off" else "$it bpm" } ?: "Watch default",
+                            onClick = { pickingGoalType = "hr_high" }
+                        )
+                        Divider()
+                        VitalSettingChoiceRow(
+                            title = "Low heart rate alert",
+                            valueText = watchSettings.heartAlerts?.lowBpm?.let { if (it == 0) "Off" else "$it bpm" } ?: "Watch default",
+                            onClick = { pickingGoalType = "hr_low" }
+                        )
+                        Divider()
+                        VitalSettingToggleRow(
+                            title = "Continuous heart rate",
+                            checked = watchSettings.continuousHeartRate ?: false,
+                            onChange = { controller.setContinuousHeartRate(it, sendToast) }
+                        )
+                    }
+                    Vital.SPO2 -> {
+                        VitalSettingChoiceRow(
+                            title = "Low SpO₂ alert target",
+                            valueText = watchSettings.heartAlerts?.lowSpo2?.let { if (it == 0) "Off" else "< $it%" } ?: "Watch default",
+                            onClick = { pickingGoalType = "spo2_low" }
+                        )
+                        Divider()
+                        VitalSettingToggleRow(
+                            title = "All-day SpO₂ monitoring",
+                            checked = watchSettings.allDaySpo2 ?: false,
+                            onChange = { controller.setAllDaySpo2(it, sendToast) }
+                        )
+                    }
+                    Vital.STRESS -> {
+                        VitalSettingChoiceRow(
+                            title = "Daily stress ceiling",
+                            valueText = "< ${goals.stressGoalMax} (${stressLevel(goals.stressGoalMax - 1)})",
+                            onClick = { pickingGoalType = "stress_max" }
+                        )
+                        Divider()
+                        VitalSettingToggleRow(
+                            title = "Stress monitoring",
+                            checked = watchSettings.stressMonitoring ?: false,
+                            onChange = { controller.setStressMonitoring(it, sendToast) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // About + quick link to full device watch settings
         item {
             Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp)) {
                 Text("About ${vital.title.lowercase(Locale.getDefault())}", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
@@ -274,16 +353,106 @@ fun VitalDetailScreen(
                 Text(about(vital), fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    when (vital) {
-                        Vital.HEART_RATE -> "Continuous heart rate setting"
-                        Vital.SPO2 -> "All-day blood oxygen setting"
-                        Vital.STRESS -> "Stress monitoring setting"
-                    } + "  ›",
+                    "All watch settings  ›",
                     fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfPrimary,
                     modifier = Modifier.clip(CmfPillShape).clickable(onClick = onOpenWatchSettings).padding(vertical = 6.dp)
                 )
             }
         }
+    }
+
+    val currentAlerts = watchSettings.heartAlerts ?: HeartAlerts()
+    when (pickingGoalType) {
+        "hr_high" -> CmfOptionPickerPopup(
+            title = "High heart rate alert",
+            subtitle = "Alert when resting HR stays above this",
+            icon = Icons.Outlined.NotificationsActive,
+            iconTint = CmfError,
+            options = listOf(0) + (100..180 step 10).toList(),
+            selected = watchSettings.heartAlerts?.highBpm,
+            label = { if (it == 0) "Off" else "$it bpm" },
+            onConfirm = { picked ->
+                pickingGoalType = null
+                controller.setHeartAlerts(currentAlerts.copy(highBpm = picked), sendToast)
+            },
+            onDismiss = { pickingGoalType = null }
+        )
+        "hr_low" -> CmfOptionPickerPopup(
+            title = "Low heart rate alert",
+            subtitle = "Alert when resting HR drops below this",
+            icon = Icons.Outlined.NotificationsActive,
+            iconTint = CmfPrimaryContainer,
+            options = listOf(0, 40, 45, 50, 55),
+            selected = watchSettings.heartAlerts?.lowBpm,
+            label = { if (it == 0) "Off" else "$it bpm" },
+            onConfirm = { picked ->
+                pickingGoalType = null
+                controller.setHeartAlerts(currentAlerts.copy(lowBpm = picked), sendToast)
+            },
+            onDismiss = { pickingGoalType = null }
+        )
+        "spo2_low" -> CmfOptionPickerPopup(
+            title = "Low SpO₂ alert target",
+            subtitle = "Alert when measured SpO₂ falls below this",
+            icon = Icons.Outlined.TrackChanges,
+            iconTint = CmfSecondaryContainer,
+            options = listOf(0, 80, 85, 88, 90, 92, 95),
+            selected = watchSettings.heartAlerts?.lowSpo2,
+            label = { if (it == 0) "Off" else "$it%" },
+            onConfirm = { picked ->
+                pickingGoalType = null
+                controller.setHeartAlerts(currentAlerts.copy(lowSpo2 = picked), sendToast)
+            },
+            onDismiss = { pickingGoalType = null }
+        )
+        "stress_max" -> CmfOptionPickerPopup(
+            title = "Daily stress ceiling",
+            subtitle = "Target upper stress score to stay below",
+            icon = Icons.Outlined.TrackChanges,
+            iconTint = CmfTertiary,
+            options = listOf(29, 45, 59, 75),
+            selected = goals.stressGoalMax,
+            label = { "< $it (${stressLevel(it - 1)})" },
+            onConfirm = { picked ->
+                pickingGoalType = null
+                UserGoalStore(context).saveGoals(goals.copy(stressGoalMax = picked))
+                Toast.makeText(context, "Stress goal updated.", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { pickingGoalType = null }
+        )
+    }
+}
+
+@Composable
+private fun VitalSettingChoiceRow(title: String, valueText: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
+        Text(valueText, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfPrimary)
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.Outlined.ChevronRight, null, tint = CmfPrimary, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun VitalSettingToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = CmfPrimaryContainer,
+                checkedThumbColor = Color.White,
+                uncheckedTrackColor = CmfSurfaceLow,
+                uncheckedBorderColor = CmfOutlineVariant
+            )
+        )
     }
 }
 

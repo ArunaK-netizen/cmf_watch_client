@@ -80,6 +80,15 @@ class MainActivity : ComponentActivity() {
             onFindWatch = viewModel::findMyWatch,
             onSetStandHours = viewModel::setStandHours,
             onFlashWatchface = viewModel::flashWatchface,
+            onStartWorkout = { sport, cb ->
+                if (sport.isGpsEnabled && !isGranted(Manifest.permission.ACCESS_FINE_LOCATION) && !isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                    requestPermissions()
+                }
+                viewModel.startWatchWorkout(sport, cb)
+            },
+            onPauseWorkout = { viewModel.pauseWatchWorkout() },
+            onResumeWorkout = { viewModel.resumeWatchWorkout() },
+            onStopWorkout = { viewModel.stopWatchWorkout() },
             onRefreshAfterRestore = viewModel::refreshAfterRestore
         )
 
@@ -98,8 +107,17 @@ class MainActivity : ComponentActivity() {
         }
 
         // A paired user who previously granted access shouldn't see any prompt; only ask
-        // up-front when a paired watch can't be reached because permission was revoked.
-        if (viewModel.uiState.value.isPairedWithWatch && !hasPermissions.value) requestPermissions()
+        // up-front when a paired watch can't be reached because permission was revoked, or
+        // once to offer location access for watch GPS assistance.
+        val uiPrefs = getSharedPreferences("cmf_ui_prefs", MODE_PRIVATE)
+        val askedLocation = uiPrefs.getBoolean("asked_gps_location_v1", false)
+        val needsLocationOnce = !askedLocation &&
+            !isGranted(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            !isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (viewModel.uiState.value.isPairedWithWatch && (!hasPermissions.value || needsLocationOnce)) {
+            if (needsLocationOnce) uiPrefs.edit().putBoolean("asked_gps_location_v1", true).apply()
+            requestPermissions()
+        }
     }
 
     override fun onStart() {
@@ -136,9 +154,13 @@ class MainActivity : ComponentActivity() {
 
     private fun requestPermissions() {
         val toRequest = requiredPermissions().toMutableList()
-        // Notifications are optional (background connection status); ask alongside, never block on it.
+        // Notifications and Location are optional (status notification & watch GPS push); never block BLE on them.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isGranted(Manifest.permission.POST_NOTIFICATIONS)) {
             toRequest += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (!isGranted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            toRequest += Manifest.permission.ACCESS_FINE_LOCATION
+            toRequest += Manifest.permission.ACCESS_COARSE_LOCATION
         }
         permissionLauncher.launch(toRequest.toTypedArray())
     }

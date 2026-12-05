@@ -54,7 +54,8 @@ object ProtocolFramer {
         cmd2: Int,
         payload: ByteArray,
         sessionKey: ByteArray? = null,
-        mtu: Int = 247
+        mtu: Int = 247,
+        chunkPrefix: Byte? = null
     ): List<ByteArray> {
         // ATT payload per write is MTU - 3 (20 bytes at the default MTU of 23). The watch also
         // caps a frame at 180 bytes whatever the MTU, so pieces never exceed that: 160 payload
@@ -73,16 +74,17 @@ object ProtocolFramer {
             val maxEncryptedBlock = maxOf(16, ((maxWrite - headerLen) / 16) * 16)
             minOf(ENCRYPTED_PIECE, maxOf(1, maxEncryptedBlock - 4 - 1))
         }
+        val effectivePiece = if (chunkPrefix != null) maxOf(1, maxChunkPayload - 1) else maxChunkPayload
 
         val numChunks = if (payload.isNotEmpty()) {
-            ceil(payload.size.toDouble() / maxChunkPayload).toInt()
+            ceil(payload.size.toDouble() / effectivePiece).toInt()
         } else {
             1
         }
 
         val frames = mutableListOf<ByteArray>()
 
-        if (payload.isEmpty()) {
+        if (payload.isEmpty() && chunkPrefix == null) {
             val header = ByteBuffer.allocate(11).order(ByteOrder.BIG_ENDIAN)
             header.put(PAYLOAD_HEADER)
             header.putShort(0.toShort())
@@ -95,9 +97,10 @@ object ProtocolFramer {
         }
 
         for (i in 0 until numChunks) {
-            val start = i * maxChunkPayload
-            val end = minOf(start + maxChunkPayload, payload.size)
-            val chunkSlice = payload.copyOfRange(start, end)
+            val start = i * effectivePiece
+            val end = minOf(start + effectivePiece, payload.size)
+            val slice = if (payload.isEmpty()) ByteArray(0) else payload.copyOfRange(start, end)
+            val chunkSlice = if (chunkPrefix != null) byteArrayOf(chunkPrefix) + slice else slice
             val crcBytes = CryptoEngine.calculateCrc32Bytes(chunkSlice)
 
             val rawBody = chunkSlice + crcBytes

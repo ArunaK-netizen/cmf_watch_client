@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
@@ -147,7 +149,8 @@ fun ActivityScreen(
 ) {
     val context = LocalContext.current
     val goalStore = remember { UserGoalStore(context) }
-    var goals by remember { mutableStateOf(goalStore.getGoals()) }
+    val goalVersion by UserGoalStore.version.collectAsState()
+    var goals by remember(goalVersion) { mutableStateOf(goalStore.getGoals()) }
     var showGoalDialog by remember { mutableStateOf(false) }
     var showSportPicker by remember { mutableStateOf(false) }
     var selectedSport by remember { mutableStateOf(CmfSport.OUTDOOR_WALK) }
@@ -262,6 +265,13 @@ fun ActivityScreen(
             }
 
             item {
+                ActiveScoreAndLoadCard(
+                    overview = summary.fitnessOverview,
+                    compact = false
+                )
+            }
+
+            item {
                 WeeklyVolumeCard(
                     weeklyKm = weeklyKm,
                     weeklyGoal = weeklyGoal,
@@ -309,19 +319,7 @@ fun ActivityScreen(
             currentGoals = goals,
             onDismiss = { showGoalDialog = false },
             onSave = {
-                goalStore.saveGoals(it)
-                val controller = com.cmfwatch.companion.features.WatchFeatureController.getInstance(context)
-                val syncEnabled = controller.store.settings.value.syncGoals
-                controller.onGoalsChanged { sent ->
-                    val message = when {
-                        sent -> "Goal command sent; the watch doesn't confirm it was applied."
-                        syncEnabled -> "Goals saved on phone; couldn't send now. Will retry next connection."
-                        else -> "Goals saved on phone; watch sync is off."
-                    }
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                }
-                com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(context)
-                    .scheduleAutoBackup(minIntervalMs = 30_000L)
+                saveGoalsAndSync(context, it)
                 goals = it
                 showGoalDialog = false
             }
@@ -744,6 +742,381 @@ private fun StatChip(
     }
 }
 
+/**
+ * Displays 7-day rolling Active Score (PAI / Vitality) and Training Load + Recovery summary.
+ * Shared across the Workouts screen (full 7-day breakdown) and Today screen (compact glance).
+ */
+@Composable
+fun ActiveScoreAndLoadCard(
+    overview: FitnessLoadOverview?,
+    compact: Boolean = false,
+    onClick: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "ACTIVE SCORE & TRAINING LOAD",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.66.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                Text(
+                    text = if (compact) "Readiness & Strain" else "7-Day Vitality & Load",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    color = CmfOnSurface,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            if (overview != null) {
+                val (badgeBg, badgeFg) = when (overview.loadStatusLabel) {
+                    "Optimal" -> CmfSecondaryFixed to CmfOnSecondaryFixedVariant
+                    "High", "Peak" -> CmfErrorContainer to CmfOnErrorContainer
+                    else -> CmfSurfaceLow to CmfOnSurfaceVariant
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(PillShape)
+                        .background(badgeBg)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "${overview.loadStatusLabel} load",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = badgeFg
+                    )
+                }
+            }
+        }
+
+        if (overview == null) {
+            Text(
+                text = "Record a workout with heart rate or sync watch Vitality to track your 7-day Active Score, Training Load, and Recovery.",
+                fontFamily = InterFontFamily,
+                fontSize = 13.sp,
+                color = CmfOnSurfaceVariant
+            )
+            return@Column
+        }
+
+        val scoreFraction = (overview.sevenDayActiveScore / overview.activeScoreGoal.toFloat()).coerceIn(0f, 1f)
+        val recoveryLabel = when (val rec = overview.remainingRecoveryHours) {
+            null -> "--"
+            in 0.0..0.49 -> "Ready"
+            else -> String.format(Locale.US, "%.1fh", rec)
+        }
+
+        if (compact) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(InnerShape)
+                        .background(CmfSurfaceLow.copy(alpha = 0.55f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "ACTIVE SCORE (7D)",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.5.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = overview.sevenDayActiveScore.toString(),
+                            fontFamily = HeadlineFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            color = if (overview.sevenDayActiveScore >= overview.activeScoreGoal) CmfPrimary else CmfOnSurface
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "/ ${overview.activeScoreGoal}",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            color = CmfOnSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(PillShape)
+                            .background(CmfSurfaceContainer)
+                    ) {
+                        if (scoreFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(scoreFraction.coerceAtLeast(0.04f))
+                                    .height(6.dp)
+                                    .clip(PillShape)
+                                    .background(CmfPrimaryContainer)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "+${overview.todayActiveScore} today",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        color = CmfPrimary
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(InnerShape)
+                        .background(CmfSurfaceLow.copy(alpha = 0.55f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "TRAINING LOAD (7D)",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.5.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = overview.sevenDayTrainingLoad.toString(),
+                            fontFamily = HeadlineFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            color = CmfOnSurface
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "+${overview.todayTrainingLoad} today",
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp,
+                            color = CmfSecondary,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                    MiniLoadBars(series = overview.dailySeries, barHeightDp = 20)
+                    Text(
+                        text = "Recovery: $recoveryLabel",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+            }
+            return@Column
+        }
+
+        // Full Workouts screen layout: Active Score panel + Training Load 7-day chart & tiles
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(InnerShape)
+                .background(CmfSurfaceLow.copy(alpha = 0.55f))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = overview.sevenDayActiveScore.toString(),
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 34.sp,
+                        color = if (overview.sevenDayActiveScore >= overview.activeScoreGoal) CmfPrimary else CmfOnSurface
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "/ ${overview.activeScoreGoal} pts",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        color = CmfOnSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "+${overview.todayActiveScore} today",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = CmfPrimary
+                    )
+                    Text(
+                        text = if (overview.fromWatchVitality) "Watch Vitality + HR zones" else "Derived from HR zones",
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(PillShape)
+                    .background(CmfSurfaceContainer)
+            ) {
+                if (scoreFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(scoreFraction.coerceAtLeast(0.03f))
+                            .height(8.dp)
+                            .clip(PillShape)
+                            .background(CmfPrimaryContainer)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Low",
+                    value = "+${overview.lowPoints}",
+                    note = "${overview.lowMinutes} min"
+                )
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Moderate",
+                    value = "+${overview.moderatePoints}",
+                    note = "${overview.moderateMinutes} min"
+                )
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "High",
+                    value = "+${overview.highPoints}",
+                    note = "${overview.highMinutes} min",
+                    noteColor = if (overview.highPoints > 0) CmfPrimary else CmfOnSurfaceVariant
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "7-Day Load",
+                    value = overview.sevenDayTrainingLoad.toString(),
+                    note = overview.weeklyBaselineLoad?.let { "Avg $it / wk" } ?: "Last 7 days"
+                )
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Today Load",
+                    value = overview.todayTrainingLoad.toString(),
+                    note = "${overview.dailySeries.last().workoutCount} session${if (overview.dailySeries.last().workoutCount == 1) "" else "s"}"
+                )
+                StatChip(
+                    modifier = Modifier.weight(1f),
+                    label = "Recovery",
+                    value = recoveryLabel,
+                    note = if (recoveryLabel == "Ready") "Recovered" else "Est. remaining",
+                    noteColor = if (recoveryLabel == "Ready") CmfSecondary else CmfOnSurfaceVariant
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(InnerShape)
+                    .background(CmfSurfaceLow.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "DAILY TRAINING LOAD",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.5.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                MiniLoadBars(series = overview.dailySeries, barHeightDp = 44, showDayLabels = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniLoadBars(
+    series: List<com.cmfwatch.companion.domain.algorithms.DailyLoadPoint>,
+    barHeightDp: Int,
+    showDayLabels: Boolean = false
+) {
+    val maxLoad = (series.maxOfOrNull { it.trainingLoad } ?: 0).coerceAtLeast(1)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        series.forEachIndexed { idx, pt ->
+            val isToday = idx == series.lastIndex
+            val frac = if (pt.trainingLoad > 0) (pt.trainingLoad / maxLoad.toFloat()).coerceIn(0.14f, 1f) else 0.08f
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(barHeightDp.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .fillMaxHeight(frac)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                when {
+                                    pt.trainingLoad == 0 -> CmfSurfaceContainer
+                                    isToday -> CmfPrimaryContainer
+                                    else -> CmfPrimaryContainer.copy(alpha = 0.50f)
+                                }
+                            )
+                    )
+                }
+                if (showDayLabels) {
+                    Text(
+                        text = pt.date.dayOfWeek.name.take(1),
+                        fontFamily = InterFontFamily,
+                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 10.sp,
+                        color = if (isToday) CmfPrimary else CmfOnSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 
 @Composable
@@ -1059,6 +1432,29 @@ private fun MetricCell(
 }
 
 
+/** Saves [goals] locally, pushes to watch if goal sync is enabled, and queues backup. */
+fun saveGoalsAndSync(context: android.content.Context, goals: UserGoals) {
+    UserGoalStore(context).saveGoals(goals)
+    val controller = com.cmfwatch.companion.features.WatchFeatureController.getInstance(context)
+    val syncEnabled = controller.store.settings.value.syncGoals
+    controller.onGoalsChanged { sent ->
+        val message = when {
+            sent -> "Goals saved and synced to watch."
+            syncEnabled -> "Goals saved on phone; watch isn't connected right now."
+            else -> "Goals saved on phone."
+        }
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+    com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(context)
+        .scheduleAutoBackup(minIntervalMs = 30_000L)
+}
+
+fun formatSleepGoalLabel(minutes: Int): String {
+    val h = minutes / 60
+    val m = minutes % 60
+    return if (m == 0) "${h}h" else "${h}h ${m}m"
+}
+
 @Composable
 fun GoalSettingsDialog(
     currentGoals: UserGoals,
@@ -1071,6 +1467,10 @@ fun GoalSettingsDialog(
     var standInput by remember { mutableStateOf(currentGoals.standHoursGoal.toString()) }
     var distInput by remember { mutableStateOf(currentGoals.distanceGoalKm.toString()) }
     var weeklyInput by remember { mutableStateOf(currentGoals.weeklyDistanceGoalKm.toString()) }
+    var sleepHoursInput by remember {
+        val h = currentGoals.sleepGoalMinutes / 60f
+        mutableStateOf(if (currentGoals.sleepGoalMinutes % 60 == 0) h.toInt().toString() else String.format(Locale.US, "%.1f", h))
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = CmfPrimaryContainer,
@@ -1088,6 +1488,9 @@ fun GoalSettingsDialog(
             CmfDialogActions(
                 confirmText = "Save goals",
                 onConfirm = {
+                    val sleepMin = sleepHoursInput.toFloatOrNull()
+                        ?.let { kotlin.math.round(it * 60f).toInt().coerceIn(240, 1440) }
+                        ?: currentGoals.sleepGoalMinutes
                     onSave(
                         currentGoals.copy(
                             stepGoal = (stepInput.toIntOrNull() ?: currentGoals.stepGoal).coerceAtLeast(500),
@@ -1095,7 +1498,8 @@ fun GoalSettingsDialog(
                             exerciseMinutesGoal = (exerciseInput.toIntOrNull() ?: currentGoals.exerciseMinutesGoal).coerceIn(5, 360),
                             standHoursGoal = (standInput.toIntOrNull() ?: currentGoals.standHoursGoal).coerceIn(1, 24),
                             distanceGoalKm = (distInput.toFloatOrNull() ?: currentGoals.distanceGoalKm).coerceAtLeast(0.5f),
-                            weeklyDistanceGoalKm = (weeklyInput.toFloatOrNull() ?: currentGoals.weeklyDistanceGoalKm).coerceAtLeast(1f)
+                            weeklyDistanceGoalKm = (weeklyInput.toFloatOrNull() ?: currentGoals.weeklyDistanceGoalKm).coerceAtLeast(1f),
+                            sleepGoalMinutes = sleepMin
                         )
                     )
                 },
@@ -1171,6 +1575,16 @@ fun GoalSettingsDialog(
                     modifier = Modifier.weight(1f)
                 )
             }
+            OutlinedTextField(
+                value = sleepHoursInput,
+                onValueChange = { sleepHoursInput = it },
+                label = { Text("Sleep goal (hours)", fontSize = 12.sp) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

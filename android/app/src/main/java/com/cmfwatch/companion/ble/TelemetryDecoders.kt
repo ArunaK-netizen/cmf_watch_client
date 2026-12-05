@@ -9,11 +9,17 @@ import com.cmfwatch.companion.domain.models.SpO2Sample
 import com.cmfwatch.companion.domain.models.StepInterval
 import com.cmfwatch.companion.domain.models.StressSample
 import com.cmfwatch.companion.domain.models.WorkoutGpsPoint
+import com.cmfwatch.companion.features.WatchWidgetCard
+import com.cmfwatch.companion.features.WatchWidgetCatalog
+import com.cmfwatch.companion.features.WatchWidgetConfig
+import com.cmfwatch.companion.features.WatchWidgetItem
 import com.cmfwatch.companion.storage.SavedWorkout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 data class BatteryState(
     val level: Int,
@@ -472,6 +478,149 @@ object TelemetryDecoders {
             steps = steps,
             distanceMeters = distance
         )
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Watch quick reply request — 0xFFFF / 0xA06E (verified in fw 1.0.0.73 `0x100d1980`)
+    // Layout: [0x01][msgType u8][segFlag u8][timestamp u32 BE][senderLen u8][sender UTF-8][reply UTF-8]
+    // ---------------------------------------------------------------------------------
+
+    data class DecodedQuickReply(
+        val msgType: Int,
+        val timestampSec: Long,
+        val sender: String,
+        val message: String
+    )
+
+    fun decodeQuickReply(payload: ByteArray): DecodedQuickReply? {
+        if (payload.size < 9 || (payload[0].toInt() and 0xFF) != 0x01) return null
+        val msgType = payload[1].toInt() and 0xFF
+        val timestampSec = u32Be(payload, 3)
+        val senderLen = payload[7].toInt() and 0xFF
+        val textStart = 8 + senderLen
+        if (textStart > payload.size) return null
+        val sender = String(payload, 8, senderLen, Charsets.UTF_8).trimEnd('\u0000')
+        val message = String(payload, textStart, payload.size - textStart, Charsets.UTF_8).trimEnd('\u0000')
+        if (message.isBlank()) return null
+        return DecodedQuickReply(
+            msgType = msgType,
+            timestampSec = timestampSec,
+            sender = sender,
+            message = message
+        )
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Watch Vitality / Active Score — 0xFFFF / 0xA079 (verified in fw 1.0.0.73 0x100cda3c)
+    // Layout: [status=0x01][dayTsSec u32 LE][todayMilli u32 LE][lowMilli u32 LE]
+    //         [midMilli u32 LE][highMilli u32 LE][lowMin u16 LE][midMin u16 LE][highMin u16 LE]
+    // ---------------------------------------------------------------------------------
+
+    data class WatchVitalityReading(
+        val date: LocalDate,
+        val totalScore: Int,
+        val lowScore: Int,
+        val moderateScore: Int,
+        val highScore: Int,
+        val lowMinutes: Int,
+        val moderateMinutes: Int,
+        val highMinutes: Int
+    )
+
+    fun decodeVitality(
+        payload: ByteArray,
+        now: Instant = Instant.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): WatchVitalityReading? {
+        if (payload.size < 9 || (payload[0].toInt() and 0xFF) != 0x01) return null
+        val buf = le(payload)
+        buf.position(1)
+        val dayTsSec = buf.u32()
+        val ts = validTimestamp(dayTsSec, now) ?: return null
+        val date = ts.atZone(zoneId).toLocalDate()
+        val totalScore = (buf.u32() / 1000L).toInt().coerceIn(0, 1000)
+        if (payload.size < 27) {
+            return WatchVitalityReading(
+                date = date,
+                totalScore = totalScore,
+                lowScore = 0,
+                moderateScore = 0,
+                highScore = 0,
+                lowMinutes = 0,
+                moderateMinutes = 0,
+                highMinutes = 0
+            )
+        }
+        val lowScore = (buf.u32() / 1000L).toInt().coerceIn(0, 1000)
+        val midScore = (buf.u32() / 1000L).toInt().coerceIn(0, 1000)
+        val highScore = (buf.u32() / 1000L).toInt().coerceIn(0, 1000)
+        val lowMin = buf.u16().coerceIn(0, 1440)
+        val midMin = buf.u16().coerceIn(0, 1440)
+        val highMin = buf.u16().coerceIn(0, 1440)
+        return WatchVitalityReading(
+            date = date,
+            totalScore = totalScore,
+            lowScore = lowScore,
+            moderateScore = midScore,
+            highScore = highScore,
+            lowMinutes = lowMin,
+            moderateMinutes = midMin,
+            highMinutes = highMin
+        )
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Watch Widgets / Quick Cards — 0xFFFF / 0xA06D (verified in fw 1.0.0.73 0x100d0594)
+    // GET reply: [0x01][cycleScrolling 0/1][count N][N * card...]
+    //   card type=0x01: [0x01][widgetCnt K][K * (widgetId u8, paramId u8)]
+    //   card type=0x02: [0x02][viewId u16 LE]
+    // SET reply: [0x00] (1 byte)
+    // ---------------------------------------------------------------------------------
+
+    sealed interface DecodedQuickCards {
+        data class SetAck(val success: Boolean) : DecodedQuickCards
+        data class Config(val config: WatchWidgetConfig) : DecodedQuickCards
+    }
+
+    fun decodeQuickCards(payload: ByteArray): DecodedQuickCards? {
+        if (payload.isEmpty()) return null
+        val status = payload[0].toInt() and 0xFF
+        if (payload.size == 1) {
+            return DecodedQuickCards.SetAck(status == 0x00)
+        }
+        if (status != 0x01 || payload.size < 3) return null
+        val cycleScrolling = (payload[1].toInt() and 0xFF) != 0
+        val count = (payload[2].toInt() and 0xFF).coerceAtMost(8)
+        var pos = 3
+        val cards = ArrayList<WatchWidgetCard>(count)
+        repeat(count) {
+            if (pos >= payload.size) return@repeat
+            val type = payload[pos++].toInt() and 0xFF
+            when (type) {
+                0x02 -> {
+                    if (pos + 2 > payload.size) return null
+                    val viewId = (payload[pos].toInt() and 0xFF) or ((payload[pos + 1].toInt() and 0xFF) shl 8)
+                    pos += 2
+                    cards += WatchWidgetCard.FullView(viewId)
+                }
+                0x01 -> {
+                    if (pos >= payload.size) return null
+                    val widgetCnt = (payload[pos++].toInt() and 0xFF).coerceAtMost(4)
+                    if (pos + widgetCnt * 2 > payload.size) return null
+                    val items = ArrayList<WatchWidgetItem>(widgetCnt)
+                    repeat(widgetCnt) {
+                        val wid = payload[pos++].toInt() and 0xFF
+                        val pid = payload[pos++].toInt() and 0xFF
+                        if (wid in WatchWidgetCatalog.VALID_WIDGET_IDS) {
+                            items += WatchWidgetItem(wid, pid)
+                        }
+                    }
+                    if (items.isNotEmpty()) cards += WatchWidgetCard.Composite(items)
+                }
+                else -> return null
+            }
+        }
+        return DecodedQuickCards.Config(WatchWidgetConfig(cycleScrolling = cycleScrolling, cards = cards))
     }
 
     private fun u16Be(data: ByteArray, offset: Int): Int =

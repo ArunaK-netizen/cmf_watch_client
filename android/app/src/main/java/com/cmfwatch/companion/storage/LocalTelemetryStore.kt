@@ -3,6 +3,7 @@ package com.cmfwatch.companion.storage
 import android.content.Context
 import android.util.AtomicFile
 import android.util.Log
+import com.cmfwatch.companion.ble.TelemetryDecoders
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import kotlin.math.roundToInt
@@ -121,6 +122,7 @@ class LocalTelemetryStore private constructor(context: Context) {
     private var spo2: List<SpO2Sample>
     private var stress: List<StressSample>
     private var gpsPoints: List<WorkoutGpsPoint>
+    private var vitalityDays: List<TelemetryDecoders.WatchVitalityReading>
 
     init {
         heartRate = load("heart_rate.json", ::parseHr) { legacyArray(KEY_HR_SAMPLES)?.let(::parseLegacyHr) }
@@ -130,6 +132,7 @@ class LocalTelemetryStore private constructor(context: Context) {
         spo2 = load("spo2.json", { a -> parsePairs(a).map { SpO2Sample(it.first, it.second) } }) { null }
         stress = load("stress.json", { a -> parsePairs(a).map { StressSample(it.first, it.second) } }) { null }
         gpsPoints = load("gps_tracks.json", ::parseGps) { null }
+        vitalityDays = load("vitality_days.json", ::parseVitalityDays) { null }
         prefs.edit()
             .remove(KEY_HR_SAMPLES).remove(KEY_STEP_INTERVALS).remove(KEY_WORKOUTS).remove(KEY_SLEEP_SESSIONS)
             .remove("stand_healed_oct25_v2")
@@ -311,6 +314,24 @@ class LocalTelemetryStore private constructor(context: Context) {
         }
     }
 
+    // ------------------------------------------------------------------------------------
+    // Watch Vitality / Active Score (0xFFFF / 0xA079, one snapshot per local day)
+    // ------------------------------------------------------------------------------------
+
+    fun getVitalityDays(): List<TelemetryDecoders.WatchVitalityReading> = synchronized(lock) { vitalityDays }
+
+    fun saveVitalityDay(reading: TelemetryDecoders.WatchVitalityReading) {
+        synchronized(lock) {
+            val cutoffDate = LocalDate.now().minusDays(45)
+            val merged = LinkedHashMap<LocalDate, TelemetryDecoders.WatchVitalityReading>(vitalityDays.size + 1)
+            vitalityDays.forEach { merged[it.date] = it }
+            val existing = merged[reading.date]
+            merged[reading.date] = if (existing != null && reading.totalScore < existing.totalScore) existing else reading
+            vitalityDays = merged.values.filter { !it.date.isBefore(cutoffDate) }.sortedBy { it.date }
+            schedule("vitality_days.json") { serializeVitalityDays(vitalityDays) }
+        }
+    }
+
     private fun <T> upsert(old: List<T>, new: List<T>, time: (T) -> Instant): List<T> {
         val cutoff = Instant.now().minus(VITALS_RETENTION)
         val merged = LinkedHashMap<Instant, T>(old.size + new.size)
@@ -344,6 +365,7 @@ class LocalTelemetryStore private constructor(context: Context) {
             spo2 = emptyList()
             stress = emptyList()
             gpsPoints = emptyList()
+            vitalityDays = emptyList()
             pendingWrites.values.forEach { it.cancel() }
             pendingWrites.clear()
             io.launch { dir.listFiles()?.forEach { it.delete() } }
@@ -361,6 +383,7 @@ class LocalTelemetryStore private constructor(context: Context) {
             put("spo2", JSONArray(serializePairs(spo2.map { it.timestamp to it.percentage })))
             put("stress", JSONArray(serializePairs(stress.map { it.timestamp to it.score })))
             put("gpsTracks", JSONArray(serializeGps(gpsPoints)))
+            put("vitalityDays", JSONArray(serializeVitalityDays(vitalityDays)))
             getStandHoursToday()?.let { put("standHoursToday", it) }
         }
     }
@@ -380,6 +403,9 @@ class LocalTelemetryStore private constructor(context: Context) {
             saveStressSamples(parsePairs(arr).map { StressSample(it.first, it.second) })
         }
         root.optJSONArray("gpsTracks")?.let { saveGpsPoints(parseGps(it)) }
+        root.optJSONArray("vitalityDays")?.let { arr ->
+            parseVitalityDays(arr).forEach { saveVitalityDay(it) }
+        }
         if (root.has("standHoursToday")) {
             setStandHoursToday(root.optInt("standHoursToday"))
         }
@@ -600,4 +626,37 @@ class LocalTelemetryStore private constructor(context: Context) {
         }
         SleepSession(Instant.parse(o.getString("startTime")), Instant.parse(o.getString("endTime")), o.getInt("totalSleepMinutes"), epochs)
     }.distinctBy { it.startTime }.sortedBy { it.startTime }
+
+    private fun serializeVitalityDays(list: List<TelemetryDecoders.WatchVitalityReading>): String {
+        val arr = JSONArray()
+        list.forEach { v ->
+            arr.put(
+                JSONObject()
+                    .put("day", v.date.toEpochDay())
+                    .put("total", v.totalScore)
+                    .put("low", v.lowScore)
+                    .put("mid", v.moderateScore)
+                    .put("high", v.highScore)
+                    .put("lowMin", v.lowMinutes)
+                    .put("midMin", v.moderateMinutes)
+                    .put("highMin", v.highMinutes)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseVitalityDays(arr: JSONArray): List<TelemetryDecoders.WatchVitalityReading> = (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        if (!o.has("day")) return@mapNotNull null
+        TelemetryDecoders.WatchVitalityReading(
+            date = LocalDate.ofEpochDay(o.getLong("day")),
+            totalScore = o.optInt("total", 0),
+            lowScore = o.optInt("low", 0),
+            moderateScore = o.optInt("mid", 0),
+            highScore = o.optInt("high", 0),
+            lowMinutes = o.optInt("lowMin", 0),
+            moderateMinutes = o.optInt("midMin", 0),
+            highMinutes = o.optInt("highMin", 0)
+        )
+    }.distinctBy { it.date }.sortedBy { it.date }
 }

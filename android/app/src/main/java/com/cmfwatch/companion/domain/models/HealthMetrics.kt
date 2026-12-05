@@ -122,7 +122,8 @@ data class DashboardSummary(
     val isDeviceCharging: Boolean = false,
     val activeWatchfaceName: String? = null,
     val activeWatchfaceGroup: String? = null,
-    val activeWatchfacePreviewPath: String? = null
+    val activeWatchfacePreviewPath: String? = null,
+    val fitnessOverview: com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview? = null
 )
 
 /** True while the link is up and authenticated (including while a sync is running). */

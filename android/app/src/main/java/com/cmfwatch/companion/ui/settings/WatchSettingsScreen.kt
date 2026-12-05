@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.Settings
 import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,9 +33,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FitnessCenter
@@ -52,11 +57,13 @@ import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Reply
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -64,9 +71,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -74,8 +83,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
@@ -93,12 +105,25 @@ import com.cmfwatch.companion.features.WatchAlarm
 import com.cmfwatch.companion.features.WatchContact
 import com.cmfwatch.companion.features.WatchFeatureController
 import com.cmfwatch.companion.features.WatchNotificationListener
+import com.cmfwatch.companion.features.WatchSettings
 import com.cmfwatch.companion.features.WatchTaskReminder
+import com.cmfwatch.companion.features.WatchSettingsStore
+import com.cmfwatch.companion.features.WatchWidgetCard
+import com.cmfwatch.companion.features.WatchWidgetCatalog
+import com.cmfwatch.companion.features.WatchWidgetConfig
+import com.cmfwatch.companion.features.WatchWidgetItem
+import com.cmfwatch.companion.features.WatchWidgetOption
 import com.cmfwatch.companion.features.WeatherLocation
 import com.cmfwatch.companion.features.WeatherSync
 import com.cmfwatch.companion.features.WomensHealthConfig
 import com.cmfwatch.companion.features.WorldClockCatalog
+import com.cmfwatch.companion.storage.UserGoalStore
+import com.cmfwatch.companion.ui.activity.GoalSettingsDialog
+import com.cmfwatch.companion.ui.activity.formatSleepGoalLabel
+import com.cmfwatch.companion.ui.activity.saveGoalsAndSync
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.cmfwatch.companion.ui.components.CmfDatePickerPopup
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfDialogActions
@@ -130,6 +155,8 @@ private val GroupShape = RoundedCornerShape(24.dp)
 enum class SettingsPage {
     MAIN,
     NOTIFICATIONS,
+    QUICK_REPLIES,
+    WIDGETS,
     ALARMS,
     CONTACTS,
     WORKOUTS,
@@ -149,7 +176,14 @@ fun WatchSettingsScreen(
 ) {
     when (page) {
         SettingsPage.MAIN -> MainSettings(connected, onNavigate, onBack, modifier)
-        SettingsPage.NOTIFICATIONS -> NotificationSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.NOTIFICATIONS -> NotificationSettings(
+            connected,
+            onNavigateQuickReplies = { onNavigate(SettingsPage.QUICK_REPLIES) },
+            onBack = { onNavigate(SettingsPage.MAIN) },
+            modifier = modifier
+        )
+        SettingsPage.QUICK_REPLIES -> QuickReplySettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.WIDGETS -> WatchWidgetsSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.ALARMS -> AlarmSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.CONTACTS -> ContactSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.WORKOUTS -> WorkoutListSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
@@ -189,8 +223,13 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
     val worldClockCities by controller.store.worldClockCities.collectAsState()
     val womensHealth by controller.store.womensHealth.collectAsState()
     val taskReminders by controller.store.taskReminders.collectAsState()
+    val quickReplies by controller.store.quickReplies.collectAsState()
+    val watchWidgets by controller.store.watchWidgets.collectAsState()
     val access = rememberNotificationAccess()
     val toast = rememberResultToast()
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, goalVersion) { UserGoalStore(context).getGoals() }
+    var showGoalDialog by remember { mutableStateOf(false) }
 
     SettingsList(title = "Watch settings", backLabel = "Device", onBack = onBack, modifier = modifier) {
         item { ConnectionNote(connected) }
@@ -222,6 +261,17 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                 )
                 Divider()
                 NavRow(
+                    icon = Icons.Outlined.Reply,
+                    title = "Quick replies",
+                    subtitle = if (controller.store.quickRepliesManaged) {
+                        "${quickReplies.size} custom ${if (quickReplies.size == 1) "reply" else "replies"}"
+                    } else {
+                        "${quickReplies.size} preset replies"
+                    },
+                    onClick = { onNavigate(SettingsPage.QUICK_REPLIES) }
+                )
+                Divider()
+                NavRow(
                     icon = Icons.Outlined.Alarm,
                     title = "Alarms",
                     subtitle = when {
@@ -248,6 +298,21 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     title = "Workouts on the watch",
                     subtitle = sports?.let { "${it.size} workouts" } ?: "Not arranged from this phone",
                     onClick = { onNavigate(SettingsPage.WORKOUTS) }
+                )
+                Divider()
+                ToggleRow(
+                    title = "Auto workout detection",
+                    subtitle = "Watch detects walking, running or cycling automatically",
+                    value = settings.workoutDetection
+                ) { controller.setWorkoutDetection(it, toast) }
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.Widgets,
+                    title = "Watch widgets",
+                    subtitle = watchWidgets?.let { cfg ->
+                        "${cfg.cards.size} widget ${if (cfg.cards.size == 1) "card" else "cards"}"
+                    } ?: "Customize tiles shown beside the watch face",
+                    onClick = { onNavigate(SettingsPage.WIDGETS) }
                 )
                 Divider()
                 NavRow(
@@ -290,10 +355,12 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
             }
         }
 
-        item { GroupTitle("Alerts") }
+        item { GroupTitle("Alerts & Do Not Disturb") }
         item {
             val alerts = settings.heartAlerts ?: HeartAlerts()
             Group {
+                DndSettingsRows(settings, controller, toast)
+                Divider()
                 ChoiceRow(
                     title = "High heart rate",
                     subtitle = "Watch alerts you while resting above this",
@@ -390,8 +457,20 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     if (DateFormat.is24HourFormat(context)) "Phone uses 24-hour time" else "Phone uses 12-hour time",
                     settings.syncTimeFormat
                 ) { controller.setSyncTimeFormat(it, toast) }
+            }
+        }
+
+        item { GroupTitle("Daily & sleep goals") }
+        item {
+            Group {
+                NavRow(
+                    icon = Icons.Outlined.EmojiEvents,
+                    title = "Edit goals",
+                    subtitle = "${goals.stepGoal} steps · ${goals.caloriesGoal} kcal · Sleep ${formatSleepGoalLabel(goals.sleepGoalMinutes)}",
+                    onClick = { showGoalDialog = true }
+                )
                 Divider()
-                ToggleRow("Send goals to the watch", "Use this app's step, distance and calorie goals", settings.syncGoals) {
+                ToggleRow("Send goals to the watch", "Sync step, distance, calorie, exercise, stand and sleep goals", settings.syncGoals) {
                     controller.setSyncGoals(it, toast)
                 }
             }
@@ -403,6 +482,17 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     "\"Watch default\" and are left as they are. Anything you set is re-applied each time the watch connects."
             )
         }
+    }
+
+    if (showGoalDialog) {
+        GoalSettingsDialog(
+            currentGoals = goals,
+            onDismiss = { showGoalDialog = false },
+            onSave = {
+                saveGoalsAndSync(context, it)
+                showGoalDialog = false
+            }
+        )
     }
 }
 
@@ -422,21 +512,160 @@ private fun ReminderRows(title: String, subtitle: String, reminder: Reminder?, o
     }
 }
 
+@Composable
+private fun DndSettingsRows(
+    settings: WatchSettings,
+    controller: WatchFeatureController,
+    toast: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val is24h = DateFormat.is24HourFormat(context)
+    val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
+    val sched = settings.dndSchedule
+    val startText = LocalTime.of(sched.startHour, sched.startMinute).format(timeFormat)
+    val endText = LocalTime.of(sched.endHour, sched.endMinute).format(timeFormat)
+    val activeBySchedule = sched.enabled && sched.isActiveAt(LocalTime.now())
+
+    // Null = editing none; true = editing start time; false = editing end time.
+    var editingStart by remember { mutableStateOf<Boolean?>(null) }
+
+    editingStart?.let { pickStart ->
+        CmfTimePickerPopup(
+            title = if (pickStart) "DND starts" else "DND ends",
+            initialHour = if (pickStart) sched.startHour else sched.endHour,
+            initialMinute = if (pickStart) sched.startMinute else sched.endMinute,
+            is24Hour = is24h,
+            icon = Icons.Outlined.Schedule,
+            onConfirm = { h, m ->
+                editingStart = null
+                val updated = if (pickStart) sched.copy(startHour = h, startMinute = m) else sched.copy(endHour = h, endMinute = m)
+                controller.setDndSchedule(updated, toast)
+            },
+            onDismiss = { editingStart = null }
+        )
+    }
+
+    ToggleRow(
+        title = "Do Not Disturb",
+        subtitle = if (activeBySchedule && settings.doNotDisturb != true) {
+            "Active now by schedule ($startText – $endText)"
+        } else {
+            "Silence notifications, calls and alerts on your watch"
+        },
+        value = settings.doNotDisturb
+    ) { controller.setDoNotDisturb(it, toast) }
+    Divider()
+    ToggleRow(
+        title = "Scheduled Do Not Disturb",
+        subtitle = if (sched.enabled) {
+            "$startText – $endText daily" + if (activeBySchedule) " · Active now" else ""
+        } else {
+            "Turn Do Not Disturb on automatically during quiet hours"
+        },
+        value = sched.enabled
+    ) { on -> controller.setDndSchedule(sched.copy(enabled = on), toast) }
+    if (sched.enabled) {
+        TimePillRow("From", startText, indent = true) { editingStart = true }
+        TimePillRow("To", endText, indent = true) { editingStart = false }
+    }
+}
+
+@Composable
+private fun TimePillRow(title: String, timeText: String, indent: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(start = if (indent) 34.dp else 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            color = CmfOnSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Row(
+            modifier = Modifier
+                .clip(CmfPillShape)
+                .background(CmfPrimaryContainer.copy(alpha = 0.12f))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                timeText,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = CmfPrimaryContainer
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Outlined.ChevronRight,
+                null,
+                tint = CmfPrimaryContainer,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
 // ----------------------------------------------------------------------------------------
 // Notifications page
 // ----------------------------------------------------------------------------------------
 
 @Composable
-private fun NotificationSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+private fun NotificationSettings(
+    connected: Boolean,
+    onNavigateQuickReplies: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier
+) {
     val context = LocalContext.current
     val controller = remember { WatchFeatureController.getInstance(context) }
+    val settings by controller.store.settings.collectAsState()
     val prefs by controller.store.notifications.collectAsState()
+    val quickReplies by controller.store.quickReplies.collectAsState()
+    val toast = rememberResultToast()
     val access = rememberNotificationAccess()
     val pm = context.packageManager
-    val apps = remember(prefs.seenPackages) {
-        prefs.seenPackages.keys
-            .map { pkg -> pkg to (runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: pkg) }
-            .sortedBy { it.second.lowercase() }
+    val installedApps by produceState<List<Pair<String, String>>?>(
+        initialValue = null,
+        prefs.seenPackages,
+        prefs.mutedPackages
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val map = LinkedHashMap<String, String>()
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName) continue
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
+                map.putIfAbsent(pkg, label)
+            }
+            for (pkg in prefs.seenPackages.keys + prefs.mutedPackages) {
+                if (pkg == context.packageName || map.containsKey(pkg)) continue
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: pkg
+                map[pkg] = label
+            }
+            map.entries
+                .map { it.key to it.value }
+                .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
+        }
+    }
+    var appQuery by remember { mutableStateOf("") }
+    val allApps = installedApps.orEmpty()
+    val filteredApps = remember(allApps, appQuery) {
+        val q = appQuery.trim().lowercase()
+        if (q.isEmpty()) allApps
+        else allApps.filter { (pkg, label) -> label.lowercase().contains(q) || pkg.lowercase().contains(q) }
     }
 
     SettingsList(title = "Notifications", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
@@ -471,6 +700,8 @@ private fun NotificationSettings(connected: Boolean, onBack: () -> Unit, modifie
 
         item {
             Group {
+                DndSettingsRows(settings, controller, toast)
+                Divider()
                 ToggleRow("Send notifications to watch", null, prefs.enabled) { on ->
                     controller.store.updateNotifications { it.copy(enabled = on) }
                 }
@@ -482,6 +713,13 @@ private fun NotificationSettings(connected: Boolean, onBack: () -> Unit, modifie
                 ToggleRow("Only when I'm not using the phone", "Skip notifications while the phone is unlocked and on", prefs.skipWhenPhoneInUse) { on ->
                     controller.store.updateNotifications { it.copy(skipWhenPhoneInUse = on) }
                 }
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.Reply,
+                    title = "Quick replies",
+                    subtitle = "${quickReplies.size} preset replies for messages on the watch",
+                    onClick = onNavigateQuickReplies
+                )
             }
         }
 
@@ -499,18 +737,124 @@ private fun NotificationSettings(connected: Boolean, onBack: () -> Unit, modifie
             }
         }
 
-        item { GroupTitle("Apps") }
-        if (apps.isEmpty()) {
-            item { Footnote("Apps appear here after they post a notification. Every app is sent unless you switch it off.") }
+        item {
+            val allowedCount = allApps.count { (pkg, _) -> pkg !in prefs.mutedPackages }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GroupTitle(
+                    if (installedApps == null) "Apps (loading…)"
+                    else "Apps ($allowedCount/${allApps.size} allowed)"
+                )
+                if (allApps.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Allow all",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = CmfPrimary,
+                            modifier = Modifier
+                                .clip(CmfPillShape)
+                                .clickable {
+                                    controller.store.updateNotifications { it.copy(mutedPackages = emptySet()) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            text = "Mute all",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = CmfOnSurfaceVariant,
+                            modifier = Modifier
+                                .clip(CmfPillShape)
+                                .clickable {
+                                    controller.store.updateNotifications {
+                                        it.copy(mutedPackages = allApps.map { (pkg, _) -> pkg }.toSet())
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CmfPillShape)
+                    .background(CmfSurfaceLowest)
+                    .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (appQuery.isEmpty()) Text("Search installed apps…", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                    BasicTextField(
+                        value = appQuery,
+                        onValueChange = { appQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                        cursorBrush = SolidColor(CmfPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+        if (installedApps != null && filteredApps.isEmpty()) {
+            item { Footnote(if (allApps.isEmpty()) "No launchable apps found." else "No apps matching \"$appQuery\".") }
         } else {
-            item {
-                Group {
-                    apps.forEachIndexed { i, (pkg, label) ->
-                        if (i > 0) Divider()
-                        ToggleRow(label, null, pkg !in prefs.mutedPackages) { on ->
+            items(filteredApps, key = { it.first }) { (pkg, label) ->
+                val allowed = pkg !in prefs.mutedPackages
+                val iconBitmap by produceState<ImageBitmap?>(initialValue = null, pkg) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching { pm.getApplicationIcon(pkg).toBitmap(72, 72).asImageBitmap() }.getOrNull()
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CmfSurfaceLowest)
+                        .clickable {
                             controller.store.updateNotifications {
-                                it.copy(mutedPackages = if (on) it.mutedPackages - pkg else it.mutedPackages + pkg)
+                                it.copy(mutedPackages = if (!allowed) it.mutedPackages - pkg else it.mutedPackages + pkg)
                             }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (iconBitmap != null) {
+                        Image(
+                            bitmap = iconBitmap!!,
+                            contentDescription = null,
+                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                        )
+                    } else {
+                        Box(
+                            Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(CmfSurfaceLow),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.Notifications, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                        if (pkg in prefs.seenPackages) {
+                            Text("Recently notified", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CmfSwitch(allowed) { on ->
+                        controller.store.updateNotifications {
+                            it.copy(mutedPackages = if (on) it.mutedPackages - pkg else it.mutedPackages + pkg)
                         }
                     }
                 }
@@ -537,6 +881,548 @@ private fun rememberNotificationAccess(): Boolean {
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     return granted
+}
+
+// ----------------------------------------------------------------------------------------
+// Quick replies page (0x9073)
+// ----------------------------------------------------------------------------------------
+
+@Composable
+private fun QuickReplySettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val replies by controller.store.quickReplies.collectAsState()
+    val toast = rememberResultToast()
+    var editing by remember { mutableStateOf<Pair<Int?, String>?>(null) }
+
+    fun save(next: List<String>) = controller.saveQuickReplies(next, toast)
+
+    editing?.let { (editIndex, initialText) ->
+        var text by remember(editIndex, initialText) { mutableStateOf(initialText) }
+        val utf8Bytes = text.toByteArray(Charsets.UTF_8).size
+        CmfPopupDialog(
+            title = if (editIndex != null) "Edit quick reply" else "New quick reply",
+            subtitle = "Shown on your watch when replying to supported messages",
+            icon = Icons.Outlined.Reply,
+            onDismissRequest = { editing = null },
+            footer = {
+                CmfDialogActions(
+                    confirmText = "Save",
+                    confirmEnabled = text.trim().isNotEmpty(),
+                    onConfirm = {
+                        val trimmed = text.trim()
+                        val next = if (editIndex != null) {
+                            replies.mapIndexed { idx, s -> if (idx == editIndex) trimmed else s }
+                        } else {
+                            replies + trimmed
+                        }
+                        save(next)
+                        editing = null
+                    },
+                    dismissText = "Cancel",
+                    onDismiss = { editing = null }
+                )
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CmfSurfaceLow)
+                        .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    if (text.isEmpty()) Text("Type a short reply…", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                    BasicTextField(
+                        value = text,
+                        onValueChange = {
+                            if (it.toByteArray(Charsets.UTF_8).size <= WatchCommands.MAX_QUICK_REPLY_BYTES) text = it
+                        },
+                        maxLines = 3,
+                        textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                        cursorBrush = SolidColor(CmfPrimaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(
+                    "$utf8Bytes / ${WatchCommands.MAX_QUICK_REPLY_BYTES} bytes",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            }
+        }
+    }
+
+    SettingsList(title = "Quick replies", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+        item {
+            Footnote(
+                "Messages from apps with notification reply (SMS, WhatsApp, Telegram, etc.) show a Quick Reply button on your watch. " +
+                    "Reorder or edit up to ${WatchCommands.MAX_QUICK_REPLIES} preset replies."
+            )
+        }
+        item { GroupTitle("Replies (${replies.size}/${WatchCommands.MAX_QUICK_REPLIES})") }
+        if (replies.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().cmfCard().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Text("No quick replies configured", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                }
+            }
+        } else {
+            item {
+                Group {
+                    replies.forEachIndexed { idx, reply ->
+                        if (idx > 0) Divider()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { editing = idx to reply }
+                                .padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${idx + 1}",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                color = CmfOnSurfaceVariant,
+                                modifier = Modifier.width(24.dp)
+                            )
+                            Text(
+                                reply,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                color = CmfOnSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SmallIcon(Icons.Outlined.KeyboardArrowUp, "Move up", enabled = idx > 0) {
+                                save(replies.toMutableList().also { java.util.Collections.swap(it, idx, idx - 1) })
+                            }
+                            SmallIcon(Icons.Outlined.KeyboardArrowDown, "Move down", enabled = idx < replies.lastIndex) {
+                                save(replies.toMutableList().also { java.util.Collections.swap(it, idx, idx + 1) })
+                            }
+                            SmallIcon(Icons.Outlined.Delete, "Delete", enabled = replies.size > 1) {
+                                save(replies.filterIndexed { i, _ -> i != idx })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+                if (replies.size < WatchCommands.MAX_QUICK_REPLIES) {
+                    SecondaryButton("Add reply", icon = Icons.Outlined.Add) { editing = null to "" }
+                }
+                SecondaryButton("Sync defaults", icon = Icons.Outlined.Refresh) {
+                    save(WatchSettingsStore.DEFAULT_QUICK_REPLIES)
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Watch Widgets page (0xFFFF / 0x906D)
+// ----------------------------------------------------------------------------------------
+
+@Composable
+private fun WatchWidgetsSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val savedConfig by controller.store.watchWidgets.collectAsState()
+    val toast = rememberResultToast()
+    var syncingFromWatch by remember { mutableStateOf(false) }
+    var addingToCardIndex by remember { mutableStateOf<Int?>(null) }
+    var pickingSportForCard by remember { mutableStateOf<Pair<Int, WatchWidgetOption>?>(null) }
+
+    LaunchedEffect(connected) {
+        if (connected && savedConfig == null) {
+            syncingFromWatch = true
+            controller.refreshWatchWidgets { syncingFromWatch = false }
+        }
+    }
+
+    fun save(next: WatchWidgetConfig) = controller.saveWatchWidgets(next, toast)
+
+    pickingSportForCard?.let { (cardIdx, option) ->
+        var sportQuery by remember { mutableStateOf("") }
+        val filteredSports = remember(sportQuery) {
+            val q = sportQuery.trim().lowercase()
+            CmfSport.selectable.filter { q.isEmpty() || it.displayName.lowercase().contains(q) }
+        }
+        CmfPopupDialog(
+            title = "Pick workout for tile",
+            subtitle = option.title,
+            icon = Icons.Outlined.FitnessCenter,
+            onDismissRequest = { pickingSportForCard = null },
+            footer = {
+                CmfDialogActions(confirmText = "Cancel", onConfirm = { pickingSportForCard = null })
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(CmfPillShape)
+                        .background(CmfSurfaceLow)
+                        .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (sportQuery.isEmpty()) Text("Filter workouts…", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                        BasicTextField(
+                            value = sportQuery,
+                            onValueChange = { sportQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface),
+                            cursorBrush = SolidColor(CmfPrimaryContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                val cfg = savedConfig
+                Column(
+                    modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    filteredSports.forEach { sport ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CmfSurfaceLow.copy(alpha = 0.6f))
+                                .clickable {
+                                    pickingSportForCard = null
+                                    if (cfg != null) {
+                                        val newItem = WatchWidgetItem(option.widgetId, sport.id)
+                                        val nextCards = cfg.cards.toMutableList()
+                                        if (cardIdx == nextCards.size) {
+                                            nextCards += WatchWidgetCard.Composite(listOf(newItem))
+                                        } else {
+                                            val c = nextCards[cardIdx]
+                                            if (c is WatchWidgetCard.Composite) {
+                                                nextCards[cardIdx] = c.copy(items = c.items + newItem)
+                                            }
+                                        }
+                                        save(cfg.copy(cards = nextCards))
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(sport.displayName, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = CmfOnSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    addingToCardIndex?.let { cardIdx ->
+        val cfg = savedConfig ?: WatchWidgetCatalog.STARTER_CONFIG
+        val isNewCard = cardIdx >= cfg.cards.size
+        val currentItems = if (isNewCard) emptyList() else (cfg.cards[cardIdx] as? WatchWidgetCard.Composite)?.items.orEmpty()
+        val freeSlots = WatchWidgetCatalog.SLOTS_PER_CARD - WatchWidgetCatalog.slotsUsed(currentItems)
+        var query by remember { mutableStateOf("") }
+        val choices = remember(query, freeSlots) {
+            val q = query.trim().lowercase()
+            WatchWidgetCatalog.options.filter { opt ->
+                opt.sizeSlots <= freeSlots &&
+                    (q.isEmpty() || opt.title.lowercase().contains(q) || opt.family.lowercase().contains(q))
+            }
+        }
+        CmfPopupDialog(
+            title = if (isNewCard) "New widget card" else "Add widget",
+            subtitle = "$freeSlots slot${if (freeSlots == 1) "" else "s"} available on this screen",
+            icon = Icons.Outlined.Widgets,
+            onDismissRequest = { addingToCardIndex = null },
+            footer = {
+                CmfDialogActions(confirmText = "Cancel", onConfirm = { addingToCardIndex = null })
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(CmfPillShape)
+                        .background(CmfSurfaceLow)
+                        .border(1.dp, CmfOutlineVariant.copy(alpha = 0.5f), CmfPillShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (query.isEmpty()) Text("Search widgets…", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface),
+                            cursorBrush = SolidColor(CmfPrimaryContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    choices.forEach { option ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CmfSurfaceLow.copy(alpha = 0.65f))
+                                .clickable {
+                                    addingToCardIndex = null
+                                    if (option.supportsSportParam) {
+                                        pickingSportForCard = cardIdx to option
+                                    } else {
+                                        val newItem = WatchWidgetItem(option.widgetId, 0)
+                                        val nextCards = cfg.cards.toMutableList()
+                                        if (isNewCard) {
+                                            nextCards += WatchWidgetCard.Composite(listOf(newItem))
+                                        } else {
+                                            val c = nextCards[cardIdx]
+                                            if (c is WatchWidgetCard.Composite) {
+                                                nextCards[cardIdx] = c.copy(items = c.items + newItem)
+                                            }
+                                        }
+                                        save(cfg.copy(cards = nextCards))
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(option.title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                                Text(option.family, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                            }
+                            Box(
+                                Modifier
+                                    .clip(CmfPillShape)
+                                    .background(if (option.sizeSlots == 2) CmfPrimaryContainer.copy(alpha = 0.14f) else CmfSurfaceLowest)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (option.sizeSlots == 2) "Wide · 2 slots" else "Compact · 1 slot",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    color = if (option.sizeSlots == 2) CmfPrimary else CmfOnSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsList(title = "Watch widgets", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item { ConnectionNote(connected) }
+        item {
+            Footnote(
+                "Arrange the widget cards shown when swiping left or right from the watch face " +
+                    "(up to ${WatchWidgetCatalog.MAX_CARDS} cards, ${WatchWidgetCatalog.SLOTS_PER_CARD} slots per card)."
+            )
+        }
+
+        val config = savedConfig
+        if (config == null) {
+            item {
+                Column(Modifier.fillMaxWidth().cmfCard().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (syncingFromWatch) "Reading widgets from your watch…" else "Load your watch's current widgets",
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        "Read the active cards from your watch first so nothing already configured is replaced unintentionally.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton(if (syncingFromWatch) "Reading…" else "Read from watch", enabled = connected && !syncingFromWatch) {
+                            syncingFromWatch = true
+                            controller.refreshWatchWidgets { res ->
+                                syncingFromWatch = false
+                                if (res == null) {
+                                    Toast.makeText(context, "Could not read widgets from watch.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        SecondaryButton("Starter layout") {
+                            save(WatchWidgetCatalog.STARTER_CONFIG)
+                        }
+                    }
+                }
+            }
+            return@SettingsList
+        }
+
+        item {
+            Group {
+                ToggleRow(
+                    title = "Loop cards continuously",
+                    subtitle = "Swipe smoothly past the last card back to the watch face",
+                    value = config.cycleScrolling
+                ) { on ->
+                    save(config.copy(cycleScrolling = on))
+                }
+            }
+        }
+
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GroupTitle("Cards (${config.cards.size}/${WatchWidgetCatalog.MAX_CARDS})")
+                if (connected) {
+                    Text(
+                        text = if (syncingFromWatch) "Syncing…" else "Refresh from watch",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = CmfPrimary,
+                        modifier = Modifier
+                            .clip(CmfPillShape)
+                            .clickable(enabled = !syncingFromWatch) {
+                                syncingFromWatch = true
+                                controller.refreshWatchWidgets { syncingFromWatch = false }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        items(config.cards.size) { cardIdx ->
+            val card = config.cards[cardIdx]
+            Column(Modifier.fillMaxWidth().cmfCard().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Card ${cardIdx + 1}",
+                            fontFamily = HeadlineFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = CmfOnSurface
+                        )
+                        val sub = when (card) {
+                            is WatchWidgetCard.FullView -> "Full app screen #${card.viewId}"
+                            is WatchWidgetCard.Composite -> "${WatchWidgetCatalog.slotsUsed(card.items)} / ${WatchWidgetCatalog.SLOTS_PER_CARD} slots used"
+                        }
+                        Text(sub, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                    }
+                    SmallIcon(Icons.Outlined.KeyboardArrowUp, "Move card up", enabled = cardIdx > 0) {
+                        save(config.copy(cards = config.cards.toMutableList().also { java.util.Collections.swap(it, cardIdx, cardIdx - 1) }))
+                    }
+                    SmallIcon(Icons.Outlined.KeyboardArrowDown, "Move card down", enabled = cardIdx < config.cards.lastIndex) {
+                        save(config.copy(cards = config.cards.toMutableList().also { java.util.Collections.swap(it, cardIdx, cardIdx + 1) }))
+                    }
+                    SmallIcon(Icons.Outlined.Delete, "Delete card", enabled = config.cards.size > 1) {
+                        save(config.copy(cards = config.cards.filterIndexed { i, _ -> i != cardIdx }))
+                    }
+                }
+
+                when (card) {
+                    is WatchWidgetCard.FullView -> {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CmfSurfaceLow.copy(alpha = 0.6f))
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                "Full-screen card (View #${card.viewId})",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                color = CmfOnSurface
+                            )
+                        }
+                    }
+                    is WatchWidgetCard.Composite -> {
+                        card.items.forEachIndexed { itemIdx, item ->
+                            val cost = WatchWidgetCatalog.slotCost(item.widgetId)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CmfSurfaceLow.copy(alpha = 0.65f))
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        WatchWidgetCatalog.describeItem(item),
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = CmfOnSurface
+                                    )
+                                    Text(
+                                        if (cost == 2) "Wide · 2 slots" else "Compact · 1 slot",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 11.sp,
+                                        color = CmfOnSurfaceVariant
+                                    )
+                                }
+                                SmallIcon(Icons.Outlined.KeyboardArrowUp, "Move tile up", enabled = itemIdx > 0) {
+                                    val updatedItems = card.items.toMutableList().also { java.util.Collections.swap(it, itemIdx, itemIdx - 1) }
+                                    val nextCards = config.cards.toMutableList().also { it[cardIdx] = card.copy(items = updatedItems) }
+                                    save(config.copy(cards = nextCards))
+                                }
+                                SmallIcon(Icons.Outlined.KeyboardArrowDown, "Move tile down", enabled = itemIdx < card.items.lastIndex) {
+                                    val updatedItems = card.items.toMutableList().also { java.util.Collections.swap(it, itemIdx, itemIdx + 1) }
+                                    val nextCards = config.cards.toMutableList().also { it[cardIdx] = card.copy(items = updatedItems) }
+                                    save(config.copy(cards = nextCards))
+                                }
+                                SmallIcon(Icons.Outlined.Delete, "Remove tile", enabled = card.items.size > 1) {
+                                    val updatedItems = card.items.filterIndexed { j, _ -> j != itemIdx }
+                                    val nextCards = config.cards.toMutableList().also { it[cardIdx] = card.copy(items = updatedItems) }
+                                    save(config.copy(cards = nextCards))
+                                }
+                            }
+                        }
+
+                        val freeSlots = WatchWidgetCatalog.SLOTS_PER_CARD - WatchWidgetCatalog.slotsUsed(card.items)
+                        if (freeSlots > 0 && card.items.size < 4) {
+                            SecondaryButton(
+                                text = "Add widget ($freeSlots slot${if (freeSlots == 1) "" else "s"} free)",
+                                icon = Icons.Outlined.Add
+                            ) {
+                                addingToCardIndex = cardIdx
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (config.cards.size < WatchWidgetCatalog.MAX_CARDS) {
+            item {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    SecondaryButton("Add widget card", icon = Icons.Outlined.Add) {
+                        addingToCardIndex = config.cards.size
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------------------
@@ -730,6 +1616,7 @@ private fun ContactSettings(connected: Boolean, onBack: () -> Unit, modifier: Mo
 private fun WorkoutListSettings(connected: Boolean, onBack: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val controller = remember { WatchFeatureController.getInstance(context) }
+    val settings by controller.store.settings.collectAsState()
     val saved by controller.store.sports.collectAsState()
     val toast = rememberResultToast()
     var picking by remember { mutableStateOf(false) }
@@ -738,6 +1625,15 @@ private fun WorkoutListSettings(connected: Boolean, onBack: () -> Unit, modifier
     fun save(sports: List<CmfSport>) = controller.saveSports(sports.map { it.id }, toast)
 
     SettingsList(title = "Workouts on the watch", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
+        item {
+            Group {
+                ToggleRow(
+                    title = "Auto workout detection",
+                    subtitle = "Prompt on watch when activity starts automatically",
+                    value = settings.workoutDetection
+                ) { controller.setWorkoutDetection(it, toast) }
+            }
+        }
         item {
             Footnote(
                 "Choose which workouts the watch lists and in what order. Saving replaces the watch's list " +
@@ -1040,11 +1936,21 @@ private fun <T> ChoiceRow(
 }
 
 @Composable
-private fun PrimaryButton(text: String, onClick: () -> Unit) {
+private fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        Modifier.clip(CmfPillShape).background(CmfPrimaryContainer).clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 12.dp)
+        Modifier
+            .clip(CmfPillShape)
+            .background(if (enabled) CmfPrimaryContainer else CmfPrimaryContainer.copy(alpha = 0.45f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 12.dp)
     ) {
-        Text(text, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
+        Text(
+            text,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            color = if (enabled) Color.White else Color.White.copy(alpha = 0.75f)
+        )
     }
 }
 

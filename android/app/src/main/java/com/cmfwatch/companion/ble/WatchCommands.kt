@@ -1,5 +1,8 @@
 package com.cmfwatch.companion.ble
 
+import com.cmfwatch.companion.features.WatchWidgetCard
+import com.cmfwatch.companion.features.WatchWidgetCatalog
+import com.cmfwatch.companion.features.WatchWidgetConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -20,8 +23,11 @@ object WatchCommands {
     val HEART_ALERTS = 0xFFFF to 0x9059
     val WRIST_RAISE = 0x0062 to 0x0001
     val TIME_FORMAT = 0x005F to 0x0001
+    val DO_NOT_DISTURB = 0x0099 to 0x0001
     val UNIT_LENGTH = 0xFFFF to 0x9067
     val UNIT_TEMPERATURE = 0xFFFF to 0x9068
+    val SLEEP_TARGET = 0xFFFF to 0x9074
+    val SPORT_DETECTION = 0xFFFF to 0x907A
     val STANDING_REMINDER = 0x0060 to 0x0001
     val WATER_REMINDER = 0x0061 to 0x0001
     val CONTACTS = 0x00D5 to 0x0001
@@ -31,6 +37,11 @@ object WatchCommands {
     val WORLD_CLOCK_DST = 0xFFFF to 0x9083
     val FEMALE_CYCLE = 0xFFFF to 0x9071
     val TASK_REMINDER = 0xFFFF to 0x9072
+    val QUICK_REPLY_SYNC = 0xFFFF to 0x9073
+    val QUICK_REPLY_RESULT = 0xFFFF to 0x906E
+    val QUICK_CARDS = 0xFFFF to 0x906D
+    val VITALITY_SW_SET = 0xFFFF to 0x9070
+    val VITALITY_GET = 0xFFFF to 0x9079
     val GPS_PUSH = 0xFFFF to 0x906A
     val SPORT_LINKAGE_SET = 0xFFFF to 0x9076
     val SPORT_LINKAGE_GPS = 0xFFFF to 0x9077
@@ -103,19 +114,59 @@ object WatchCommands {
     const val NOTIFICATION_TITLE_MAX_BYTES = 20
     const val NOTIFICATION_BODY_MAX_BYTES = 128
 
-    /** [icon u8][0x00][time u32][title length u8][title][body] */
-    fun notification(icon: Int, epochSeconds: Long, title: String, body: String): ByteArray {
+    /**
+     * `[icon u8][msg_flag u8][time u32][title length u8][title][body]`.
+     * Bit 1 (`0x02`) of `msg_flag` enables Quick Reply on the watch (`app_073.bin` `0x10070e1a`).
+     */
+    fun notification(
+        icon: Int,
+        epochSeconds: Long,
+        title: String,
+        body: String,
+        replyable: Boolean = false
+    ): ByteArray {
         val t = truncateUtf8(title.trim(), NOTIFICATION_TITLE_MAX_BYTES)
         val b = truncateUtf8(body.trim(), NOTIFICATION_BODY_MAX_BYTES)
         return ByteBuffer.allocate(7 + t.size + b.size).order(ByteOrder.BIG_ENDIAN)
             .put(icon.toByte())
-            .put(0)
+            .put(if (replyable) 0x02 else 0x00)
             .putInt(epochSeconds.toInt())
             .put(t.size.toByte())
             .put(t)
             .put(b)
             .array()
     }
+
+    // --------------------------------------------------------------------------------------
+    // Quick Replies (0xFFFF / 0x9073 sync, 0xFFFF / 0x906E phone->watch send status)
+    // --------------------------------------------------------------------------------------
+
+    const val MAX_QUICK_REPLIES = 10
+    const val MAX_QUICK_REPLY_BYTES = 120
+
+    /**
+     * Verified against Watch Pro 2 fw 1.0.0.73 (`0x100cf718`):
+     * `[0x01, count(<=10), { id(u8, 1..count), len(u16 LE), utf8 }...]`.
+     */
+    fun quickReplies(replies: List<String>): ByteArray {
+        val clean = replies.mapNotNull { text ->
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) null else truncateUtf8(trimmed, MAX_QUICK_REPLY_BYTES)
+        }.take(MAX_QUICK_REPLIES)
+        val totalSize = 2 + clean.sumOf { 3 + it.size }
+        val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01.toByte())
+        buf.put(clean.size.toByte())
+        clean.forEachIndexed { idx, bytes ->
+            buf.put((idx + 1).toByte())
+            buf.putShort(bytes.size.toShort())
+            buf.put(bytes)
+        }
+        return buf.array()
+    }
+
+    /** Phone → watch result for a watch-triggered quick reply (`0xFFFF / 0x906E`): `0x00` = sent, `0x01` = failed. */
+    fun quickReplyResult(success: Boolean): ByteArray = byteArrayOf(if (success) 0x00 else 0x01)
 
     // --------------------------------------------------------------------------------------
     // Music
@@ -198,6 +249,44 @@ object WatchCommands {
             .putShort(distanceMeters.coerceIn(1, 65_535).toShort())
             .putShort(calories.coerceIn(1, 65_535).toShort())
             .array()
+
+    /**
+     * Full Watch Pro 2 `motion_target_ability` payload (`0x005E to 0x0001`, verified in fw 1.0.0.73
+     * `0x100ce544`):
+     * `steps(u32 BE 2000..30000) | distance_m(u32 BE 1000..99000) | calories(u32 BE 100..5000) |
+     *  sleepMinutes(u32 BE 360..720) | exerciseMinutes(u32 BE 30..90) | standHours(u8 6..16) | 6 x enableFlags(u8)`.
+     */
+    fun motionTargets(
+        steps: Int,
+        distanceMeters: Int,
+        calories: Int,
+        sleepMinutes: Int = 480,
+        exerciseMinutes: Int = 45,
+        standHours: Int = 12
+    ): ByteArray = ByteBuffer.allocate(27).order(ByteOrder.BIG_ENDIAN)
+        .putInt(steps.coerceIn(2_000, 30_000))
+        .putInt(distanceMeters.coerceIn(1_000, 99_000))
+        .putInt(calories.coerceIn(100, 5_000))
+        .putInt(sleepMinutes.coerceIn(360, 720))
+        .putInt(exerciseMinutes.coerceIn(30, 90))
+        .put(standHours.coerceIn(6, 16).toByte())
+        .put(1).put(1).put(1).put(1).put(1).put(1)
+        .array()
+
+    /**
+     * Sleep duration target (`0xFFFF / 0x9074`, verified in fw 1.0.0.73 `0x100cfa8c`):
+     * `[0x01, minutes u16 LE]` with firmware range 240..1440 min (4h..24h).
+     */
+    fun sleepTarget(minutes: Int): ByteArray {
+        val m = minutes.coerceIn(240, 1440)
+        return byteArrayOf(0x01, (m and 0xFF).toByte(), ((m ushr 8) and 0xFF).toByte())
+    }
+
+    /** Do Not Disturb master switch (`0x0099 to 0x0001`, verified in fw 1.0.0.73 `0x100d4f02`): `[0x01/0x00]`. */
+    fun doNotDisturb(enabled: Boolean): ByteArray = byteArrayOf(if (enabled) 1 else 0)
+
+    /** Automatic workout detection toggle (`0xFFFF / 0x907A`, verified in fw 1.0.0.73 `0x100ce3fc`): `[0x01, 0x01/0x00]`. */
+    fun sportDetection(enabled: Boolean): ByteArray = byteArrayOf(0x01, if (enabled) 1 else 0)
 
     enum class Monitor(val code: Int) { HEART_RATE(1), SPO2(2), STRESS(4) }
 
@@ -593,6 +682,72 @@ object WatchCommands {
         sportCode.coerceIn(0, 255).toByte(),
         action.coerceIn(0, 255).toByte()
     )
+
+    /** Queries watch Vitality / Active Score (`0xFFFF / 0x9079`, replies with `0xA079`). */
+    fun vitalityGet(): ByteArray = byteArrayOf(0x00)
+
+    /** Enables or disables Vitality tracking on the watch (`0xFFFF / 0x9070`). */
+    fun vitalitySwitch(enabled: Boolean): ByteArray = byteArrayOf(0x01, if (enabled) 1 else 0)
+
+    // --------------------------------------------------------------------------------------
+    // Watch Widgets / Quick Cards (0xFFFF / 0x906D, verified in fw 1.0.0.73 0x100d0594)
+    // --------------------------------------------------------------------------------------
+
+    /** Queries the current watch widget cards and loop-scrolling setting (`[0x00]`). */
+    fun quickCardsGet(): ByteArray = byteArrayOf(0x00)
+
+    /**
+     * Replaces the watch's widget cards (`[0x01, cycleScrolling(0/1), count(<=8), cards...]`).
+     * Filters out invalid widget IDs and enforces the firmware 4-slot-per-card cap so the watch
+     * never clears all screens due to a malformed layout.
+     */
+    fun quickCardsSet(config: WatchWidgetConfig): ByteArray {
+        val validCards = config.cards.take(WatchWidgetCatalog.MAX_CARDS).mapNotNull { card ->
+            when (card) {
+                is WatchWidgetCard.FullView ->
+                    card.takeIf { it.viewId in 1..0xFFFF }
+                is WatchWidgetCard.Composite -> {
+                    val kept = mutableListOf<com.cmfwatch.companion.features.WatchWidgetItem>()
+                    var slots = 0
+                    for (item in card.items) {
+                        if (item.widgetId !in WatchWidgetCatalog.VALID_WIDGET_IDS) continue
+                        val cost = WatchWidgetCatalog.slotCost(item.widgetId)
+                        if (slots + cost > WatchWidgetCatalog.SLOTS_PER_CARD || kept.size >= 4) continue
+                        slots += cost
+                        kept += item
+                    }
+                    if (kept.isEmpty()) null else WatchWidgetCard.Composite(kept)
+                }
+            }
+        }
+        val size = 3 + validCards.sumOf { card ->
+            when (card) {
+                is WatchWidgetCard.FullView -> 3
+                is WatchWidgetCard.Composite -> 2 + card.items.size * 2
+            }
+        }
+        val buf = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01)
+        buf.put(if (config.cycleScrolling) 0x01 else 0x00)
+        buf.put(validCards.size.toByte())
+        for (card in validCards) {
+            when (card) {
+                is WatchWidgetCard.FullView -> {
+                    buf.put(0x02)
+                    buf.putShort(card.viewId.toShort())
+                }
+                is WatchWidgetCard.Composite -> {
+                    buf.put(0x01)
+                    buf.put(card.items.size.toByte())
+                    for (item in card.items) {
+                        buf.put(item.widgetId.toByte())
+                        buf.put(item.paramId.coerceIn(0, 255).toByte())
+                    }
+                }
+            }
+        }
+        return buf.array()
+    }
 
     // --------------------------------------------------------------------------------------
 

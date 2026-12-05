@@ -1,6 +1,11 @@
 package com.cmfwatch.companion.features
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.text.format.DateFormat
 import android.util.Log
 import com.cmfwatch.companion.ble.CmfBleManager
@@ -10,6 +15,7 @@ import com.cmfwatch.companion.domain.models.isReady
 import com.cmfwatch.companion.storage.UserGoalStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -17,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -34,17 +41,37 @@ class WatchFeatureController private constructor(context: Context) {
     private val weatherMutex = Mutex()
     @Volatile private var started = false
     @Volatile private var cachedWeather: Pair<WeatherLocation, WeatherSnapshot>? = null
+    @Volatile private var lastSentDnd: Boolean? = null
+    @Volatile private var dndTimerJob: Job? = null
 
     fun start() {
         if (started) return
         started = true
         scope.launch { ble.sessionReady.collect { applyAll() } }
         scope.launch {
+            ble.watchWidgets.collect { cfg ->
+                if (cfg != null) store.cacheWatchWidgetsFromWatch(cfg)
+            }
+        }
+        scope.launch {
             ble.watchEvents.collect { event ->
                 when (event) {
                     is WatchEvent.FindPhone ->
                         if (event.start) FindPhoneRinger.start(app) else FindPhoneRinger.stop(app)
                     is WatchEvent.MusicButton -> MediaBridge.onWatchButton(app, event.code)
+                    is WatchEvent.QuickReplyRequest -> {
+                        val sent = WatchNotificationListener.dispatchQuickReply(
+                            app,
+                            event.timestampSec,
+                            event.sender,
+                            event.message
+                        )
+                        send(
+                            WatchCommands.QUICK_REPLY_RESULT,
+                            WatchCommands.quickReplyResult(sent),
+                            "quick reply result"
+                        )
+                    }
                 }
             }
         }
@@ -56,6 +83,7 @@ class WatchFeatureController private constructor(context: Context) {
                 }
             }
         }
+        rescheduleDnd()
         MediaBridge.start(app)
     }
 
@@ -85,9 +113,19 @@ class WatchFeatureController private constructor(context: Context) {
         }
     }
 
-    fun sendNotification(icon: Int, epochSeconds: Long, title: String, body: String) {
+    fun sendNotification(
+        icon: Int,
+        epochSeconds: Long,
+        title: String,
+        body: String,
+        replyable: Boolean = false
+    ) {
         scope.launch {
-            send(WatchCommands.NOTIFICATION, WatchCommands.notification(icon, epochSeconds, title, body), "notification")
+            send(
+                WatchCommands.NOTIFICATION,
+                WatchCommands.notification(icon, epochSeconds, title, body, replyable),
+                "notification"
+            )
         }
     }
 
@@ -104,6 +142,9 @@ class WatchFeatureController private constructor(context: Context) {
         s.allDaySpo2?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.SPO2, it), "spo2") }
         s.stressMonitoring?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.STRESS, it), "stress") }
         s.wristRaise?.let { send(WatchCommands.WRIST_RAISE, WatchCommands.wristRaise(it), "raise") }
+        s.effectiveDoNotDisturb()?.let { sendDnd(it) }
+        rescheduleDnd()
+        s.workoutDetection?.let { send(WatchCommands.SPORT_DETECTION, WatchCommands.sportDetection(it), "sport detection") }
         s.heartAlerts?.let { pushHeartAlerts(it) }
         s.moveReminder?.let { pushReminder(WatchCommands.STANDING_REMINDER, it) }
         s.waterReminder?.let { pushReminder(WatchCommands.WATER_REMINDER, it) }
@@ -114,6 +155,13 @@ class WatchFeatureController private constructor(context: Context) {
         if (store.worldClockManaged) pushWorldClock(store.worldClockCities.value)
         store.womensHealth.value?.let { pushWomensHealth(it) }
         if (store.taskRemindersManaged) pushTaskReminders(store.taskReminders.value)
+        if (store.quickRepliesManaged) {
+            send(WatchCommands.QUICK_REPLY_SYNC, WatchCommands.quickReplies(store.quickReplies.value), "quick replies")
+        }
+        val savedWidgets = store.watchWidgets.value
+        if (store.watchWidgetsManaged && savedWidgets != null) {
+            ble.saveWatchWidgets(savedWidgets)
+        }
         MediaBridge.start(app)
         MediaBridge.pushCurrent(app)
         if (s.weatherEnabled) {
@@ -135,11 +183,20 @@ class WatchFeatureController private constructor(context: Context) {
 
     private suspend fun pushGoals(): Boolean {
         val g = UserGoalStore(app).getGoals()
-        return send(
+        val motionOk = send(
             WatchCommands.GOALS,
-            WatchCommands.goals(g.stepGoal, (g.distanceGoalKm * 1000).toInt(), g.caloriesGoal),
+            WatchCommands.motionTargets(
+                steps = g.stepGoal,
+                distanceMeters = (g.distanceGoalKm * 1000).toInt(),
+                calories = g.caloriesGoal,
+                sleepMinutes = g.sleepGoalMinutes,
+                exerciseMinutes = g.exerciseMinutesGoal,
+                standHours = g.standHoursGoal
+            ),
             "goals"
         )
+        val sleepOk = send(WatchCommands.SLEEP_TARGET, WatchCommands.sleepTarget(g.sleepGoalMinutes), "sleep target")
+        return motionOk && sleepOk
     }
 
     // ------------------------------------------------------------------------------------
@@ -165,6 +222,113 @@ class WatchFeatureController private constructor(context: Context) {
     fun setWristRaise(on: Boolean, onResult: (Boolean) -> Unit = {}) {
         store.updateSettings { it.copy(wristRaise = on) }
         launchSend(onResult) { send(WatchCommands.WRIST_RAISE, WatchCommands.wristRaise(on), "raise") }
+    }
+
+    private suspend fun sendDnd(enabled: Boolean): Boolean {
+        val ok = send(WatchCommands.DO_NOT_DISTURB, WatchCommands.doNotDisturb(enabled), "dnd")
+        if (ok) lastSentDnd = enabled
+        return ok
+    }
+
+    fun setDoNotDisturb(on: Boolean, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(doNotDisturb = on) }
+        val effective = store.settings.value.effectiveDoNotDisturb() ?: on
+        launchSend(onResult) { sendDnd(effective) }
+    }
+
+    fun setDndSchedule(schedule: DndSchedule, onResult: (Boolean) -> Unit = {}) {
+        val prev = store.settings.value
+        store.updateSettings { it.copy(dndSchedule = schedule) }
+        rescheduleDnd()
+        val effective = store.settings.value.effectiveDoNotDisturb()
+        val target = when {
+            effective != null -> effective
+            prev.dndSchedule.enabled && !schedule.enabled -> false
+            else -> null
+        }
+        if (target != null) {
+            launchSend(onResult) { sendDnd(target) }
+        } else {
+            launchSend(onResult) { true }
+        }
+    }
+
+    /** Called by background timer, alarm receiver, or time-change broadcasts to sync scheduled DND. */
+    fun syncScheduledDndIfNeeded(force: Boolean = false, onComplete: () -> Unit = {}) {
+        val s = store.settings.value
+        if (!s.dndSchedule.enabled) {
+            rescheduleDnd()
+            onComplete()
+            return
+        }
+        val effective = s.effectiveDoNotDisturb() ?: run {
+            onComplete()
+            return
+        }
+        rescheduleDnd()
+        if (!force && lastSentDnd == effective) {
+            onComplete()
+            return
+        }
+        scope.launch {
+            try {
+                withTimeoutOrNull(4_000L) {
+                    if (ble.connectionState.value.isReady()) sendDnd(effective)
+                }
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
+    private fun rescheduleDnd() {
+        dndTimerJob?.cancel()
+        val sched = store.settings.value.dndSchedule
+        val am = app.getSystemService(AlarmManager::class.java)
+        val pi = PendingIntent.getBroadcast(
+            app,
+            DND_ALARM_REQUEST_CODE,
+            Intent(app, DndScheduleReceiver::class.java).setAction(ACTION_DND_BOUNDARY),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        if (!sched.enabled) {
+            am?.cancel(pi)
+            dndTimerJob = null
+            return
+        }
+        val nextMs = sched.nextTransitionMillis(System.currentTimeMillis())
+        if (nextMs != null) {
+            val triggerAt = nextMs + 1_000L
+            runCatching {
+                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am?.canScheduleExactAlarms() == true
+                if (canExact) {
+                    am?.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    am?.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            }.onFailure {
+                runCatching { am?.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+            }
+            dndTimerJob = scope.launch {
+                val waitMs = (triggerAt - System.currentTimeMillis()).coerceAtLeast(500L)
+                delay(waitMs)
+                syncScheduledDndIfNeeded(force = true)
+            }
+        } else {
+            am?.cancel(pi)
+            dndTimerJob = null
+        }
+    }
+
+    fun setWorkoutDetection(on: Boolean, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(workoutDetection = on) }
+        launchSend(onResult) { send(WatchCommands.SPORT_DETECTION, WatchCommands.sportDetection(on), "sport detection") }
+    }
+
+    fun onSleepGoalChanged(minutes: Int, onResult: (Boolean) -> Unit = {}) {
+        launchSend(onResult, scheduleBackup = false) {
+            !store.settings.value.syncGoals || send(WatchCommands.SLEEP_TARGET, WatchCommands.sleepTarget(minutes), "sleep target")
+        }
     }
 
     fun setHeartAlerts(alerts: HeartAlerts, onResult: (Boolean) -> Unit = {}) {
@@ -260,6 +424,22 @@ class WatchFeatureController private constructor(context: Context) {
         launchSend(onResult) { pushTaskReminders(store.taskReminders.value) }
     }
 
+    fun saveQuickReplies(replies: List<String>, onResult: (Boolean) -> Unit = {}) {
+        store.saveQuickReplies(replies)
+        launchSend(onResult) {
+            send(WatchCommands.QUICK_REPLY_SYNC, WatchCommands.quickReplies(store.quickReplies.value), "quick replies")
+        }
+    }
+
+    fun refreshWatchWidgets(onResult: (WatchWidgetConfig?) -> Unit = {}) {
+        ble.refreshWatchWidgets(onResult)
+    }
+
+    fun saveWatchWidgets(config: WatchWidgetConfig, onResult: (Boolean) -> Unit = {}) {
+        store.saveWatchWidgets(config)
+        launchSend(onResult) { ble.saveWatchWidgets(config) }
+    }
+
     fun setWeatherEnabled(on: Boolean, onResult: (Boolean) -> Unit = {}) {
         store.updateSettings { it.copy(weatherEnabled = on) }
         if (on) launchSend(onResult) { pushWeather(forceRefresh = false) } else onResult(true)
@@ -339,6 +519,8 @@ class WatchFeatureController private constructor(context: Context) {
         private const val TAG = "WatchFeatures"
         private const val WEATHER_CACHE_MS = 30 * 60 * 1000L
         private const val WEATHER_REFRESH_MS = 60 * 60 * 1000L
+        private const val DND_ALARM_REQUEST_CODE = 4401
+        private const val ACTION_DND_BOUNDARY = "com.cmfwatch.companion.action.DND_BOUNDARY"
 
         /** Default metric/imperial guess from the phone's region, used only to pre-select the UI. */
         fun regionUsesMetric(): Boolean = Locale.getDefault().country.uppercase(Locale.ROOT) !in setOf("US", "LR", "MM")
@@ -346,5 +528,18 @@ class WatchFeatureController private constructor(context: Context) {
         @Volatile private var instance: WatchFeatureController? = null
         fun getInstance(context: Context): WatchFeatureController =
             instance ?: synchronized(this) { instance ?: WatchFeatureController(context).also { instance = it } }
+    }
+}
+
+/**
+ * Fires at Scheduled Do Not Disturb start/end boundaries (and phone time/timezone changes) to
+ * toggle `WatchCommands.DO_NOT_DISTURB` on the watch and schedule the next transition.
+ */
+class DndScheduleReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val pending = goAsync()
+        val controller = WatchFeatureController.getInstance(context.applicationContext)
+        controller.start()
+        controller.syncScheduledDndIfNeeded(force = true) { pending.finish() }
     }
 }

@@ -248,4 +248,51 @@ class WorkoutAnalyticsTest {
         assertEquals(12.9716, matched.first().latitude, 1e-5)
         assertEquals(12.9750, matched.last().latitude, 1e-5)
     }
+
+    @Test
+    fun `buildFitnessOverview combines workouts and watch vitality without fabricating missing days`() {
+        val zone = java.time.ZoneOffset.UTC
+        val now = Instant.parse("2026-12-05T10:00:00Z")
+        assertNull(WorkoutAnalytics.buildFitnessOverview(emptyList(), emptyList(), null, emptyList(), now, zone))
+
+        val start = Instant.parse("2026-12-05T07:00:00Z")
+        val workout = SavedWorkout(
+            type = "Outdoor Run",
+            startTime = start,
+            durationMinutes = 25,
+            distanceKm = 4.2f,
+            caloriesKcal = 260,
+            durationSeconds = 1500,
+            sportCode = 2,
+            watchTrainingLoad = 48
+        )
+        val yesterdayVitality = com.cmfwatch.companion.ble.TelemetryDecoders.WatchVitalityReading(
+            date = java.time.LocalDate.of(2026, 12, 4),
+            totalScore = 24,
+            lowScore = 6,
+            moderateScore = 10,
+            highScore = 8,
+            lowMinutes = 12,
+            moderateMinutes = 10,
+            highMinutes = 5
+        )
+        val samples = (0 until 1500 step 30).map { HeartRateSample(start.plusSeconds(it.toLong()), 155, "0x00E0") }
+
+        val overview = WorkoutAnalytics.buildFitnessOverview(
+            workouts = listOf(workout),
+            hrSamples = samples,
+            restingHeartRate = 60,
+            vitalityDays = listOf(yesterdayVitality),
+            now = now,
+            zone = zone
+        )
+        assertNotNull(overview)
+        overview!!
+        assertEquals(7, overview.dailySeries.size)
+        assertEquals(48, overview.todayTrainingLoad)
+        assertEquals(48, overview.sevenDayTrainingLoad)
+        assertTrue(overview.sevenDayActiveScore >= 24 + overview.todayActiveScore)
+        assertTrue(overview.fromWatchVitality)
+        assertNotNull(overview.remainingRecoveryHours)
+    }
 }

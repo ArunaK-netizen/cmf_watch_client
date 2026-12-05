@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.ShowChart
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,10 @@ import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.storage.SavedWorkout
+import com.cmfwatch.companion.storage.UserGoalStore
+import com.cmfwatch.companion.ui.activity.GoalSettingsDialog
+import com.cmfwatch.companion.ui.activity.formatSleepGoalLabel
+import com.cmfwatch.companion.ui.activity.saveGoalsAndSync
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfPulseDot
 import com.cmfwatch.companion.ui.components.cmfCard
@@ -115,7 +121,10 @@ fun HealthScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var range by remember { mutableStateOf(VitalsRange.WEEK) }
+    var range by remember { mutableStateOf(VitalsRange.DAY) }
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, summary, goalVersion) { UserGoalStore(context).getGoals() }
+    var showGoalDialog by remember { mutableStateOf(false) }
 
     val samples = if (range == VitalsRange.DAY) summary.hrSamplesToday else summary.hrSamplesAll
     val bars = remember(samples, range) { buildHrBars(samples, range) }
@@ -133,7 +142,8 @@ fun HealthScreen(
         }
     }
     val sleepMinutes = sleepSession?.totalSleepMinutes ?: if (range == VitalsRange.DAY) summary.lastSleepMinutes else null
-    val sleepScore = sleepMinutes?.let { ((it / 480f) * 100f).roundToInt().coerceIn(0, 100) }
+    val sleepGoal = goals.sleepGoalMinutes.coerceAtLeast(1)
+    val sleepScore = sleepMinutes?.let { ((it / sleepGoal.toFloat()) * 100f).roundToInt().coerceIn(0, 100) }
     val sleepDateTag = remember(sleepSession, today, zone) {
         sleepSession?.let {
             val wakeDate = it.endTime.atZone(zone).toLocalDate()
@@ -190,22 +200,47 @@ fun HealthScreen(
                             color = CmfOnSurface
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .clip(PillShape)
-                            .background(CmfSurfaceLow)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt),
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = CmfOnSurface
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(CmfSurfaceLow)
+                                .clickable { showGoalDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.EmojiEvents,
+                                contentDescription = "Edit goals",
+                                tint = CmfPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Goals",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = CmfOnSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(CmfSurfaceLow)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt),
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = CmfOnSurface
+                            )
+                        }
                     }
                 }
             }
@@ -219,6 +254,12 @@ fun HealthScreen(
                     bpm = summary.latestHeartRate,
                     delta = delta,
                     resting = summary.restingHeartRate,
+                    restingPeriodLabel = when (range) {
+                        VitalsRange.DAY -> "today"
+                        VitalsRange.WEEK -> "this week"
+                        VitalsRange.MONTH -> "this month"
+                        VitalsRange.YEAR -> "this year"
+                    },
                     peak = peak,
                     floor = floor,
                     bars = bars,
@@ -232,8 +273,10 @@ fun HealthScreen(
                     session = sleepSession,
                     sleepMinutes = sleepMinutes,
                     sleepScore = sleepScore,
+                    sleepGoalMinutes = sleepGoal,
                     dateTag = sleepDateTag,
                     emptyLabel = if (range == VitalsRange.DAY) "No sleep recorded today" else "No sleep data",
+                    onEditGoal = { showGoalDialog = true },
                     onClick = onSleepClick
                 )
             }
@@ -271,6 +314,17 @@ fun HealthScreen(
                 }
             }
         }
+    }
+
+    if (showGoalDialog) {
+        GoalSettingsDialog(
+            currentGoals = goals,
+            onDismiss = { showGoalDialog = false },
+            onSave = {
+                saveGoalsAndSync(context, it)
+                showGoalDialog = false
+            }
+        )
     }
 }
 
@@ -325,6 +379,7 @@ private fun HeartTelemetryCard(
     bpm: Int?,
     delta: Int?,
     resting: Int?,
+    restingPeriodLabel: String = "today",
     peak: HeartRateSample?,
     floor: HeartRateSample?,
     bars: List<HrBar>,
@@ -418,7 +473,7 @@ private fun HeartTelemetryCard(
                         color = CmfOnSurface
                     )
                     Text(
-                        text = " this week",
+                        text = " $restingPeriodLabel",
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         color = CmfOnSurfaceVariant
@@ -595,8 +650,10 @@ private fun SleepArchitectureCard(
     session: com.cmfwatch.companion.domain.models.SleepSession?,
     sleepMinutes: Int?,
     sleepScore: Int?,
+    sleepGoalMinutes: Int = 480,
     dateTag: String? = null,
     emptyLabel: String = "Total Duration",
+    onEditGoal: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val duration = sleepMinutes?.let { "${it / 60}h ${it % 60}m" } ?: "--"
@@ -667,6 +724,7 @@ private fun SleepArchitectureCard(
                 modifier = Modifier
                     .clip(PillShape)
                     .background(CmfTertiaryContainer.copy(alpha = 0.10f))
+                    .clickable(onClick = onEditGoal)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -677,8 +735,9 @@ private fun SleepArchitectureCard(
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
+                val goalShort = formatSleepGoalLabel(sleepGoalMinutes)
                 Text(
-                    text = sleepScore?.let { "$it% of 8h" } ?: "-- of 8h",
+                    text = sleepScore?.let { "$it% of $goalShort" } ?: "Goal: $goalShort",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,

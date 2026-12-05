@@ -132,7 +132,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 scheduleRefresh(Refresh.HEART_RATE)
             }
         }
-        viewModelScope.launch { ble.restingHeartRate.collect { r -> if (r != null) _uiState.update { it.copy(restingHeartRate = r) } } }
+        viewModelScope.launch { ble.restingHeartRate.collect { r ->
+            if (r != null) {
+                _uiState.update { it.copy(restingHeartRate = r) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        } }
         viewModelScope.launch {
             ble.stepBatches.collect { batch ->
                 withContext(Dispatchers.Default) { store.saveStepIntervals(batch) }
@@ -166,6 +171,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             ble.gpsBatches.collect { pts ->
                 withContext(Dispatchers.Default) { store.saveGpsPoints(pts) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        }
+        viewModelScope.launch {
+            ble.vitalityReadings.collect { reading ->
+                withContext(Dispatchers.Default) { store.saveVitalityDay(reading) }
                 scheduleRefresh(Refresh.WORKOUTS)
             }
         }
@@ -304,9 +315,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshWorkouts() {
-        val all = withContext(Dispatchers.Default) { store.getSavedWorkouts() }
-        val gps = withContext(Dispatchers.Default) { store.getGpsPoints() }
-        _uiState.update { it.copy(workoutsAll = all, workoutsToday = all.filter { w -> w.startTime.isToday() }, gpsPointsAll = gps) }
+        val (all, gps, overview) = withContext(Dispatchers.Default) {
+            val w = store.getSavedWorkouts()
+            val g = store.getGpsPoints()
+            val hr = store.getHeartRateSamples()
+            val vitality = store.getVitalityDays()
+            val ov = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.buildFitnessOverview(
+                workouts = w,
+                hrSamples = hr,
+                restingHeartRate = _uiState.value.restingHeartRate,
+                vitalityDays = vitality
+            )
+            Triple(w, g, ov)
+        }
+        _uiState.update {
+            it.copy(
+                workoutsAll = all,
+                workoutsToday = all.filter { w -> w.startTime.isToday() },
+                gpsPointsAll = gps,
+                fitnessOverview = overview
+            )
+        }
     }
 
     private fun startWorkoutTicker() {

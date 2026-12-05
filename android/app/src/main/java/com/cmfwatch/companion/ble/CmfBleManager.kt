@@ -33,6 +33,7 @@ import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.DiscoveredDevice
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepSession
+import com.cmfwatch.companion.features.WatchWidgetConfig
 import com.cmfwatch.companion.domain.models.SpO2Sample
 import com.cmfwatch.companion.domain.models.StepInterval
 import com.cmfwatch.companion.domain.models.StressSample
@@ -151,6 +152,10 @@ class CmfBleManager private constructor(private val context: Context) {
         private val OP_SPORT_LINKAGE_RET = 0xFFFF to 0xA076
         private val OP_SPORT_LINKAGE_GPS_RET = 0xFFFF to 0xA077
         private val OP_SPORT_LINKAGE_DATA = 0xFFFF to 0xA078
+        private val OP_QUICK_REPLY_REQUEST = 0xFFFF to 0xA06E
+        private val OP_QUICK_REPLY_SYNC_RET = 0xFFFF to 0xA073
+        private val OP_VITALITY_RET = 0xFFFF to 0xA079
+        private val OP_QUICK_CARDS_RET = 0xFFFF to 0xA06D
         /** After a start/stop signal, a workout with no new heart rate this long has ended. */
         private val WORKOUT_END_GRACE: Duration = Duration.ofSeconds(30)
         /** Hard cap: a start marker older than this is never treated as a running workout. */
@@ -308,6 +313,12 @@ class CmfBleManager private constructor(private val context: Context) {
     private val _gpsBatches = MutableSharedFlow<List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>>(extraBufferCapacity = 64)
     val gpsBatches: SharedFlow<List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>> = _gpsBatches.asSharedFlow()
 
+    private val _vitalityReadings = MutableSharedFlow<TelemetryDecoders.WatchVitalityReading>(extraBufferCapacity = 8)
+    val vitalityReadings: SharedFlow<TelemetryDecoders.WatchVitalityReading> = _vitalityReadings.asSharedFlow()
+
+    private val _watchWidgets = MutableStateFlow<com.cmfwatch.companion.features.WatchWidgetConfig?>(null)
+    val watchWidgets: StateFlow<com.cmfwatch.companion.features.WatchWidgetConfig?> = _watchWidgets.asStateFlow()
+
     /** Emits the completion time of each history sync with the watch. */
     private val _syncCompleted = MutableSharedFlow<Instant>(replay = 1, extraBufferCapacity = 4)
     val syncCompleted: SharedFlow<Instant> = _syncCompleted.asSharedFlow()
@@ -381,6 +392,8 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private val watchfaceEvents = Channel<DataTransferEvent>(Channel.UNLIMITED)
     private val wfListEvents = Channel<ByteArray>(Channel.CONFLATED)
+    private val widgetConfigEvents = Channel<com.cmfwatch.companion.features.WatchWidgetConfig>(Channel.CONFLATED)
+    private val widgetSetAckEvents = Channel<Boolean>(Channel.CONFLATED)
     @Volatile private var watchfaceTransferActive = false
     private var watchfaceIdListReceived = false
     private var currentCustomWatchfaceId: Int? = prefs.getInt(KEY_FACE_ID, -1).takeIf { it >= 0 }
@@ -935,7 +948,18 @@ class CmfBleManager private constructor(private val context: Context) {
     ): Boolean {
         val target = (if (dataChannel) dataWriteChar else cmdWriteChar) ?: return false
         val key = if (encrypted) sessionKey ?: return false else null
-        val frames = ProtocolFramer.buildFrames(op.first, op.second, payload, key, negotiatedMtu)
+        val frames = if (op == WatchCommands.QUICK_REPLY_SYNC && payload.isNotEmpty() && payload[0] == 0x01.toByte()) {
+            ProtocolFramer.buildFrames(
+                op.first,
+                op.second,
+                payload.copyOfRange(1, payload.size),
+                key,
+                negotiatedMtu,
+                chunkPrefix = 0x01
+            )
+        } else {
+            ProtocolFramer.buildFrames(op.first, op.second, payload, key, negotiatedMtu)
+        }
         for (frame in frames) {
             if (!writeRaw(target, frame, preferNoResponse = preferNoResponse)) {
                 Log.w(TAG, "Write failed for 0x%04X/0x%04X".format(op.first, op.second))
@@ -1199,6 +1223,19 @@ class CmfBleManager private constructor(private val context: Context) {
 
             opcode == OP_SPORT_LINKAGE_DATA -> handleSportLinkageData(payload)
 
+            opcode == OP_QUICK_REPLY_REQUEST -> TelemetryDecoders.decodeQuickReply(payload)?.let { req ->
+                _watchEvents.tryEmit(
+                    WatchEvent.QuickReplyRequest(
+                        msgType = req.msgType,
+                        timestampSec = req.timestampSec,
+                        sender = req.sender,
+                        message = req.message
+                    )
+                )
+            }
+
+            opcode == OP_QUICK_REPLY_SYNC_RET -> Unit
+
             cmd1 == 0x0053 && cmd2 == 0x0001 -> {
                 val samples = TelemetryDecoders.decodeHeartRateBatch(payload, "0x0053")
                 if (samples.isNotEmpty()) _heartRateBatches.tryEmit(samples)
@@ -1270,6 +1307,21 @@ class CmfBleManager private constructor(private val context: Context) {
             opcode == OP_FETCH_ACK_2 -> Unit // watch reports the range it is about to send
 
             opcode == OP_WATCHFACE_IDS -> handleInstalledWatchfaceIds(payload)
+
+            opcode == OP_VITALITY_RET -> {
+                TelemetryDecoders.decodeVitality(payload)?.let { _vitalityReadings.tryEmit(it) }
+            }
+
+            opcode == OP_QUICK_CARDS_RET -> when (val decoded = TelemetryDecoders.decodeQuickCards(payload)) {
+                is TelemetryDecoders.DecodedQuickCards.SetAck -> {
+                    widgetSetAckEvents.trySend(decoded.success)
+                }
+                is TelemetryDecoders.DecodedQuickCards.Config -> {
+                    _watchWidgets.value = decoded.config
+                    widgetConfigEvents.trySend(decoded.config)
+                }
+                null -> Log.w(TAG, "Malformed 0xA06D quick-cards payload (len=${payload.size})")
+            }
 
             else -> Log.d(TAG, "Unhandled BLE opcode 0x%04X/0x%04X (len=%d)".format(cmd1, cmd2, payload.size))
         }
@@ -1716,6 +1768,8 @@ class CmfBleManager private constructor(private val context: Context) {
         _connectionState.value = DeviceConnectionState.SYNCING
         bumpSyncIdleTimer()
         send(OP_BATTERY_GET, A5)
+        send(WatchCommands.VITALITY_GET, WatchCommands.vitalityGet())
+        send(WatchCommands.QUICK_CARDS, WatchCommands.quickCardsGet())
         if (!send(OP_FETCH_1, A5)) finishSync()
     }
 
@@ -2324,6 +2378,42 @@ class CmfBleManager private constructor(private val context: Context) {
         }
     }
 
+    /** Requests the watch's current widget screen layout (`0xFFFF / 0x906D [0x00]`). */
+    fun refreshWatchWidgets(onResult: (com.cmfwatch.companion.features.WatchWidgetConfig?) -> Unit = {}) {
+        scope.launch {
+            val ready = _connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                _connectionState.value == DeviceConnectionState.SYNCING
+            if (!ready || watchfaceTransferActive) {
+                withContext(Dispatchers.Main) { onResult(null) }
+                return@launch
+            }
+            while (widgetConfigEvents.tryReceive().isSuccess) Unit
+            val sent = send(WatchCommands.QUICK_CARDS, WatchCommands.quickCardsGet())
+            val cfg = if (sent) runCatching { withTimeout(4_000) { widgetConfigEvents.receive() } }.getOrNull() else null
+            withContext(Dispatchers.Main) { onResult(cfg) }
+        }
+    }
+
+    /** Sends a validated widget card configuration (`0xFFFF / 0x906D [0x01, ...]`) on the BLE dispatcher. */
+    suspend fun saveWatchWidgets(config: com.cmfwatch.companion.features.WatchWidgetConfig): Boolean =
+        withContext(ble) {
+            val ready = _connectionState.value == DeviceConnectionState.CONNECTED_PAIRED ||
+                _connectionState.value == DeviceConnectionState.SYNCING
+            if (!ready || watchfaceTransferActive) return@withContext false
+            while (widgetSetAckEvents.tryReceive().isSuccess) Unit
+            val payload = WatchCommands.quickCardsSet(config)
+            if (!send(WatchCommands.QUICK_CARDS, payload)) return@withContext false
+            val ack = runCatching { withTimeout(4_000) { widgetSetAckEvents.receive() } }.getOrDefault(false)
+            if (ack) {
+                _watchWidgets.value = config
+                while (widgetConfigEvents.tryReceive().isSuccess) Unit
+                if (send(WatchCommands.QUICK_CARDS, WatchCommands.quickCardsGet())) {
+                    runCatching { withTimeout(3_000) { widgetConfigEvents.receive() } }
+                }
+            }
+            ack
+        }
+
     /** Requests a fresh `0xA055` dial list from the watch (`StockSession.installedDials`). */
     private suspend fun refreshWatchfaceList(timeoutMs: Long = 4_000): Boolean {
         while (wfListEvents.tryReceive().isSuccess) Unit
@@ -2423,6 +2513,13 @@ sealed interface WatchEvent {
     data class FindPhone(val start: Boolean) : WatchEvent
     /** Raw button code from the watch's music screen; see [com.cmfwatch.companion.ble.WatchCommands.MusicButton]. */
     data class MusicButton(val code: Int) : WatchEvent
+    /** User tapped a preset quick reply on the watch for an incoming notification. */
+    data class QuickReplyRequest(
+        val msgType: Int,
+        val timestampSec: Long,
+        val sender: String,
+        val message: String
+    ) : WatchEvent
 }
 
 /** A face on the watch, as shown in the app. */

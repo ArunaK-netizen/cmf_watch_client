@@ -849,6 +849,8 @@ object BackupSnapshotCodec {
             .put("exerciseMinutesGoal", goals.exerciseMinutesGoal)
             .put("standHoursGoal", goals.standHoursGoal)
             .put("weeklyDistanceGoalKm", goals.weeklyDistanceGoalKm.toDouble())
+            .put("sleepGoalMinutes", goals.sleepGoalMinutes)
+            .put("stressGoalMax", goals.stressGoalMax)
         return JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("appVersion", appVersion)
@@ -870,7 +872,9 @@ object BackupSnapshotCodec {
             distanceGoalKm = g.optDouble("distanceGoalKm", 8.0).toFloat(),
             exerciseMinutesGoal = g.optInt("exerciseMinutesGoal", 45),
             standHoursGoal = g.optInt("standHoursGoal", 12),
-            weeklyDistanceGoalKm = g.optDouble("weeklyDistanceGoalKm", 30.0).toFloat()
+            weeklyDistanceGoalKm = g.optDouble("weeklyDistanceGoalKm", 30.0).toFloat(),
+            sleepGoalMinutes = g.optInt("sleepGoalMinutes", 480),
+            stressGoalMax = g.optInt("stressGoalMax", 59)
         )
         return DecodedBackup(
             schemaVersion = version,

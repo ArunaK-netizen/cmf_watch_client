@@ -1,5 +1,6 @@
 package com.cmfwatch.companion.ui.sleep
 
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,10 @@ import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepSession
 import com.cmfwatch.companion.domain.models.SleepStage
+import com.cmfwatch.companion.features.WatchFeatureController
+import com.cmfwatch.companion.storage.UserGoalStore
+import com.cmfwatch.companion.ui.activity.formatSleepGoalLabel
+import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfSegmented
@@ -123,6 +131,11 @@ fun SleepDetailScreen(
     modifier: Modifier = Modifier,
     backLabel: String = "Vitals"
 ) {
+    val context = LocalContext.current
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, goalVersion) { UserGoalStore(context).getGoals() }
+    var editingSleepGoal by remember { mutableStateOf(false) }
+
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
     val nights = remember(sessions) { SleepAnalytics.orderedNights(sessions) }
@@ -214,6 +227,14 @@ fun SleepDetailScreen(
             )
         }
 
+        item {
+            SleepGoalRowCard(
+                sleepGoalMinutes = goals.sleepGoalMinutes,
+                asleepMinutes = summary?.asleepMinutes,
+                onClick = { editingSleepGoal = true }
+            )
+        }
+
         if (night == null || summary == null) {
             item {
                 val latestNight = nights.lastOrNull()
@@ -231,7 +252,7 @@ fun SleepDetailScreen(
             return@CmfDetailScaffold
         }
 
-        item { NightSummaryCard(summary) }
+        item { NightSummaryCard(summary, goals.sleepGoalMinutes) }
         item { HypnogramCard(night, zone) }
         item { StageBreakdownCard(summary.stages, summary.timeInBedMinutes) }
         item { SleepingHeartRateCard(night, summary, zone) }
@@ -251,6 +272,85 @@ fun SleepDetailScreen(
                 }
             )
         }
+    }
+
+    if (editingSleepGoal) {
+        val options = listOf(240, 300, 360, 390, 420, 450, 480, 510, 540, 570, 600, 660, 720)
+        CmfOptionPickerPopup(
+            title = "Sleep goal",
+            subtitle = "Daily sleep duration target used in Vitals and watch",
+            icon = Icons.Outlined.Bedtime,
+            iconTint = CmfSecondary,
+            options = options,
+            selected = goals.sleepGoalMinutes,
+            label = ::formatSleepGoalLabel,
+            onConfirm = { picked ->
+                editingSleepGoal = false
+                UserGoalStore(context).saveGoals(goals.copy(sleepGoalMinutes = picked))
+                val controller = WatchFeatureController.getInstance(context)
+                val syncEnabled = controller.store.settings.value.syncGoals
+                controller.onSleepGoalChanged(picked) { sent ->
+                    val msg = when {
+                        sent && syncEnabled -> "Sleep goal saved and synced to watch."
+                        syncEnabled -> "Sleep goal saved on phone; watch isn't connected."
+                        else -> "Sleep goal saved."
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { editingSleepGoal = false }
+        )
+    }
+}
+
+@Composable
+private fun SleepGoalRowCard(
+    sleepGoalMinutes: Int,
+    asleepMinutes: Int?,
+    onClick: () -> Unit
+) {
+    val pct = asleepMinutes?.let { ((it.toFloat() / sleepGoalMinutes.coerceAtLeast(1)) * 100f).toInt().coerceAtLeast(0) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(CmfSecondary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.Bedtime, contentDescription = null, tint = CmfSecondary, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Sleep goal · ${formatSleepGoalLabel(sleepGoalMinutes)}",
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = CmfOnSurface
+            )
+            Text(
+                text = pct?.let { "$it% of target reached" } ?: "Tap to set daily target",
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                color = CmfOnSurfaceVariant
+            )
+        }
+        Text(
+            text = "Edit",
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            color = CmfSecondary
+        )
+        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = CmfSecondary, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -356,14 +456,28 @@ private fun CardEyebrow(text: String) {
 }
 
 @Composable
-private fun NightSummaryCard(summary: SleepAnalytics.NightSummary) {
+private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinutes: Int = 480) {
+    val goalPct = ((summary.asleepMinutes.toFloat() / sleepGoalMinutes.coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 999)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .cmfCard()
             .padding(20.dp)
     ) {
-        CardEyebrow("TIME ASLEEP")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CardEyebrow("TIME ASLEEP")
+            Text(
+                text = "$goalPct% of ${formatSleepGoalLabel(sleepGoalMinutes)}",
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                color = CmfSecondary
+            )
+        }
         Text(
             text = formatMinutes(summary.asleepMinutes),
             fontFamily = HeadlineFontFamily,

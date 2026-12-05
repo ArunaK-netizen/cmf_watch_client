@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -110,7 +111,9 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val goals = remember(context, summary) { UserGoalStore(context).getGoals() }
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, summary, goalVersion) { UserGoalStore(context).getGoals() }
+    var showGoalDialog by remember { mutableStateOf(false) }
 
     val moveVal = summary.todayCaloriesKcal ?: 0
     val moveGoal = goals.caloriesGoal
@@ -135,7 +138,8 @@ fun HomeScreen(
     )
 
     val sleepMinutes = summary.lastSleepMinutes
-    val sleepScore = sleepMinutes?.let { ((it / 480f) * 100f).roundToInt().coerceIn(0, 100) }
+    val sleepGoal = goals.sleepGoalMinutes.coerceAtLeast(1)
+    val sleepScore = sleepMinutes?.let { ((it / sleepGoal.toFloat()) * 100f).roundToInt().coerceIn(0, 100) }
     val hrMin = summary.hrSamplesToday.minOfOrNull { it.bpm }
     val hrMax = summary.hrSamplesToday.maxOfOrNull { it.bpm }
     val hrPoints = remember(summary.hrSamplesToday) {
@@ -203,7 +207,8 @@ fun HomeScreen(
                     todaySteps = summary.todaySteps,
                     stepGoal = goals.stepGoal,
                     todayDistanceKm = summary.todayDistanceKm,
-                    onClick = onActivityClick
+                    onClick = onActivityClick,
+                    onEditGoals = { showGoalDialog = true }
                 )
             }
 
@@ -215,6 +220,7 @@ fun HomeScreen(
                     hrPoints = hrPoints,
                     sleepScore = sleepScore,
                     sleepMinutes = sleepMinutes,
+                    sleepGoalMinutes = sleepGoal,
                     spo2 = summary.latestSpO2,
                     stress = summary.latestStressScore,
                     lastSyncedAt = summary.lastSyncedAt,
@@ -223,6 +229,16 @@ fun HomeScreen(
                     onStressClick = onStressClick,
                     onSleepClick = onSleepClick
                 )
+            }
+
+            if (summary.fitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
+                item {
+                    com.cmfwatch.companion.ui.activity.ActiveScoreAndLoadCard(
+                        overview = summary.fitnessOverview,
+                        compact = true,
+                        onClick = onActivityClick
+                    )
+                }
             }
 
             item {
@@ -240,6 +256,17 @@ fun HomeScreen(
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
+    }
+
+    if (showGoalDialog) {
+        com.cmfwatch.companion.ui.activity.GoalSettingsDialog(
+            currentGoals = goals,
+            onDismiss = { showGoalDialog = false },
+            onSave = {
+                com.cmfwatch.companion.ui.activity.saveGoalsAndSync(context, it)
+                showGoalDialog = false
+            }
+        )
     }
 }
 
@@ -309,7 +336,8 @@ private fun ActivityRingsCard(
     stepGoal: Int,
     todayDistanceKm: Float?,
     onClick: () -> Unit,
-    onStandClick: () -> Unit = {}
+    onStandClick: () -> Unit = {},
+    onEditGoals: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -344,10 +372,11 @@ private fun ActivityRingsCard(
                 modifier = Modifier
                     .clip(PillShape)
                     .background(CmfSurfaceLow)
+                    .clickable(onClick = onEditGoals)
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "GOAL $goalPct%",
+                    text = "GOAL $goalPct% · EDIT",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -642,6 +671,7 @@ private fun VitalsGlanceSection(
     hrPoints: List<Float>,
     sleepScore: Int?,
     sleepMinutes: Int?,
+    sleepGoalMinutes: Int = 480,
     spo2: Int?,
     stress: Int?,
     lastSyncedAt: Instant?,
@@ -687,6 +717,7 @@ private fun VitalsGlanceSection(
                 modifier = Modifier.weight(1f),
                 score = sleepScore,
                 minutes = sleepMinutes,
+                sleepGoalMinutes = sleepGoalMinutes,
                 onClick = onSleepClick
             )
         }
@@ -775,11 +806,12 @@ private fun HeartRateCard(
 private fun SleepCard(
     score: Int?,
     minutes: Int?,
+    sleepGoalMinutes: Int = 480,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val duration = minutes?.let { "${it / 60}h ${it % 60}m" } ?: "--"
-    val delta = minutes?.let { it - 438 }
+    val delta = minutes?.let { it - sleepGoalMinutes }
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(

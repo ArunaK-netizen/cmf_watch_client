@@ -1,9 +1,13 @@
 package com.cmfwatch.companion.domain.algorithms
 
+import com.cmfwatch.companion.ble.TelemetryDecoders
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.WorkoutGpsPoint
 import com.cmfwatch.companion.storage.SavedWorkout
 import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -24,6 +28,32 @@ data class WorkoutPhysiology(
     val activeScore: Int?,
     val warmupFromWatch: Boolean = false,
     val trainingLoadFromWatch: Boolean = false
+)
+
+data class DailyLoadPoint(
+    val date: LocalDate,
+    val trainingLoad: Int,
+    val activeScore: Int,
+    val workoutCount: Int
+)
+
+data class FitnessLoadOverview(
+    val todayActiveScore: Int,
+    val sevenDayActiveScore: Int,
+    val activeScoreGoal: Int = 100,
+    val lowPoints: Int,
+    val moderatePoints: Int,
+    val highPoints: Int,
+    val lowMinutes: Int,
+    val moderateMinutes: Int,
+    val highMinutes: Int,
+    val todayTrainingLoad: Int,
+    val sevenDayTrainingLoad: Int,
+    val weeklyBaselineLoad: Int?,
+    val loadStatusLabel: String,
+    val remainingRecoveryHours: Double?,
+    val dailySeries: List<DailyLoadPoint>,
+    val fromWatchVitality: Boolean
 )
 
 /**
@@ -218,6 +248,147 @@ object WorkoutAnalytics {
         val mins = clamped / 60
         val secs = clamped % 60
         return "%02d:%02d".format(mins, secs)
+    }
+
+    /**
+     * Aggregates 7-day rolling Active Score (combining watch 0xA079 Vitality snapshots when synced
+     * with recorded workout HR-zone scores) and 7-day / 28-day Training Load & Recovery status.
+     * Returns `null` when neither workouts with HR/load nor watch Vitality readings exist.
+     */
+    fun buildFitnessOverview(
+        workouts: List<SavedWorkout>,
+        hrSamples: List<HeartRateSample>,
+        restingHeartRate: Int? = null,
+        vitalityDays: List<TelemetryDecoders.WatchVitalityReading> = emptyList(),
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): FitnessLoadOverview? {
+        val today = now.atZone(zone).toLocalDate()
+        val weekStart = today.minusDays(6)
+        val chronicStart = today.minusDays(27)
+
+        val chronicWorkouts = workouts.filter { w ->
+            val d = w.startTime.atZone(zone).toLocalDate()
+            !d.isBefore(chronicStart) && !d.isAfter(today)
+        }
+        val physByWorkout = chronicWorkouts.associateWith { analyzePhysiology(it, hrSamples, restingHeartRate) }
+        val weekVitality = vitalityDays
+            .filter { !it.date.isBefore(weekStart) && !it.date.isAfter(today) }
+            .associateBy { it.date }
+
+        val hasLoadTelemetry = physByWorkout.values.any { it?.trainingLoad != null || it?.activeScore != null }
+        val hasVitality = weekVitality.isNotEmpty()
+        if (!hasLoadTelemetry && !hasVitality) return null
+
+        val workoutsByDay = chronicWorkouts.groupBy { it.startTime.atZone(zone).toLocalDate() }
+
+        var lowPts = 0
+        var modPts = 0
+        var highPts = 0
+        var lowMin = 0
+        var modMin = 0
+        var highMin = 0
+        var usedWatchVitality = false
+
+        val dailySeries = (0L..6L).map { offset ->
+            val day = weekStart.plusDays(offset)
+            val dayWorkouts = workoutsByDay[day].orEmpty()
+            val dayLoad = dayWorkouts.sumOf { w -> physByWorkout[w]?.trainingLoad ?: 0 }
+            val dayWorkoutActive = dayWorkouts.sumOf { w -> physByWorkout[w]?.activeScore ?: 0 }
+            val v = weekVitality[day]
+            val dayActive = if (v != null && (v.totalScore > 0 || dayWorkoutActive == 0)) {
+                usedWatchVitality = true
+                v.totalScore
+            } else {
+                dayWorkoutActive
+            }
+            if (v != null && (v.lowScore + v.moderateScore + v.highScore > 0 || v.lowMinutes + v.moderateMinutes + v.highMinutes > 0)) {
+                lowPts += v.lowScore
+                modPts += v.moderateScore
+                highPts += v.highScore
+                lowMin += v.lowMinutes
+                modMin += v.moderateMinutes
+                highMin += v.highMinutes
+            } else {
+                dayWorkouts.forEach { w ->
+                    val z = physByWorkout[w]?.zoneSeconds ?: return@forEach
+                    val lSec = (z[HrZone.WARMUP] ?: 0) + (z[HrZone.FAT_BURNING] ?: 0)
+                    val mSec = z[HrZone.AEROBIC] ?: 0
+                    val hSec = (z[HrZone.ANAEROBIC] ?: 0) + (z[HrZone.LIMIT] ?: 0)
+                    lowMin += lSec / 60
+                    modMin += mSec / 60
+                    highMin += hSec / 60
+                    lowPts += ((z[HrZone.WARMUP] ?: 0) / 60.0 * 0.5 + (z[HrZone.FAT_BURNING] ?: 0) / 60.0 * 1.0).roundToInt()
+                    modPts += ((mSec / 60.0) * 2.0).roundToInt()
+                    highPts += ((z[HrZone.ANAEROBIC] ?: 0) / 60.0 * 3.0 + (z[HrZone.LIMIT] ?: 0) / 60.0 * 4.0).roundToInt()
+                }
+            }
+            DailyLoadPoint(
+                date = day,
+                trainingLoad = dayLoad,
+                activeScore = dayActive,
+                workoutCount = dayWorkouts.size
+            )
+        }
+
+        val todayPoint = dailySeries.last()
+        val sevenDayActive = dailySeries.sumOf { it.activeScore }
+        val sevenDayLoad = dailySeries.sumOf { it.trainingLoad }
+
+        val earliestDay = chronicWorkouts.minOfOrNull { it.startTime.atZone(zone).toLocalDate() }
+        val totalChronicLoad = chronicWorkouts.sumOf { w -> physByWorkout[w]?.trainingLoad ?: 0 }
+        val weeklyBaselineLoad = if (earliestDay != null && !earliestDay.isAfter(today.minusDays(7)) && totalChronicLoad > 0) {
+            val daysSpan = (Duration.between(earliestDay.atStartOfDay(zone).toInstant(), today.plusDays(1).atStartOfDay(zone).toInstant()).toDays())
+                .coerceIn(7L, 28L)
+            (totalChronicLoad * 7.0 / daysSpan.toDouble()).roundToInt().coerceAtLeast(1)
+        } else {
+            null
+        }
+
+        val status = when {
+            sevenDayLoad == 0 && sevenDayActive == 0 -> "Idle"
+            weeklyBaselineLoad != null && weeklyBaselineLoad > 0 -> {
+                val ratio = sevenDayLoad.toDouble() / weeklyBaselineLoad.toDouble()
+                when {
+                    ratio < 0.7 -> "Light"
+                    ratio <= 1.3 -> "Optimal"
+                    ratio <= 1.6 -> "High"
+                    else -> "Peak"
+                }
+            }
+            sevenDayLoad < 60 -> "Light"
+            sevenDayLoad < 200 -> "Optimal"
+            sevenDayLoad < 350 -> "High"
+            else -> "Peak"
+        }
+
+        val latestWithRecovery = chronicWorkouts
+            .mapNotNull { w -> physByWorkout[w]?.recoveryHours?.takeIf { it > 0.0 }?.let { w to it } }
+            .maxByOrNull { (w, _) -> w.startTime.plusSeconds(effectiveDurationSec(w)) }
+        val remainingRecovery = latestWithRecovery?.let { (w, hours) ->
+            val endAt = w.startTime.plusSeconds(effectiveDurationSec(w))
+            val elapsedHours = Duration.between(endAt, now).toMinutes().coerceAtLeast(0L) / 60.0
+            val rem = (hours - elapsedHours).coerceAtLeast(0.0)
+            ((rem * 10.0).roundToInt() / 10.0)
+        }
+
+        return FitnessLoadOverview(
+            todayActiveScore = todayPoint.activeScore,
+            sevenDayActiveScore = sevenDayActive,
+            lowPoints = lowPts,
+            moderatePoints = modPts,
+            highPoints = highPts,
+            lowMinutes = lowMin,
+            moderateMinutes = modMin,
+            highMinutes = highMin,
+            todayTrainingLoad = todayPoint.trainingLoad,
+            sevenDayTrainingLoad = sevenDayLoad,
+            weeklyBaselineLoad = weeklyBaselineLoad,
+            loadStatusLabel = status,
+            remainingRecoveryHours = remainingRecovery,
+            dailySeries = dailySeries,
+            fromWatchVitality = usedWatchVitality
+        )
     }
 
     private fun effectiveDurationSec(workout: SavedWorkout): Long =

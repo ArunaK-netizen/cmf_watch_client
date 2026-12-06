@@ -21,7 +21,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.cmfwatch.companion.MainActivity
 import com.cmfwatch.companion.R
 
 /**
@@ -115,19 +114,15 @@ object FindPhoneRinger {
             Intent(context, FindPhoneStopReceiver::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val openIntent = PendingIntent.getActivity(
-            context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watch)
             .setContentTitle("Your watch is looking for this phone")
-            .setContentText("Tap Stop to silence it.")
+            .setContentText("Tap to silence it.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setOngoing(true)
-            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .setContentIntent(stopIntent)
             .setDeleteIntent(stopIntent)
             .addAction(0, "Stop", stopIntent)
             .build()

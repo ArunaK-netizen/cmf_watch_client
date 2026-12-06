@@ -2,12 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- Bluetooth: legacy permissions for Android 11 and below -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <!-- BLE scanning required location access before Android 12 only -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30" />
+    <!-- BLE scanning required location before Android 12; Android 12+ also uses location for Connected GPS push to watch -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Bluetooth: Android 12+ (the app never derives location from scans) -->
     <uses-permission
@@ -33,14 +40,6 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <!-- The QR pairing path uses the camera through Play services; pairing also works without it -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-
-    <!-- Needed to show app names in the per-app notification list (Android 11+) -->
-    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
 
     <application
         android:allowBackup="false"
@@ -73,6 +72,15 @@
         <receiver
             android:name=".features.FindPhoneStopReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".features.DndScheduleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

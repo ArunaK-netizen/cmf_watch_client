@@ -2,6 +2,7 @@ package com.cmfwatch.companion.ui.activity
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,18 +14,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,11 +35,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.ui.components.CmfDetailHeader
+import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
+import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
@@ -51,12 +51,7 @@ import java.time.Duration
 import java.time.Instant
 
 /**
- * Live view of a workout running on the watch.
- *
- * The phone can't start, pause or stop workouts (the watch doesn't accept those commands), so
- * this screen only displays what the watch reports: elapsed time since the watch's start
- * record, and the workout heart-rate samples it delivers on each sync (every ~15 s while a
- * workout is active).
+ * Live view of a workout running on the watch, with phone-linked start/pause/resume/stop control.
  */
 @Composable
 fun ActiveWorkoutScreen(
@@ -64,6 +59,13 @@ fun ActiveWorkoutScreen(
     bpm: Int?,
     durationSec: Int,
     workoutHr: List<HeartRateSample>,
+    caloriesKcal: Int? = null,
+    distanceMeters: Int? = null,
+    steps: Int? = null,
+    isPaused: Boolean = false,
+    canControlWatch: Boolean = false,
+    onPauseToggle: () -> Unit = {},
+    onStopWorkout: () -> Unit = {},
     onMinimize: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -74,39 +76,99 @@ fun ActiveWorkoutScreen(
     val shownBpm = bpm ?: newest?.bpm
     val (zone, zoneColor) = hrZone(shownBpm)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(CmfBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    Column(modifier.fillMaxSize().background(CmfBackground)) {
+        CmfDetailHeader(
+            backLabel = "Workouts",
+            onBack = onMinimize,
+            trailing = {
+                CmfStatusPill(
+                    text = if (isPaused) "PAUSED" else "LIVE",
+                    container = if (isPaused) CmfSurfaceLow else CmfPrimaryContainer.copy(alpha = 0.16f),
+                    content = if (isPaused) CmfOnSurfaceVariant else CmfPrimary
+                )
+            }
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(CmfError))
-                    Spacer(Modifier.width(6.dp))
-                    Text("LIVE ON WATCH", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.66.sp, color = CmfOnSurfaceVariant)
-                }
+                Text("LIVE SESSION", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.66.sp, color = CmfOnSurfaceVariant)
                 Text(workoutType, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = CmfOnSurface)
-            }
-            IconButton(onClick = onMinimize) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize", tint = CmfOnSurface)
             }
         }
 
         Column(Modifier.fillMaxWidth().cmfCard().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("ELAPSED", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+            Text(if (isPaused) "PAUSED" else "ELAPSED", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             Text(
-                text = if (durationSec > 0) formatClock(durationSec) else "--:--",
+                text = if (durationSec >= 0) formatClock(durationSec) else "--:--",
                 fontFamily = HeadlineFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 56.sp,
                 color = CmfOnSurface
             )
+            if (caloriesKcal != null || (distanceMeters ?: 0) > 0 || (steps ?: 0) > 0) {
+                Spacer(Modifier.height(14.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    caloriesKcal?.let {
+                        MiniStat(Modifier.weight(1f), "Calories", "$it kcal")
+                    }
+                    if ((distanceMeters ?: 0) > 0) {
+                        val distLabel = if (distanceMeters!! >= 1000) {
+                            String.format(java.util.Locale.US, "%.2f km", distanceMeters / 1000f)
+                        } else "$distanceMeters m"
+                        MiniStat(Modifier.weight(1f), "Distance", distLabel)
+                    } else if ((steps ?: 0) > 0) {
+                        MiniStat(Modifier.weight(1f), "Steps", steps.toString())
+                    }
+                }
+            }
+        }
+
+        // Keep the controls close to the live timer so they stay easy to reach while exercising.
+        if (canControlWatch) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isPaused) CmfPrimaryContainer else CmfSurfaceLow)
+                        .clickable(onClick = onPauseToggle)
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isPaused) "Resume" else "Pause",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = if (isPaused) Color.White else CmfOnSurface
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(CmfError.copy(alpha = 0.14f))
+                        .clickable(onClick = onStopWorkout)
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Finish Workout",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = CmfError
+                    )
+                }
+            }
         }
 
         Column(Modifier.fillMaxWidth().cmfCard().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -152,11 +214,16 @@ fun ActiveWorkoutScreen(
             Icon(Icons.Outlined.Watch, null, tint = CmfPrimaryContainer)
             Spacer(Modifier.width(12.dp))
             Text(
-                "Pause or finish the workout on your watch. Distance, calories and the full summary appear here once you finish.",
+                if (canControlWatch) {
+                    "Controls stay synced with your watch. Your workout is saved automatically here when finished."
+                } else {
+                    "Started on your watch — pause or end the session directly on the watch. Summary & GPS sync automatically afterwards."
+                },
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
             )
+        }
         }
     }
 }

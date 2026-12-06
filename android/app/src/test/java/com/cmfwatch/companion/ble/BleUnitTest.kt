@@ -135,7 +135,12 @@ class BleUnitTest {
 
     private fun activityPayload(vararg recs: IntArray): ByteArray {
         val b = le(32 * recs.size)
-        recs.forEach { r -> b.putInt(r[0]).putInt(r[1]).putInt(r[2]).putInt(r[3]).put(ByteArray(16)) }
+        recs.forEach { r ->
+            b.putInt(r[0]).putInt(r[1]).putInt(r[2]).putInt(r[3])
+            val stand = if (r.size > 4) r[4] else 0
+            b.putInt(stand)
+            b.put(ByteArray(12))
+        }
         return b.array()
     }
 
@@ -155,6 +160,23 @@ class BleUnitTest {
         val i = TelemetryDecoders.decodeStepIntervalBatch(p, now = now).single()
         assertEquals(760f, i.distanceMeters, 0.01f)
         assertEquals(40f, i.caloriesKcal, 0.01f)
+    }
+
+    @Test
+    fun activityWholeKcalAndStandHoursMatchWatchPro2HardwareCapture() {
+        // Real hardware capture from Watch Pro 2 (`0x0056`): steps=441, dist=288, cal=31, tail[0..3]=2.
+        val p = activityPayload(intArrayOf(1_700_000_000, 441, 288, 31, 2))
+        val decoded = TelemetryDecoders.decodeStepIntervalBatch(p, now = now).single()
+        assertEquals(441, decoded.steps)
+        assertEquals(288f, decoded.distanceMeters, 0.01f)
+        assertEquals(31f, decoded.caloriesKcal, 0.01f)
+        assertEquals(2, decoded.standHours)
+
+        // Very early morning stationary burn (`cal=9`, `steps=5`, `stand=1`).
+        val morning = activityPayload(intArrayOf(1_700_000_500, 5, 3, 9, 1))
+        val dm = TelemetryDecoders.decodeStepIntervalBatch(morning, now = now).single()
+        assertEquals(9f, dm.caloriesKcal, 0.01f)
+        assertEquals(1, dm.standHours)
     }
 
     @Test
@@ -199,8 +221,193 @@ class BleUnitTest {
         assertEquals(165, run.maxHr)
         assertEquals(360, run.avgPaceSec)
 
-        assertEquals("Cricket", TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 2700, 0x0B), now = now)!!.type)
+        val cricket = TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 144, 0x0B, dist = 0, kcal = 3, avg = 75, max = 83), now = now)!!
+        assertEquals("Cricket", cricket.type)
+        assertEquals(0, cricket.avgPaceSec)
+        assertEquals(0f, cricket.distanceKm, 0f)
         assertEquals(CmfSport.UNKNOWN.displayName, TelemetryDecoders.decodeWorkoutSummary(workoutRecord(1_700_000_000, 600, 0xEE), now = now)!!.type)
+    }
+
+    @Test
+    fun watchPro254ByteFreeTrainingCaptureDecodesHrAndCalories() {
+        // Real Watch Pro 2 54-byte WORKOUT_SUMMARY (0x0057) packet captured on 2026-12-03:
+        // start=1796280106 (2A 0F 11 6B), dur=95s (5F 00), sport=0x10 (Free Training), avgHr=89 (59), cal=5 (05 00 00 00), end=1796280201 (89 0F 11 6B)
+        val hex = "2A 0F 11 6B 5F 00 10 59 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 89 0F 11 6B 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        val payload = hex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
+        val decoded = TelemetryDecoders.decodeWorkoutSummary(payload, now = Instant.ofEpochSecond(1_796_280_500L))!!
+
+        assertEquals("Free Training", decoded.type)
+        assertEquals(95, decoded.durationSeconds)
+        assertEquals(5, decoded.caloriesKcal)
+        assertEquals(89, decoded.avgHr)
+        assertEquals(0f, decoded.distanceKm, 0f)
+        assertEquals(0, decoded.avgPaceSec)
+
+        // Fallback HR window enrichment fills maxHr (100 bpm) from workout HR samples when summary leaves maxHr=0.
+        val hrWindow = listOf(
+            com.cmfwatch.companion.domain.models.HeartRateSample(Instant.ofEpochSecond(1_796_280_120L), 88, "0x00E0"),
+            com.cmfwatch.companion.domain.models.HeartRateSample(Instant.ofEpochSecond(1_796_280_160L), 100, "0x00E0")
+        )
+        val resolved = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.resolveHr(decoded, hrWindow)
+        assertEquals(89, resolved.avgHr)
+        assertEquals(100, resolved.maxHr)
+        assertEquals(0, decoded.watchTrainingLoad)
+        assertEquals(0, decoded.watchWarmupMinutes)
+    }
+
+    @Test
+    fun watchPro254ByteSoccerCaptureDecodesTrainingLoadAndWarmup() {
+        // Real Watch Pro 2 54-byte WORKOUT_SUMMARY (0x0057) packet captured on 2026-12-03:
+        // start=0x6B114562, dur=749s (ED 02), sport=0x07 (Soccer), avgHr=95 (5F), cal=51 (33),
+        // end=0x6B11484F, Training Load at offset 32..33 = 1 (01 00), Warmup min at offset 40..41 = 4 (04 00).
+        val hex = "62 45 11 6B ED 02 07 5F 33 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 " +
+            "4F 48 11 6B 00 00 01 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00"
+        val payload = hex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
+        val decoded = TelemetryDecoders.decodeWorkoutSummary(payload, now = Instant.ofEpochSecond(1_796_295_000L))!!
+
+        assertEquals("Football", decoded.type)
+        assertEquals(749, decoded.durationSeconds)
+        assertEquals(51, decoded.caloriesKcal)
+        assertEquals(95, decoded.avgHr)
+        assertEquals(0f, decoded.distanceKm, 0f)
+        assertEquals(1, decoded.watchTrainingLoad)
+        assertEquals(4, decoded.watchWarmupMinutes)
+        assertEquals(listOf(4, 0, 0, 0, 0), decoded.watchHrZoneMinutes)
+        assertEquals(0, decoded.watchRecoveryMinutes)
+    }
+
+    @Test
+    fun watchPro254ByteOutdoorCyclingDecodesDistanceCaloriesAvgSpeedAndRecovery() {
+        val startEpoch = 1_796_460_240 // 2026-12-05
+        val durationSec = 3005         // 50:05
+        val b = le(54)
+            .putInt(startEpoch)        // 0..3 start
+            .putShort(durationSec.toShort()) // 4..5 duration
+            .put(5.toByte())           // 6 sportCode = Outdoor Cycling
+            .put(86.toByte())          // 7 avgHr
+            .putShort(138.toShort())   // 8..9 calories (138 kcal)
+            .putInt(37_510)            // 10..13 avgSpeed = 37.51 km/h (0.001 km/h units)
+            .putInt(23_880)            // 14..17 distance = 23.88 km
+            .putInt(0)                 // 18..21
+            .putInt(0)                 // 22..25
+            .putInt(startEpoch + durationSec) // 26..29 end
+            .put(1.toByte())           // 30 hasGps
+            .put(0.toByte())           // 31
+            .putShort(0.toShort())     // 32..33 TL = 0
+            .putShort(0.toShort())     // 34..35 aerobic * 100
+            .putShort(0.toShort())     // 36..37 anaerobic * 100
+            .putShort(0.toShort())     // 38..39 recoveryMinutes = 0 -> 0.0h
+            .putShort(0.toShort())     // 40..41 zone 0 Warmup
+            .putShort(0.toShort())     // 42..43 zone 1 FatBurn
+            .putShort(0.toShort())     // 44..45 zone 2 Aerobic
+            .putShort(0.toShort())     // 46..47 zone 3 Anaerobic
+            .putShort(0.toShort())     // 48..49 zone 4 Limit
+            .putInt(8000)              // 50..53 goal
+        val decoded = TelemetryDecoders.decodeWorkoutSummary(
+            b.array(),
+            now = Instant.ofEpochSecond((startEpoch + durationSec + 600).toLong())
+        )!!
+
+        assertEquals("Outdoor Cycling", decoded.type)
+        assertEquals(3005, decoded.durationSeconds)
+        assertEquals(23.88f, decoded.distanceKm, 0.001f)
+        assertEquals(138, decoded.caloriesKcal)
+        assertEquals(86, decoded.avgHr)
+        assertEquals(37.51f, decoded.watchAvgSpeedKmh!!, 0.001f)
+        assertEquals(95, decoded.avgPaceSec) // 1'35"/km
+        assertEquals(true, decoded.hasGps)
+        assertEquals(0, decoded.watchTrainingLoad)
+        assertEquals(0, decoded.watchRecoveryMinutes)
+        assertEquals(listOf(0, 0, 0, 0, 0), decoded.watchHrZoneMinutes)
+    }
+
+    @Test
+    fun watchPro254ByteOutdoorRunDecodesStepsDistancePaceTeAndAllFiveZones() {
+        val startEpoch = 1_796_460_000
+        val durationSec = 1800
+        val b = le(54)
+            .putInt(startEpoch)
+            .putShort(durationSec.toShort())
+            .put(2.toByte())           // Outdoor Run
+            .put(148.toByte())         // avgHr
+            .putShort(310.toShort())   // kcal
+            .putInt(4250)              // 10..13 steps
+            .putInt(5100)              // 14..17 distanceMeters
+            .putInt(352)               // 18..21 avgPace = 5:52 /km
+            .putInt(0)                 // 22..25
+            .putInt(startEpoch + durationSec)
+            .put(1.toByte())           // hasGps
+            .put(0.toByte())
+            .putShort(64.toShort())    // TL
+            .putShort(320.toShort())   // Aerobic TE = 3.2
+            .putShort(140.toShort())   // Anaerobic TE = 1.4
+            .putShort(720.toShort())   // Recovery = 12.0h
+            .putShort(3.toShort())     // Warmup
+            .putShort(7.toShort())     // Fat Burn
+            .putShort(12.toShort())    // Aerobic
+            .putShort(6.toShort())     // Anaerobic
+            .putShort(2.toShort())     // Limit
+            .putInt(8000)
+        val decoded = TelemetryDecoders.decodeWorkoutSummary(
+            b.array(),
+            now = Instant.ofEpochSecond((startEpoch + durationSec + 600).toLong())
+        )!!
+
+        assertEquals("Outdoor Run", decoded.type)
+        assertEquals(5.1f, decoded.distanceKm, 0.001f)
+        assertEquals(310, decoded.caloriesKcal)
+        assertEquals(4250, decoded.watchSteps)
+        assertEquals(352, decoded.avgPaceSec)
+        assertEquals(64, decoded.watchTrainingLoad)
+        assertEquals(3.2f, decoded.watchAerobicEffect!!, 0.01f)
+        assertEquals(1.4f, decoded.watchAnaerobicEffect!!, 0.01f)
+        assertEquals(720, decoded.watchRecoveryMinutes)
+        assertEquals(listOf(3, 7, 12, 6, 2), decoded.watchHrZoneMinutes)
+    }
+
+    @Test
+    fun workoutSummaryV3DecodesOutdoorCyclingWithExtArray() {
+        val startEpoch = 1_796_460_000
+        val dur = 3005
+        val b = le(51)
+            .putInt(startEpoch)        // 0..3 start
+            .putInt(startEpoch + dur)  // 4..7 end
+            .putInt(dur)               // 8..11 durationSeconds
+            .put(5.toByte())           // 12 sportCode = Outdoor Cycling
+            .put(86.toByte())          // 13 avgHr
+            .putShort(138.toShort())   // 14..15 calories
+            .put(1.toByte())           // 16 hasGps
+            .put(0.toByte())           // 17 flag
+            .putShort(12.toShort())    // 18..19 TL
+            .putShort(210.toShort())   // 20..21 aerobic 2.1
+            .putShort(50.toShort())    // 22..23 anaerobic 0.5
+            .putShort(180.toShort())   // 24..25 recovery 3.0h
+            .putShort(1.toShort())     // 26..27 z0
+            .putShort(2.toShort())     // 28..29 z1
+            .putShort(3.toShort())     // 30..31 z2
+            .putShort(0.toShort())     // 32..33 z3
+            .putShort(0.toShort())     // 34..35 z4
+            .putInt(8000)              // 36..39 goal
+            .putShort(0.toShort())     // 40..41
+            .put(2.toByte())           // 42 extCount = 2
+            .putInt(37_510)            // 43..46 ext[0] = avgSpeed 37.51 km/h
+            .putInt(23_880)            // 47..50 ext[1] = distance 23.88 km
+        val decoded = TelemetryDecoders.decodeWorkoutSummary(
+            b.array(),
+            isV3 = true,
+            now = Instant.ofEpochSecond((startEpoch + dur + 600).toLong())
+        )!!
+
+        assertEquals("Outdoor Cycling", decoded.type)
+        assertEquals(23.88f, decoded.distanceKm, 0.001f)
+        assertEquals(138, decoded.caloriesKcal)
+        assertEquals(37.51f, decoded.watchAvgSpeedKmh!!, 0.001f)
+        assertEquals(95, decoded.avgPaceSec)
+        assertEquals(12, decoded.watchTrainingLoad)
+        assertEquals(2.1f, decoded.watchAerobicEffect!!, 0.01f)
+        assertEquals(0.5f, decoded.watchAnaerobicEffect!!, 0.01f)
+        assertEquals(180, decoded.watchRecoveryMinutes)
+        assertEquals(listOf(1, 2, 3, 0, 0), decoded.watchHrZoneMinutes)
     }
 
     @Test
@@ -234,6 +441,22 @@ class BleUnitTest {
         assertNull(TelemetryDecoders.decodeWorkoutStartMarker(finished, now = now))
     }
 
+    @Test
+    fun workoutGpsDecodes12ByteRecordsWithLongitudeFirstAndDropsInvalidPoints() {
+        val validTs = 1_763_999_000
+        val b = le(24)
+            .putInt(validTs)
+            .putInt(775_945_627)  // 77.5945627 deg lon
+            .putInt(129_715_987)  // 12.9715987 deg lat
+            .putInt(validTs + 5)
+            .putInt(0)            // zero lon+lat rejected
+            .putInt(0)
+        val points = TelemetryDecoders.decodeWorkoutGpsBatch(b.array(), now = now)
+        assertEquals(1, points.size)
+        assertEquals(12.9715987, points.single().latitude, 1e-6)
+        assertEquals(77.5945627, points.single().longitude, 1e-6)
+    }
+
     // ---------------------------------------------------------------- pairing QR
 
     @Test
@@ -251,5 +474,29 @@ class BleUnitTest {
         assertNull(PairingQr.extractMac("00:00:00:00:00:00"))
         assertNull(PairingQr.extractMac("serial 1234567890123456")) // 16 hex digits, not 12
         assertFalse(PairingQr.extractMac("") != null)
+    }
+
+    @Test
+    fun sportLinkageDataDecodesHardwareFramesForHrCaloriesStepsAndDistance() {
+        fun hex(s: String): ByteArray = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+        val walk = TelemetryDecoders.decodeSportLinkageData(hex("450000000000110000000a0000000000000000"))
+        assertNotNull(walk)
+        assertEquals(69, walk!!.hr)
+        assertEquals(0, walk.caloriesKcal)
+        assertEquals(17, walk.steps)
+        assertEquals(10, walk.distanceMeters)
+
+        val cricket = TelemetryDecoders.decodeSportLinkageData(hex("5d000200000000000000000000000000000000"))
+        assertNotNull(cricket)
+        assertEquals(93, cricket!!.hr)
+        assertEquals(2, cricket.caloriesKcal)
+        assertEquals(0, cricket.steps)
+        assertEquals(0, cricket.distanceMeters)
+
+        val preLock = TelemetryDecoders.decodeSportLinkageData(hex("0000000000000f000000000000000000000000"))
+        assertNotNull(preLock)
+        assertNull(preLock!!.hr)
+        assertEquals(15, preLock.steps)
     }
 }

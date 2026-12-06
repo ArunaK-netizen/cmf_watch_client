@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +38,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,22 +63,25 @@ import java.util.Locale
 
 val CmfCardShape = RoundedCornerShape(32.dp)
 val CmfPillShape = RoundedCornerShape(50)
-val CmfSoftShadow = Color(0x14000000)
+val CmfSoftShadow = Color(0x3D000000)
+val CmfCardAmbientShadow = Color(0x24000000)
+val CmfCardBorder = Color(0x141A1C1E)
 
 fun Modifier.cmfCard(
     radius: Dp = 32.dp,
-    elevation: Dp = 1.dp
+    elevation: Dp = 10.dp
 ): Modifier {
     val shape = RoundedCornerShape(radius)
     return this
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = CmfSoftShadow,
+            ambientColor = CmfCardAmbientShadow,
             spotColor = CmfSoftShadow
         )
         .clip(shape)
         .background(CmfSurfaceLowest)
+        .border(0.75.dp, CmfCardBorder, shape)
 }
 
 @Composable
@@ -82,6 +91,7 @@ fun CmfPageHeader(
     eyebrow: String = LocalDate.now()
         .format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))
         .uppercase(Locale.getDefault()),
+    badge: String? = null,
     trailing: @Composable (RowScope.() -> Unit)? = null
 ) {
     Row(
@@ -98,14 +108,26 @@ fun CmfPageHeader(
                 letterSpacing = 0.66.sp,
                 color = CmfOnSurfaceVariant
             )
-            Text(
-                text = title,
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
-                letterSpacing = (-0.56).sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    letterSpacing = (-0.56).sp,
+                    color = CmfOnSurface
+                )
+                if (badge != null) {
+                    CmfStatusPill(
+                        text = badge,
+                        container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                        content = CmfPrimary
+                    )
+                }
+            }
         }
         if (trailing != null) {
             Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
@@ -202,8 +224,12 @@ fun CmfAppHeader(
     connected: Boolean,
     battery: Int?,
     onAvatarClick: () -> Unit,
+    deviceName: String? = null,
     accountInitials: String? = null
 ) {
+    val modelBadge = remember(deviceName) {
+        WatchModelFormatter.formatBadge(deviceName)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -233,20 +259,23 @@ fun CmfAppHeader(
             Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .clip(CmfPillShape)
                     .background(CmfSurfaceContainer)
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = "PRO",
+                    text = modelBadge,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
-                    letterSpacing = 0.66.sp,
-                    color = CmfOnSurfaceVariant
+                    letterSpacing = 0.4.sp,
+                    color = CmfOnSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Row(
                 modifier = Modifier
                     .clip(CmfPillShape)
@@ -276,28 +305,36 @@ fun CmfAppHeader(
 
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .shadow(2.dp, CircleShape)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh)
-                .clickable(onClick = onAvatarClick),
+                .clickable(onClick = onAvatarClick)
+                .semantics {
+                    contentDescription = "Account & backup"
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
         ) {
-            if (!accountInitials.isNullOrBlank()) {
-                Text(
-                    text = accountInitials,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = Color.White
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Person,
-                    contentDescription = "Account & backup",
-                    tint = CmfOnSurface,
-                    modifier = Modifier.size(18.dp)
-                )
+            Box(
+                Modifier.size(34.dp).shadow(2.dp, CircleShape).clip(CircleShape)
+                    .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!accountInitials.isNullOrBlank()) {
+                    Text(
+                        text = accountInitials,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = null,
+                        tint = CmfOnSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
@@ -91,5 +92,22 @@ class SleepAnalyticsTest {
         val trend = SleepAnalytics.trend(nights, utc)
         assertEquals(24, trend.bedtimeVariabilityMinutes)
         assertEquals(400, trend.avgAsleepMinutes)
+    }
+
+    @Test
+    fun sessionForWakeDateOnlyReturnsMatchingWakeDay() {
+        val dec2 = SleepSession(
+            startTime = ZonedDateTime.of(2026, 12, 1, 23, 15, 0, 0, utc).toInstant(),
+            endTime = ZonedDateTime.of(2026, 12, 2, 7, 10, 0, 0, utc).toInstant(),
+            totalSleepMinutes = 450,
+            epochs = emptyList()
+        )
+        val today = LocalDate.of(2026, 12, 3)
+
+        assertNull(SleepAnalytics.sessionForWakeDate(listOf(dec2), today, utc))
+        assertEquals(dec2, SleepAnalytics.sessionForWakeDate(listOf(dec2), LocalDate.of(2026, 12, 2), utc))
+        assertEquals(dec2, SleepAnalytics.latestNightSince(listOf(dec2), today.minusDays(6), utc))
+        assertNull(SleepAnalytics.latestNightSince(listOf(dec2), today, utc))
+        assertEquals("Yesterday", SleepAnalytics.shortNightLabel(dec2, today, utc))
     }
 }

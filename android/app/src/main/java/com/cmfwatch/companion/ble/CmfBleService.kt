@@ -68,7 +68,11 @@ class CmfBleService : Service() {
                     .collect { (state, reconnecting) -> notify(buildNotification(state, reconnecting)) }
             }
         }
-        ble.reconnectSavedWatch()
+        if (intent?.action == ACTION_CONNECT) {
+            ble.reconnectNow()
+        } else {
+            ble.reconnectSavedWatch()
+        }
         return START_STICKY
     }
 
@@ -106,10 +110,14 @@ class CmfBleService : Service() {
             state == DeviceConnectionState.CONNECTING || state == DeviceConnectionState.DISCOVERING_SERVICES ||
                 state == DeviceConnectionState.SUBSCRIBING || state == DeviceConnectionState.AUTHENTICATING ||
                 state == DeviceConnectionState.CONNECTED -> "Connecting…"
-            reconnecting -> "Watch out of range — will reconnect automatically"
-            else -> "Disconnected"
+            reconnecting -> "Watch out of range — tap Connect to retry"
+            else -> "Disconnected — tap Connect to reconnect"
         }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val showConnectAction = state == DeviceConnectionState.DISCONNECTED ||
+            state == DeviceConnectionState.IDLE ||
+            state == DeviceConnectionState.ERROR
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watch)
             .setContentTitle(ble.connectedDeviceName.value ?: "CMF Watch")
             .setContentText(text)
@@ -120,13 +128,34 @@ class CmfBleService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+
+        if (showConnectAction) {
+            val connectIntent = Intent(this, CmfBleService::class.java).setAction(ACTION_CONNECT)
+            val pendingConnect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    this,
+                    1,
+                    connectIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            } else {
+                PendingIntent.getService(
+                    this,
+                    1,
+                    connectIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            }
+            builder.addAction(0, "Connect", pendingConnect)
+        }
+        return builder.build()
     }
 
     companion object {
         private const val TAG = "CmfBleService"
         private const val CHANNEL_ID = "cmf_watch_connection"
         private const val NOTIFICATION_ID = 9981
+        private const val ACTION_CONNECT = "com.cmfwatch.companion.action.CONNECT_WATCH"
 
         fun start(context: Context) {
             androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CmfBleService::class.java))

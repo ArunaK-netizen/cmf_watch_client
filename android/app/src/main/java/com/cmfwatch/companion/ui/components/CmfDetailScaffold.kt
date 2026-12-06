@@ -32,6 +32,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -70,7 +73,8 @@ fun CmfDetailHeader(backLabel: String, onBack: () -> Unit, trailing: (@Composabl
             modifier = Modifier
                 .clip(CmfPillShape)
                 .clickable(onClick = onBack)
-                .padding(end = 10.dp),
+                .semantics { role = Role.Button }
+                .padding(end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -167,7 +171,7 @@ fun <T> CmfSegmented(options: List<T>, selected: T, label: (T) -> String, onSele
                         else Modifier
                     )
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(option) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

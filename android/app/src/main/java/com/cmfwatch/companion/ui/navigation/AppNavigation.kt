@@ -66,8 +66,12 @@ import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.activity.ActiveWorkoutScreen
 import com.cmfwatch.companion.ui.activity.ActivityScreen
+import com.cmfwatch.companion.ui.activity.WorkoutDetailScreen
+import com.cmfwatch.companion.ui.activity.WorkoutMetricDetailScreen
+import com.cmfwatch.companion.ui.activity.WorkoutMetricPage
 import com.cmfwatch.companion.ui.components.AccountBackupPopup
 import com.cmfwatch.companion.ui.components.AppUpdatePopup
 import com.cmfwatch.companion.ui.device.DeviceScreen
@@ -75,6 +79,7 @@ import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
 import com.cmfwatch.companion.ui.home.HomeScreen
 import com.cmfwatch.companion.ui.pairing.PairingUiState
+import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.ui.pairing.WatchPairingScreen
 import com.cmfwatch.companion.ui.settings.SettingsPage
 import com.cmfwatch.companion.ui.settings.WatchSettingsScreen
@@ -117,6 +122,10 @@ data class AppActions(
     val onFindWatch: ((Boolean) -> Unit) -> Unit,
     val onSetStandHours: (Int) -> Unit,
     val onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit,
+    val onStartWorkout: (CmfSport, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    val onPauseWorkout: () -> Unit = {},
+    val onResumeWorkout: () -> Unit = {},
+    val onStopWorkout: () -> Unit = {},
     val onRefreshAfterRestore: () -> Unit = {}
 )
 
@@ -130,6 +139,8 @@ fun AppNavigationShell(
     var currentDestination by rememberSaveable { mutableStateOf(NavDestination.TODAY) }
     var vitalDetail by rememberSaveable { mutableStateOf<Vital?>(null) }
     var isViewingSleepDetail by rememberSaveable { mutableStateOf(false) }
+    var workoutMetricPage by rememberSaveable { mutableStateOf<WorkoutMetricPage?>(null) }
+    var selectedWorkoutStartMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var watchFacesOpen by rememberSaveable { mutableStateOf(false) }
     var isWorkoutMinimized by rememberSaveable { mutableStateOf(false) }
@@ -166,7 +177,7 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
             settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
             watchFacesOpen -> watchFacesOpen = false
@@ -174,6 +185,8 @@ fun AppNavigationShell(
                 showWorkoutFullScreen = false
                 isWorkoutMinimized = true
             }
+            selectedWorkoutStartMs != null -> selectedWorkoutStartMs = null
+            workoutMetricPage != null -> workoutMetricPage = null
             vitalDetail != null -> vitalDetail = null
             isViewingSleepDetail -> isViewingSleepDetail = false
             else -> currentDestination = NavDestination.TODAY
@@ -215,16 +228,21 @@ fun AppNavigationShell(
             .fillMaxSize()
             .background(CmfBackground)
     ) {
+        val selectedWorkout = selectedWorkoutStartMs?.let { ts ->
+            summary.workoutsAll.find { it.startTime.toEpochMilli() == ts }
+        }
         // Which screen is showing, as one key, so moving between screens can animate.
         val screen = when {
             showWorkoutFullScreen && summary.isWorkoutActive -> "workout"
             settingsPage != null && summary.isPairedWithWatch -> "settings:${settingsPage!!.name}"
             watchFacesOpen && summary.isPairedWithWatch -> "faces"
+            selectedWorkout != null -> "workoutDetail:${selectedWorkout.startTime.toEpochMilli()}"
+            workoutMetricPage != null -> "workoutMetric:${workoutMetricPage!!.name}"
             isViewingSleepDetail -> "sleep"
             vitalDetail != null -> "vital:${vitalDetail!!.name}"
             else -> "tab:${currentDestination.name}"
         }
-        val parentLabel = if (currentDestination == NavDestination.TODAY) "Today" else "Vitals"
+        val parentLabel = currentDestination.label
 
         AnimatedContent(
             targetState = screen,
@@ -245,12 +263,23 @@ fun AppNavigationShell(
         ) { target ->
             when {
                 target == "workout" -> {
-                    val since = Instant.now().minusSeconds(summary.liveWorkoutDurationSec.toLong() + 60)
+                    val since = (summary.lastSyncedAt ?: Instant.now()).minusSeconds(summary.liveWorkoutDurationSec.toLong() + 3600)
                     ActiveWorkoutScreen(
                         workoutType = summary.activeWorkoutType,
-                        bpm = summary.liveWorkoutBpm,
+                        bpm = summary.liveWorkoutBpm ?: summary.latestHeartRate,
                         durationSec = summary.liveWorkoutDurationSec,
-                        workoutHr = summary.hrSamplesToday.filter { it.opcode == "0x00E0" && it.timestamp.isAfter(since) },
+                        workoutHr = summary.hrSamplesToday.filter {
+                            (it.opcode == "0x00E0" || it.opcode == "0xA078") && it.timestamp.isAfter(since)
+                        },
+                        caloriesKcal = summary.liveWorkoutCaloriesKcal,
+                        distanceMeters = summary.liveWorkoutDistanceMeters,
+                        steps = summary.liveWorkoutSteps,
+                        isPaused = summary.isWorkoutPaused,
+                        canControlWatch = summary.connectionState.isReady() && summary.isWorkoutLinked,
+                        onPauseToggle = {
+                            if (summary.isWorkoutPaused) actions.onResumeWorkout() else actions.onPauseWorkout()
+                        },
+                        onStopWorkout = actions.onStopWorkout,
                         onMinimize = {
                             showWorkoutFullScreen = false
                             isWorkoutMinimized = true
@@ -267,6 +296,26 @@ fun AppNavigationShell(
                     canInstall = summary.connectionState.isReady(),
                     onBack = { watchFacesOpen = false },
                     onFlashWatchface = actions.onFlashWatchface
+                )
+                target.startsWith("workoutDetail:") -> {
+                    val workout = selectedWorkout
+                    if (workout != null) {
+                        WorkoutDetailScreen(
+                            workout = workout,
+                            summary = summary,
+                            backLabel = parentLabel,
+                            onBack = { selectedWorkoutStartMs = null }
+                        )
+                    } else {
+                        LaunchedEffect(Unit) { selectedWorkoutStartMs = null }
+                    }
+                }
+                target.startsWith("workoutMetric:") -> WorkoutMetricDetailScreen(
+                    page = WorkoutMetricPage.valueOf(target.removePrefix("workoutMetric:")),
+                    summary = summary,
+                    backLabel = NavDestination.WORKOUTS.label,
+                    onBack = { workoutMetricPage = null },
+                    onWorkoutClick = { w -> selectedWorkoutStartMs = w.startTime.toEpochMilli() }
                 )
                 target == "sleep" -> SleepDetailScreen(
                     sessions = summary.sleepSessionsAll,
@@ -294,7 +343,9 @@ fun AppNavigationShell(
                     actions = actions,
                     onNavigate = { currentDestination = it },
                     onOpenSleep = { isViewingSleepDetail = true },
+                    onOpenWorkoutMetric = { page -> workoutMetricPage = page; currentDestination = NavDestination.WORKOUTS },
                     onOpenVital = { vitalDetail = it },
+                    onOpenWorkout = { w -> selectedWorkoutStartMs = w.startTime.toEpochMilli() },
                     onOpenLiveWorkout = { showWorkoutFullScreen = true },
                     onOpenWatchSettings = { settingsPage = SettingsPage.MAIN },
                     onOpenWomensHealth = {
@@ -320,6 +371,8 @@ fun AppNavigationShell(
                     settingsPage = null
                     watchFacesOpen = false
                     vitalDetail = null
+                    selectedWorkoutStartMs = null
+                    workoutMetricPage = null
                     isViewingSleepDetail = false
                     currentDestination = it
                 },
@@ -346,6 +399,7 @@ fun AppNavigationShell(
 /** 0 = a tab's main screen, 1 = a page opened from it, 2 = a page opened from that. */
 private fun screenDepth(key: String): Int = when {
     key.startsWith("tab:") -> 0
+    key.startsWith("workoutMetric:") -> 1
     key == "settings:MAIN" -> 1
     key.startsWith("settings:") -> 2
     key == "workout" -> 3
@@ -362,7 +416,9 @@ private fun TabContent(
     actions: AppActions,
     onNavigate: (NavDestination) -> Unit,
     onOpenSleep: () -> Unit,
+    onOpenWorkoutMetric: (WorkoutMetricPage) -> Unit,
     onOpenVital: (Vital) -> Unit,
+    onOpenWorkout: (SavedWorkout) -> Unit,
     onOpenLiveWorkout: () -> Unit,
     onOpenWatchSettings: () -> Unit,
     onOpenWomensHealth: () -> Unit,
@@ -391,6 +447,7 @@ private fun TabContent(
                     onSyncNow = actions.onSyncNow,
                     onSetStandHours = actions.onSetStandHours,
                     onActivityClick = { onNavigate(NavDestination.WORKOUTS) },
+                    onWorkoutClick = onOpenWorkout,
                     onSleepClick = onOpenSleep,
                     onHeartRateClick = { onOpenVital(Vital.HEART_RATE) },
                     onSpO2Click = { onOpenVital(Vital.SPO2) },
@@ -405,6 +462,7 @@ private fun TabContent(
                     onStressClick = { onOpenVital(Vital.STRESS) },
                     onSleepClick = onOpenSleep,
                     onWomensHealthClick = onOpenWomensHealth,
+                    onTrainingLoadClick = { onOpenWorkoutMetric(WorkoutMetricPage.FITNESS) },
                     onAvatarClick = onOpenAccount
                 )
                 NavDestination.WORKOUTS -> ActivityScreen(
@@ -412,7 +470,18 @@ private fun TabContent(
                     accountInitials = accountInitials,
                     onAvatarClick = onOpenAccount,
                     onOpenLiveWorkout = onOpenLiveWorkout,
-                    onSyncNow = actions.onSyncNow
+                    onWorkoutClick = onOpenWorkout,
+                    onSyncNow = actions.onSyncNow,
+                    onStartWorkout = actions.onStartWorkout,
+                    onPauseToggle = {
+                        if (summary.isWorkoutPaused) actions.onResumeWorkout() else actions.onPauseWorkout()
+                    },
+                    onStopWorkout = actions.onStopWorkout,
+                    onOpenSteps = { onOpenWorkoutMetric(WorkoutMetricPage.ACTIVITY) },
+                    onOpenDistance = { onOpenWorkoutMetric(WorkoutMetricPage.DISTANCE) },
+                    onOpenFitness = { onOpenWorkoutMetric(WorkoutMetricPage.FITNESS) },
+                    onOpenVolume = { onOpenWorkoutMetric(WorkoutMetricPage.VOLUME) },
+                    onOpenHistory = { onOpenWorkoutMetric(WorkoutMetricPage.HISTORY) }
                 )
                 NavDestination.DEVICE -> if (summary.isPairedWithWatch) {
                     DeviceScreen(
@@ -577,7 +646,7 @@ fun CmfBottomNav(
                             interactionSource = interaction,
                             indication = null
                         ) { onDestinationSelected(destination) }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Icon(
                         imageVector = destination.icon,

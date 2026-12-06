@@ -5,7 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cmfwatch.companion.ble.CmfBleManager
 import com.cmfwatch.companion.ble.CmfBleService
+import com.cmfwatch.companion.ble.WatchCommands
 import com.cmfwatch.companion.domain.algorithms.PairingQr
+import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
+import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isReady
@@ -23,6 +26,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 /**
  * Bridges [CmfBleManager] (live link + decoded telemetry) and [LocalTelemetryStore]
@@ -32,6 +36,13 @@ import java.time.ZoneId
  * so every screen shows the same, de-duplicated history.
  */
 private const val REFRESH_DEBOUNCE_MS = 400L
+
+private data class WorkoutRefreshResult(
+    val workouts: List<com.cmfwatch.companion.storage.SavedWorkout>,
+    val gpsPoints: List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>,
+    val vitalityDays: List<com.cmfwatch.companion.ble.TelemetryDecoders.WatchVitalityReading>,
+    val fitnessOverview: com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview?
+)
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -128,7 +139,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 scheduleRefresh(Refresh.HEART_RATE)
             }
         }
-        viewModelScope.launch { ble.restingHeartRate.collect { r -> if (r != null) _uiState.update { it.copy(restingHeartRate = r) } } }
+        viewModelScope.launch { ble.restingHeartRate.collect { r ->
+            if (r != null) {
+                _uiState.update { it.copy(restingHeartRate = r) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        } }
         viewModelScope.launch {
             ble.stepBatches.collect { batch ->
                 withContext(Dispatchers.Default) { store.saveStepIntervals(batch) }
@@ -159,11 +175,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 scheduleRefresh(Refresh.WORKOUTS)
             }
         }
+        viewModelScope.launch {
+            ble.gpsBatches.collect { pts ->
+                withContext(Dispatchers.Default) { store.saveGpsPoints(pts) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        }
+        viewModelScope.launch {
+            ble.vitalityReadings.collect { reading ->
+                withContext(Dispatchers.Default) { store.saveVitalityDay(reading) }
+                scheduleRefresh(Refresh.WORKOUTS)
+            }
+        }
 
         // Live workout on the watch.
         viewModelScope.launch { ble.isWorkoutActive.collect { a -> _uiState.update { it.copy(isWorkoutActive = a) } } }
+        viewModelScope.launch { ble.isWorkoutLinked.collect { l -> _uiState.update { it.copy(isWorkoutLinked = l) } } }
+        viewModelScope.launch { ble.isWorkoutPaused.collect { p -> _uiState.update { it.copy(isWorkoutPaused = p) } } }
         viewModelScope.launch { ble.activeWorkoutType.collect { t -> _uiState.update { it.copy(activeWorkoutType = t) } } }
         viewModelScope.launch { ble.liveWorkoutHeartRate.collect { bpm -> _uiState.update { it.copy(liveWorkoutBpm = bpm) } } }
+        viewModelScope.launch { ble.liveWorkoutCalories.collect { kcal -> _uiState.update { it.copy(liveWorkoutCaloriesKcal = kcal) } } }
+        viewModelScope.launch { ble.liveWorkoutDistanceMeters.collect { dist -> _uiState.update { it.copy(liveWorkoutDistanceMeters = dist) } } }
+        viewModelScope.launch { ble.liveWorkoutSteps.collect { steps -> _uiState.update { it.copy(liveWorkoutSteps = steps) } } }
     }
 
     // A sync delivers dozens of batches within a second. Re-reading history and republishing the
@@ -246,7 +279,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 today = today,
                 steps = today.sumOf { it.steps },
                 km = today.sumOf { it.distanceMeters.toDouble() }.toFloat() / 1000f,
-                kcal = today.sumOf { it.caloriesKcal.toDouble() }.toInt(),
+                kcal = today.sumOf { it.caloriesKcal.toDouble() }.roundToInt(),
                 stand = store.computeStandHoursToday()
             )
         }
@@ -273,30 +306,47 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private suspend fun refreshSleep() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
         val all = withContext(Dispatchers.Default) { store.getSleepSessions() }
-        val latest = all.maxByOrNull { it.endTime }
+        // Today dashboard metrics only report sleep whose wake-up ended today; older nights stay in sleepSessionsAll.
+        val todaySleep = SleepAnalytics.sessionForWakeDate(all, today, zone)
         _uiState.update {
             it.copy(
                 sleepSessionsAll = all,
-                latestSleepSession = latest,
-                lastSleepMinutes = latest?.totalSleepMinutes
+                latestSleepSession = todaySleep,
+                lastSleepMinutes = todaySleep?.totalSleepMinutes
             )
         }
         persistSnapshot()
     }
 
     private suspend fun refreshWorkouts() {
-        val all = withContext(Dispatchers.Default) { store.getSavedWorkouts() }
-        _uiState.update { it.copy(workoutsAll = all, workoutsToday = all.filter { w -> w.startTime.isToday() }) }
+        val refreshed = withContext(Dispatchers.Default) {
+            val w = store.getSavedWorkouts()
+            val g = store.getGpsPoints()
+            val vitality = store.getVitalityDays()
+            val ov = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+                workouts = w,
+                vitalityDays = vitality
+            )
+            WorkoutRefreshResult(w, g, vitality, ov)
+        }
+        _uiState.update {
+            it.copy(
+                workoutsAll = refreshed.workouts,
+                workoutsToday = refreshed.workouts.filter { w -> w.startTime.isToday() },
+                gpsPointsAll = refreshed.gpsPoints,
+                watchVitalityDays = refreshed.vitalityDays,
+                fitnessOverview = refreshed.fitnessOverview
+            )
+        }
     }
 
     private fun startWorkoutTicker() {
         viewModelScope.launch {
             while (true) {
-                val started = ble.workoutStartedAt.value
-                val seconds = if (_uiState.value.isWorkoutActive && started != null) {
-                    Duration.between(started, Instant.now()).seconds.coerceAtLeast(0).toInt()
-                } else 0
+                val seconds = if (_uiState.value.isWorkoutActive) ble.currentWorkoutActiveSeconds() else 0
                 if (seconds != _uiState.value.liveWorkoutDurationSec) {
                     _uiState.update { it.copy(liveWorkoutDurationSec = seconds) }
                 }
@@ -405,6 +455,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun findMyWatch(onResult: (Boolean) -> Unit) = ble.findMyWatch(onResult)
+
+    fun startWatchWorkout(sport: CmfSport, onResult: (Boolean) -> Unit = {}) =
+        ble.startWatchWorkout(sport, onResult)
+
+    fun pauseWatchWorkout(onResult: (Boolean) -> Unit = {}) =
+        ble.controlWatchWorkout(WatchCommands.LinkageAction.PAUSE, onResult)
+
+    fun resumeWatchWorkout(onResult: (Boolean) -> Unit = {}) =
+        ble.controlWatchWorkout(WatchCommands.LinkageAction.RESUME, onResult)
+
+    fun stopWatchWorkout(onResult: (Boolean) -> Unit = {}) =
+        ble.controlWatchWorkout(WatchCommands.LinkageAction.STOP, onResult)
 
     fun canSync(): Boolean = _uiState.value.connectionState.isReady()
 

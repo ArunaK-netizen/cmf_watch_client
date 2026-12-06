@@ -44,4 +44,22 @@ class StepAggregationTest {
         val deltas = StepAggregation.toDeltas(raw, ist)
         assertEquals(listOf(2400, 0, 320, 180, 0), deltas.map { it.steps })
     }
+
+    @Test
+    fun aggregatesWatchReportedStandHoursAndHandlesReset() {
+        assertEquals(
+            null,
+            StepAggregation.summarizeStandHours(
+                listOf(StepInterval(Instant.parse("2026-12-03T04:00:00Z"), 300, 200f, 12f)),
+                ist
+            )
+        )
+        val raw = listOf(
+            StepInterval(Instant.parse("2026-12-03T04:00:00Z"), 200, 140f, 9f, standHours = 1),
+            StepInterval(Instant.parse("2026-12-03T05:30:00Z"), 441, 288f, 31f, standHours = 2),
+            // Watch reboot reset back to 0 then 1 stand in the afternoon:
+            StepInterval(Instant.parse("2026-12-03T07:00:00Z"), 50, 35f, 3f, standHours = 1)
+        )
+        assertEquals(3, StepAggregation.summarizeStandHours(raw, ist))
+    }
 }

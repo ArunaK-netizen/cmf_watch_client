@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -52,7 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
+import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.ui.components.CmfAppHeader
@@ -60,6 +64,8 @@ import com.cmfwatch.companion.ui.components.CmfDialogActions
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
+import com.cmfwatch.companion.ui.components.CmfStatusPill
+import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -88,13 +94,14 @@ import kotlin.math.roundToInt
 
 private val CardShape = RoundedCornerShape(32.dp)
 private val PillShape = RoundedCornerShape(50)
-private val CardShadow = Color(0x14000000)
+private val CardShadow = Color(0x3D000000)
 
 @Composable
 fun HomeScreen(
     summary: DashboardSummary,
     accountInitials: String? = null,
     onActivityClick: () -> Unit = {},
+    onWorkoutClick: (SavedWorkout) -> Unit = {},
     onHeartRateClick: () -> Unit = {},
     onSpO2Click: () -> Unit = {},
     onStressClick: () -> Unit = {},
@@ -105,8 +112,9 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val goals = remember(context) { UserGoalStore(context).getGoals() }
-    var showStandCalibrateDialog by remember { mutableStateOf(false) }
+    val goalVersion by UserGoalStore.version.collectAsState()
+    val goals = remember(context, summary, goalVersion) { UserGoalStore(context).getGoals() }
+    var showGoalDialog by remember { mutableStateOf(false) }
 
     val moveVal = summary.todayCaloriesKcal ?: 0
     val moveGoal = goals.caloriesGoal
@@ -131,14 +139,24 @@ fun HomeScreen(
     )
 
     val sleepMinutes = summary.lastSleepMinutes
-    val sleepScore = sleepMinutes?.let { ((it / 480f) * 100f).roundToInt().coerceIn(0, 100) }
+    val sleepGoal = goals.sleepGoalMinutes.coerceAtLeast(1)
+    val sleepScore = sleepMinutes?.let { ((it / sleepGoal.toFloat()) * 100f).roundToInt().coerceIn(0, 100) }
     val hrMin = summary.hrSamplesToday.minOfOrNull { it.bpm }
     val hrMax = summary.hrSamplesToday.maxOfOrNull { it.bpm }
     val hrPoints = remember(summary.hrSamplesToday) {
         summary.hrSamplesToday.takeLast(24).map { it.bpm.toFloat() }
     }
 
-    val latestWorkout = summary.workoutsToday.maxByOrNull { it.startTime }
+    val latestWorkout = remember(summary.workoutsAll, summary.workoutsToday) {
+        summary.workoutsToday.maxByOrNull { it.startTime }
+            ?: summary.workoutsAll.maxByOrNull { it.startTime }
+    }
+    val watchOnlyFitnessOverview = remember(summary.workoutsAll, summary.watchVitalityDays) {
+        WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+            workouts = summary.workoutsAll,
+            vitalityDays = summary.watchVitalityDays
+        )
+    }
     val remainingKcal = max(0, moveGoal - moveVal)
 
 
@@ -150,6 +168,7 @@ fun HomeScreen(
         CmfAppHeader(
             connected = summary.connectionState.isCmfConnected(),
             battery = summary.deviceBatteryLevel,
+            deviceName = summary.deviceName,
             accountInitials = accountInitials,
             onAvatarClick = onWatchCardClick
         )
@@ -196,7 +215,7 @@ fun HomeScreen(
                     stepGoal = goals.stepGoal,
                     todayDistanceKm = summary.todayDistanceKm,
                     onClick = onActivityClick,
-                    onStandClick = { showStandCalibrateDialog = true }
+                    onEditGoals = { showGoalDialog = true }
                 )
             }
 
@@ -208,6 +227,7 @@ fun HomeScreen(
                     hrPoints = hrPoints,
                     sleepScore = sleepScore,
                     sleepMinutes = sleepMinutes,
+                    sleepGoalMinutes = sleepGoal,
                     spo2 = summary.latestSpO2,
                     stress = summary.latestStressScore,
                     lastSyncedAt = summary.lastSyncedAt,
@@ -218,12 +238,23 @@ fun HomeScreen(
                 )
             }
 
+            if (watchOnlyFitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
+                item {
+                    com.cmfwatch.companion.ui.activity.ActiveScoreAndLoadCard(
+                        overview = watchOnlyFitnessOverview,
+                        compact = true,
+                        onClick = onActivityClick,
+                        watchDataOnly = true
+                    )
+                }
+            }
+
             item {
                 LatestWorkoutSection(
                     workout = latestWorkout,
-                    fallbackDistanceKm = summary.todayDistanceKm,
-                    fallbackKcal = summary.todayCaloriesKcal,
-                    onViewAll = onActivityClick
+                    hrSamples = summary.hrSamplesAll,
+                    onViewAll = onActivityClick,
+                    onWorkoutClick = onWorkoutClick
                 )
             }
 
@@ -233,93 +264,17 @@ fun HomeScreen(
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
+    }
 
-        if (showStandCalibrateDialog) {
-            var tempStand by remember { mutableStateOf(standVal) }
-            CmfPopupDialog(
-                title = "Calibrate Stand Hours",
-                subtitle = "Match what your CMF Watch currently shows for today",
-                icon = Icons.Outlined.AccessibilityNew,
-                onDismissRequest = { showStandCalibrateDialog = false },
-                footer = {
-                    CmfDialogActions(
-                        confirmText = "Save & Match Watch",
-                        onConfirm = {
-                            onSetStandHours(tempStand)
-                            showStandCalibrateDialog = false
-                        },
-                        dismissText = "Cancel",
-                        onDismiss = { showStandCalibrateDialog = false }
-                    )
-                }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(CmfSurfaceLow)
-                        .padding(vertical = 18.dp, horizontal = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        IconButton(
-                            onClick = { if (tempStand > 0) tempStand-- },
-                            modifier = Modifier.size(44.dp).clip(CircleShape).background(CmfSurfaceLowest)
-                        ) {
-                            Text("−", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
-                        }
-                        Spacer(modifier = Modifier.width(24.dp))
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "$tempStand",
-                                fontFamily = HeadlineFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 36.sp,
-                                color = CmfOnSurface
-                            )
-                            Text(
-                                text = "of $standGoal hrs goal",
-                                fontFamily = InterFontFamily,
-                                fontSize = 12.sp,
-                                color = CmfOnSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(24.dp))
-                        IconButton(
-                            onClick = { if (tempStand < 24) tempStand++ },
-                            modifier = Modifier.size(44.dp).clip(CircleShape).background(CmfSurfaceLowest)
-                        ) {
-                            Text("+", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = CmfOnSurface)
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(4, 8, 10, 12).forEach { preset ->
-                            val selected = tempStand == preset
-                            Box(
-                                modifier = Modifier
-                                    .clip(CmfPillShape)
-                                    .background(if (selected) CmfPrimaryContainer else CmfSurfaceLowest)
-                                    .clickable { tempStand = preset }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "${preset}h",
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    color = if (selected) Color.White else CmfOnSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
+    if (showGoalDialog) {
+        com.cmfwatch.companion.ui.activity.GoalSettingsDialog(
+            currentGoals = goals,
+            onDismiss = { showGoalDialog = false },
+            onSave = {
+                com.cmfwatch.companion.ui.activity.saveGoalsAndSync(context, it)
+                showGoalDialog = false
             }
-        }
+        )
     }
 }
 
@@ -352,7 +307,7 @@ private fun DateGreetingRow(lastSyncedAt: Instant?, onSyncNow: () -> Unit) {
         }
         Row(
             modifier = Modifier
-                .shadow(1.dp, PillShape)
+                .shadow(4.dp, PillShape, ambientColor = Color(0x22000000), spotColor = CardShadow)
                 .clip(PillShape)
                 .background(CmfSurfaceLowest)
                 .clickable(onClick = onSyncNow)
@@ -389,14 +344,13 @@ private fun ActivityRingsCard(
     stepGoal: Int,
     todayDistanceKm: Float?,
     onClick: () -> Unit,
-    onStandClick: () -> Unit = {}
+    onStandClick: () -> Unit = {},
+    onEditGoals: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(1.dp, CardShape, ambientColor = CardShadow, spotColor = CardShadow)
-            .clip(CardShape)
-            .background(CmfSurfaceLowest)
+            .cmfCard()
             .clickable(onClick = onClick)
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -426,10 +380,11 @@ private fun ActivityRingsCard(
                 modifier = Modifier
                     .clip(PillShape)
                     .background(CmfSurfaceLow)
+                    .clickable(onClick = onEditGoals)
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "GOAL $goalPct%",
+                    text = "GOAL $goalPct% · EDIT",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -504,8 +459,7 @@ private fun ActivityRingsCard(
                 label = "STAND",
                 value = "$standVal",
                 subtitle = "/ $standGoal hrs",
-                dot = CmfSecondaryContainer,
-                onClick = onStandClick
+                dot = CmfSecondaryContainer
             )
         }
 
@@ -725,6 +679,7 @@ private fun VitalsGlanceSection(
     hrPoints: List<Float>,
     sleepScore: Int?,
     sleepMinutes: Int?,
+    sleepGoalMinutes: Int = 480,
     spo2: Int?,
     stress: Int?,
     lastSyncedAt: Instant?,
@@ -770,6 +725,7 @@ private fun VitalsGlanceSection(
                 modifier = Modifier.weight(1f),
                 score = sleepScore,
                 minutes = sleepMinutes,
+                sleepGoalMinutes = sleepGoalMinutes,
                 onClick = onSleepClick
             )
         }
@@ -789,9 +745,7 @@ private fun VitalCardScaffold(
     Column(
         modifier = modifier
             .height(176.dp)
-            .shadow(1.dp, CardShape, ambientColor = CardShadow, spotColor = CardShadow)
-            .clip(CardShape)
-            .background(CmfSurfaceLowest)
+            .cmfCard()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(16.dp),
         verticalArrangement = Arrangement.SpaceBetween,
@@ -860,11 +814,12 @@ private fun HeartRateCard(
 private fun SleepCard(
     score: Int?,
     minutes: Int?,
+    sleepGoalMinutes: Int = 480,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val duration = minutes?.let { "${it / 60}h ${it % 60}m" } ?: "--"
-    val delta = minutes?.let { it - 438 }
+    val delta = minutes?.let { it - sleepGoalMinutes }
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
@@ -1119,9 +1074,9 @@ private fun Sparkline(points: List<Float>, color: Color, modifier: Modifier = Mo
 @Composable
 private fun LatestWorkoutSection(
     workout: SavedWorkout?,
-    fallbackDistanceKm: Float?,
-    fallbackKcal: Int?,
-    onViewAll: () -> Unit
+    hrSamples: List<HeartRateSample>,
+    onViewAll: () -> Unit,
+    onWorkoutClick: (SavedWorkout) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -1131,13 +1086,23 @@ private fun LatestWorkoutSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Latest Workout",
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Latest Workout",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = CmfOnSurface
+                )
+                CmfStatusPill(
+                    text = "BETA",
+                    container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                    content = CmfPrimary
+                )
+            }
             Row(
                 modifier = Modifier.clickable(onClick = onViewAll),
                 verticalAlignment = Alignment.CenterVertically
@@ -1158,22 +1123,35 @@ private fun LatestWorkoutSection(
             }
         }
 
-        val title = workout?.type?.ifBlank { null } ?: if (fallbackDistanceKm != null) "Today's Activity" else "No workout yet"
-        val timeLabel = workout?.startTime?.atZone(ZoneId.systemDefault())
-            ?.format(DateTimeFormatter.ofPattern("hh:mm a", Locale.getDefault()))
-            ?.uppercase(Locale.getDefault())
-            ?: "--"
-        val dist = workout?.distanceKm ?: fallbackDistanceKm
-        val duration = workout?.let { formatDuration(it.durationMinutes) } ?: "--"
-        val kcal = workout?.caloriesKcal ?: fallbackKcal
+        val zone = remember { ZoneId.systemDefault() }
+        val today = LocalDate.now(zone)
+        val title = workout?.type?.ifBlank { "Workout" } ?: "No workout yet"
+        val timeLabel = workout?.startTime?.atZone(zone)?.let { z ->
+            val timeStr = z.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
+                .uppercase(Locale.getDefault())
+            when (z.toLocalDate()) {
+                today -> timeStr
+                today.minusDays(1) -> "Yesterday · $timeStr"
+                else -> "${z.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))} · $timeStr"
+            }
+        } ?: "--"
+        val dist = workout?.distanceKm
+        val sport = workout?.let {
+            if (it.sportCode >= 0) CmfSport.fromId(it.sportCode) else CmfSport.fromName(it.type)
+        }
+        val tracksDistance = sport == null || sport == CmfSport.UNKNOWN || sport.tracksDistance
+        val duration = workout?.let {
+            val sec = if (it.durationSeconds > 0) it.durationSeconds else it.durationMinutes * 60
+            if (sec < 3600) "%d:%02d".format(sec / 60, sec % 60) else formatDuration(it.durationMinutes)
+        } ?: "--"
+        val kcal = workout?.caloriesKcal
+        val resolvedHr = remember(workout, hrSamples) { workout?.let { WorkoutAnalytics.resolveHr(it, hrSamples) } }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(1.dp, CardShape, ambientColor = CardShadow, spotColor = CardShadow)
-                .clip(CardShape)
-                .background(CmfSurfaceLowest)
-                .clickable(onClick = onViewAll)
+                .cmfCard()
+                .clickable { workout?.let(onWorkoutClick) ?: onViewAll() }
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1233,21 +1211,25 @@ private fun LatestWorkoutSection(
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+                val validDist = dist?.takeIf { tracksDistance && it >= 0.05f }
+                val avgHr = resolvedHr?.avgHr
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = dist?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
-                        fontFamily = HeadlineFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = CmfOnSurface
-                    )
-                    Text(
-                        text = " km",
-                        fontFamily = InterFontFamily,
-                        fontSize = 12.sp,
-                        color = CmfOnSurfaceVariant
-                    )
-                    Dot()
+                    if (validDist != null) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f", validDist),
+                            fontFamily = HeadlineFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = CmfOnSurface
+                        )
+                        Text(
+                            text = " km",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            color = CmfOnSurfaceVariant
+                        )
+                        Dot()
+                    }
                     Text(
                         text = duration,
                         fontFamily = HeadlineFontFamily,
@@ -1269,6 +1251,16 @@ private fun LatestWorkoutSection(
                         fontSize = 12.sp,
                         color = CmfOnSurfaceVariant
                     )
+                    if (validDist == null && avgHr != null) {
+                        Dot()
+                        Text(
+                            text = "$avgHr bpm",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = CmfError
+                        )
+                    }
                 }
             }
         }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.ui.home.HomeViewModel
 import com.cmfwatch.companion.ui.navigation.AppActions
 import com.cmfwatch.companion.ui.navigation.AppNavigationShell
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     /** Recomputed on resume and after the permission dialog, so the UI always reflects reality. */
     private val hasPermissions = mutableStateOf(false)
+    private var pendingWorkoutStart: Pair<CmfSport, (Boolean) -> Unit>? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -48,6 +50,14 @@ class MainActivity : ComponentActivity() {
             // "Don't ask again": the only way forward is system settings.
             Toast.makeText(this, "Allow Nearby devices for this app in Settings › Apps.", Toast.LENGTH_LONG).show()
             openAppSettings()
+        }
+        pendingWorkoutStart?.let { (sport, callback) ->
+            pendingWorkoutStart = null
+            if (hasPermissions.value) {
+                viewModel.startWatchWorkout(sport, callback)
+            } else {
+                callback(false)
+            }
         }
     }
 
@@ -80,6 +90,17 @@ class MainActivity : ComponentActivity() {
             onFindWatch = viewModel::findMyWatch,
             onSetStandHours = viewModel::setStandHours,
             onFlashWatchface = viewModel::flashWatchface,
+            onStartWorkout = { sport, cb ->
+                if (sport.isGpsEnabled && !hasLocationPermission()) {
+                    pendingWorkoutStart = sport to cb
+                    requestPermissions()
+                } else {
+                    viewModel.startWatchWorkout(sport, cb)
+                }
+            },
+            onPauseWorkout = { viewModel.pauseWatchWorkout() },
+            onResumeWorkout = { viewModel.resumeWatchWorkout() },
+            onStopWorkout = { viewModel.stopWatchWorkout() },
             onRefreshAfterRestore = viewModel::refreshAfterRestore
         )
 
@@ -98,8 +119,17 @@ class MainActivity : ComponentActivity() {
         }
 
         // A paired user who previously granted access shouldn't see any prompt; only ask
-        // up-front when a paired watch can't be reached because permission was revoked.
-        if (viewModel.uiState.value.isPairedWithWatch && !hasPermissions.value) requestPermissions()
+        // up-front when a paired watch can't be reached because permission was revoked, or
+        // once to offer location access for watch GPS assistance.
+        val uiPrefs = getSharedPreferences("cmf_ui_prefs", MODE_PRIVATE)
+        val askedLocation = uiPrefs.getBoolean("asked_gps_location_v1", false)
+        val needsLocationOnce = !askedLocation &&
+            !isGranted(Manifest.permission.ACCESS_FINE_LOCATION) &&
+            !isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (viewModel.uiState.value.isPairedWithWatch && (!hasPermissions.value || needsLocationOnce)) {
+            if (needsLocationOnce) uiPrefs.edit().putBoolean("asked_gps_location_v1", true).apply()
+            requestPermissions()
+        }
     }
 
     override fun onStart() {
@@ -130,15 +160,23 @@ class MainActivity : ComponentActivity() {
     private fun isGranted(permission: String) =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
+    private fun hasLocationPermission() =
+        isGranted(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
+
     private fun refreshPermissionState() {
         hasPermissions.value = requiredPermissions().all(::isGranted)
     }
 
     private fun requestPermissions() {
         val toRequest = requiredPermissions().toMutableList()
-        // Notifications are optional (background connection status); ask alongside, never block on it.
+        // Notifications and Location are optional (status notification & watch GPS push); never block BLE on them.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isGranted(Manifest.permission.POST_NOTIFICATIONS)) {
             toRequest += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (!isGranted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            toRequest += Manifest.permission.ACCESS_FINE_LOCATION
+            toRequest += Manifest.permission.ACCESS_COARSE_LOCATION
         }
         permissionLauncher.launch(toRequest.toTypedArray())
     }

@@ -89,6 +89,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -293,19 +298,6 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                 )
                 Divider()
                 NavRow(
-                    icon = Icons.Outlined.FitnessCenter,
-                    title = "Workouts on the watch",
-                    subtitle = sports?.let { "${it.size} workouts" } ?: "Not arranged from this phone",
-                    onClick = { onNavigate(SettingsPage.WORKOUTS) }
-                )
-                Divider()
-                ToggleRow(
-                    title = "Auto workout detection",
-                    subtitle = "Watch detects walking, running or cycling automatically",
-                    value = settings.workoutDetection
-                ) { controller.setWorkoutDetection(it, toast) }
-                Divider()
-                NavRow(
                     icon = Icons.Outlined.Widgets,
                     title = "Watch widgets",
                     subtitle = watchWidgets?.let { cfg ->
@@ -334,6 +326,19 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     } ?: "Period & cycle tracking",
                     onClick = { onNavigate(SettingsPage.WOMENS_HEALTH) }
                 )
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.FitnessCenter,
+                    title = "Workouts on the watch",
+                    subtitle = sports?.let { "${it.size} workouts" } ?: "Not arranged from this phone",
+                    onClick = { onNavigate(SettingsPage.WORKOUTS) }
+                )
+                Divider()
+                ToggleRow(
+                    title = "Auto workout detection",
+                    subtitle = "Watch detects walking, running or cycling automatically",
+                    value = settings.workoutDetection
+                ) { controller.setWorkoutDetection(it, toast) }
             }
         }
 
@@ -1196,8 +1201,13 @@ private fun WatchWidgetsSettings(connected: Boolean, onBack: () -> Unit, modifie
                                     }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            WatchWidgetThumbnail(
+                                item = WatchWidgetItem(option.widgetId, 0),
+                                wide = option.sizeSlots >= 2
+                            )
                             Column(Modifier.weight(1f)) {
                                 Text(option.title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
                                 Text(option.family, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
@@ -1335,6 +1345,13 @@ private fun WatchWidgetsSettings(connected: Boolean, onBack: () -> Unit, modifie
                     }
                 }
 
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    WatchCardScreenPreview(card = card)
+                }
+
                 when (card) {
                     is WatchWidgetCard.FullView -> {
                         Box(
@@ -1360,9 +1377,11 @@ private fun WatchWidgetsSettings(connected: Boolean, onBack: () -> Unit, modifie
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(CmfSurfaceLow.copy(alpha = 0.65f))
-                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                WatchWidgetThumbnail(item = item, wide = cost >= 2)
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         WatchWidgetCatalog.describeItem(item),
@@ -1372,7 +1391,7 @@ private fun WatchWidgetsSettings(connected: Boolean, onBack: () -> Unit, modifie
                                         color = CmfOnSurface
                                     )
                                     Text(
-                                        if (cost == 2) "Wide · 2 slots" else "Compact · 1 slot",
+                                        "${WatchWidgetCatalog.styleLabel(item.widgetId)} · ${if (cost == 2) "2 slots" else "1 slot"}",
                                         fontFamily = InterFontFamily,
                                         fontSize = 11.sp,
                                         color = CmfOnSurfaceVariant
@@ -1504,18 +1523,23 @@ private fun AlarmSettings(connected: Boolean, onBack: () -> Unit, modifier: Modi
                         val on = alarm.repeatDays and bit != 0
                         Box(
                             Modifier
-                                .size(32.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
-                                .background(if (on) CmfPrimaryContainer else CmfSurfaceLow)
-                                .clickable { save(alarms.toMutableList().also { it[index] = alarm.copy(repeatDays = alarm.repeatDays xor bit) }) },
+                                .clickable { save(alarms.toMutableList().also { it[index] = alarm.copy(repeatDays = alarm.repeatDays xor bit) }) }
+                                .semantics {
+                                    contentDescription = dayName(bit)
+                                    stateDescription = if (on) "Selected" else "Not selected"
+                                    role = Role.Checkbox
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                            Box(Modifier.size(32.dp).clip(CircleShape).background(if (on) CmfPrimaryContainer else CmfSurfaceLow), contentAlignment = Alignment.Center) {
+                                Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                            }
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(repeatSummary(alarm.repeatDays), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
                 }
+                Text(repeatSummary(alarm.repeatDays), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
             }
         }
         item {
@@ -1758,7 +1782,19 @@ private fun repeatSummary(days: Int): String = when (days and WatchCommands.Days
     WatchCommands.Days.EVERY_DAY -> "Every day"
     WatchCommands.Days.WEEKDAYS -> "Weekdays"
     WatchCommands.Days.SAT or WatchCommands.Days.SUN -> "Weekends"
-    else -> ""
+    else -> DAY_LABELS.mapIndexedNotNull { index, (_, bit) ->
+        if (days and bit != 0) listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[index] else null
+    }.joinToString(", ")
+}
+
+private fun dayName(bit: Int): String = when (bit) {
+    WatchCommands.Days.MON -> "Monday"
+    WatchCommands.Days.TUE -> "Tuesday"
+    WatchCommands.Days.WED -> "Wednesday"
+    WatchCommands.Days.THU -> "Thursday"
+    WatchCommands.Days.FRI -> "Friday"
+    WatchCommands.Days.SAT -> "Saturday"
+    else -> "Sunday"
 }
 
 // ----------------------------------------------------------------------------------------
@@ -2483,16 +2519,23 @@ private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifie
                             val on = daysMask and bit != 0
                             Box(
                                 Modifier
-                                    .size(32.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(if (on) CmfPrimaryContainer else CmfSurfaceLow)
-                                    .clickable { daysMask = daysMask xor bit },
+                                    .clickable { daysMask = daysMask xor bit }
+                                    .semantics {
+                                        contentDescription = dayName(bit)
+                                        stateDescription = if (on) "Selected" else "Not selected"
+                                        role = Role.Checkbox
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                                Box(Modifier.size(32.dp).clip(CircleShape).background(if (on) CmfPrimaryContainer else CmfSurfaceLow), contentAlignment = Alignment.Center) {
+                                    Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = if (on) Color.White else CmfOnSurfaceVariant)
+                                }
                             }
                         }
                     }
+                    Text(repeatSummary(daysMask), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
                 }
             }
         }

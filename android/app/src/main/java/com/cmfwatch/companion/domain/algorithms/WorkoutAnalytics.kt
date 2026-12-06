@@ -27,14 +27,20 @@ data class WorkoutPhysiology(
     val recoveryHours: Double?,
     val activeScore: Int?,
     val warmupFromWatch: Boolean = false,
-    val trainingLoadFromWatch: Boolean = false
+    val trainingLoadFromWatch: Boolean = false,
+    val zonesFromWatch: Boolean = false,
+    val recoveryFromWatch: Boolean = false,
+    val aerobicEffect: Float? = null,
+    val anaerobicEffect: Float? = null
 )
 
 data class DailyLoadPoint(
     val date: LocalDate,
     val trainingLoad: Int,
     val activeScore: Int,
-    val workoutCount: Int
+    val workoutCount: Int,
+    val hasWatchActiveScore: Boolean = false,
+    val hasWatchTrainingLoad: Boolean = false
 )
 
 data class FitnessLoadOverview(
@@ -53,7 +59,9 @@ data class FitnessLoadOverview(
     val loadStatusLabel: String,
     val remainingRecoveryHours: Double?,
     val dailySeries: List<DailyLoadPoint>,
-    val fromWatchVitality: Boolean
+    val fromWatchVitality: Boolean,
+    val hasWatchActiveScore: Boolean = false,
+    val hasWatchTrainingLoad: Boolean = false
 )
 
 /**
@@ -71,6 +79,85 @@ object WorkoutAnalytics {
     private const val DEFAULT_MAX_HR_BPM = 200
     private const val DEFAULT_RESTING_HR_BPM = 68
     private const val MAX_SAMPLE_SPAN_SEC = 60L
+
+    fun buildWatchOnlyFitnessOverview(
+        workouts: List<SavedWorkout>,
+        vitalityDays: List<TelemetryDecoders.WatchVitalityReading>,
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): FitnessLoadOverview? {
+        val today = now.atZone(zone).toLocalDate()
+        val weekStart = today.minusDays(6)
+        val vitalityByDay = vitalityDays
+            .filter { !it.date.isBefore(weekStart) && !it.date.isAfter(today) }
+            .associateBy { it.date }
+        val watchLoadsByDay = workouts
+            .filter {
+                val date = it.startTime.atZone(zone).toLocalDate()
+                it.watchTrainingLoad != null && !date.isBefore(weekStart) && !date.isAfter(today)
+            }
+            .groupBy { it.startTime.atZone(zone).toLocalDate() }
+        val hasActiveScore = vitalityByDay.isNotEmpty()
+        val hasTrainingLoad = watchLoadsByDay.values.any { sessions -> sessions.any { it.watchTrainingLoad != null } }
+        if (!hasActiveScore && !hasTrainingLoad) return null
+
+        var lowPoints = 0
+        var moderatePoints = 0
+        var highPoints = 0
+        var lowMinutes = 0
+        var moderateMinutes = 0
+        var highMinutes = 0
+
+        val dailySeries = (0L..6L).map { offset ->
+            val date = weekStart.plusDays(offset)
+            val vitality = vitalityByDay[date]
+            lowPoints += vitality?.lowScore ?: 0
+            moderatePoints += vitality?.moderateScore ?: 0
+            highPoints += vitality?.highScore ?: 0
+            lowMinutes += vitality?.lowMinutes ?: 0
+            moderateMinutes += vitality?.moderateMinutes ?: 0
+            highMinutes += vitality?.highMinutes ?: 0
+            val dayWorkouts = watchLoadsByDay[date].orEmpty()
+            DailyLoadPoint(
+                date = date,
+                trainingLoad = dayWorkouts.sumOf { it.watchTrainingLoad ?: 0 },
+                activeScore = vitality?.totalScore ?: 0,
+                workoutCount = dayWorkouts.size,
+                hasWatchActiveScore = vitality != null,
+                hasWatchTrainingLoad = dayWorkouts.any { it.watchTrainingLoad != null }
+            )
+        }
+
+        val latestWatchRecovery = workouts
+            .mapNotNull { w -> w.watchRecoveryMinutes?.let { w to (it / 60.0) } }
+            .maxByOrNull { (w, _) -> w.startTime.plusSeconds(effectiveDurationSec(w)) }
+        val remainingRecovery = latestWatchRecovery?.let { (w, hours) ->
+            val endAt = w.startTime.plusSeconds(effectiveDurationSec(w))
+            val elapsedHours = Duration.between(endAt, now).toMinutes().coerceAtLeast(0L) / 60.0
+            val rem = (hours - elapsedHours).coerceAtLeast(0.0)
+            ((rem * 10.0).roundToInt() / 10.0)
+        }
+
+        return FitnessLoadOverview(
+            todayActiveScore = dailySeries.last().activeScore,
+            sevenDayActiveScore = dailySeries.sumOf { it.activeScore },
+            lowPoints = lowPoints,
+            moderatePoints = moderatePoints,
+            highPoints = highPoints,
+            lowMinutes = lowMinutes,
+            moderateMinutes = moderateMinutes,
+            highMinutes = highMinutes,
+            todayTrainingLoad = dailySeries.last().trainingLoad,
+            sevenDayTrainingLoad = dailySeries.sumOf { it.trainingLoad },
+            weeklyBaselineLoad = null,
+            loadStatusLabel = "Watch reported",
+            remainingRecoveryHours = remainingRecovery,
+            dailySeries = dailySeries,
+            fromWatchVitality = hasActiveScore,
+            hasWatchActiveScore = hasActiveScore,
+            hasWatchTrainingLoad = hasTrainingLoad
+        )
+    }
 
     fun resolveHr(workout: SavedWorkout, hrSamples: List<HeartRateSample>): ResolvedHr {
         val inWindow = samplesForWorkout(workout, hrSamples)
@@ -119,9 +206,12 @@ object WorkoutAnalytics {
         restingHeartRate: Int? = null
     ): WorkoutPhysiology? {
         val inWindow = samplesForWorkout(workout, hrSamples)
-        val hasWatchWarmup = workout.watchWarmupMinutes != null
+        val hasWatchZones = workout.watchHrZoneMinutes.size == 5
+        val hasWatchWarmup = workout.watchWarmupMinutes != null || hasWatchZones
         val hasWatchLoad = workout.watchTrainingLoad != null
-        if (inWindow.isEmpty() && !hasWatchWarmup && !hasWatchLoad) return null
+        val hasWatchRecovery = workout.watchRecoveryMinutes != null
+        val hasWatchEffect = workout.watchAerobicEffect != null || workout.watchAnaerobicEffect != null
+        if (inWindow.isEmpty() && !hasWatchWarmup && !hasWatchLoad && !hasWatchRecovery && !hasWatchEffect) return null
 
         val durSec = effectiveDurationSec(workout).coerceAtLeast(1L)
         var computedZones: Map<HrZone, Int>? = null
@@ -207,23 +297,39 @@ object WorkoutAnalytics {
         }
 
         val mergedZones = LinkedHashMap<HrZone, Int?>(5)
-        HrZone.entries.forEach { zone ->
-            mergedZones[zone] = when {
-                zone == HrZone.WARMUP && workout.watchWarmupMinutes != null ->
-                    workout.watchWarmupMinutes * 60
-                computedZones != null -> computedZones[zone]
-                else -> null
+        if (hasWatchZones) {
+            mergedZones[HrZone.LIMIT] = workout.watchHrZoneMinutes[4] * 60
+            mergedZones[HrZone.ANAEROBIC] = workout.watchHrZoneMinutes[3] * 60
+            mergedZones[HrZone.AEROBIC] = workout.watchHrZoneMinutes[2] * 60
+            mergedZones[HrZone.FAT_BURNING] = workout.watchHrZoneMinutes[1] * 60
+            mergedZones[HrZone.WARMUP] = workout.watchHrZoneMinutes[0] * 60
+        } else {
+            HrZone.entries.forEach { zone ->
+                mergedZones[zone] = when {
+                    zone == HrZone.WARMUP && workout.watchWarmupMinutes != null ->
+                        workout.watchWarmupMinutes * 60
+                    computedZones != null -> computedZones[zone]
+                    else -> null
+                }
             }
         }
+
+        val resolvedRecovery = workout.watchRecoveryMinutes
+            ?.let { ((it / 60.0) * 10.0).roundToInt() / 10.0 }
+            ?: computedRecovery
 
         return WorkoutPhysiology(
             samplesInWorkout = inWindow,
             zoneSeconds = mergedZones,
             trainingLoad = workout.watchTrainingLoad ?: computedLoad,
-            recoveryHours = computedRecovery,
+            recoveryHours = resolvedRecovery,
             activeScore = computedActive,
             warmupFromWatch = hasWatchWarmup,
-            trainingLoadFromWatch = hasWatchLoad
+            trainingLoadFromWatch = hasWatchLoad,
+            zonesFromWatch = hasWatchZones,
+            recoveryFromWatch = hasWatchRecovery,
+            aerobicEffect = workout.watchAerobicEffect,
+            anaerobicEffect = workout.watchAnaerobicEffect
         )
     }
 
@@ -327,7 +433,9 @@ object WorkoutAnalytics {
                 date = day,
                 trainingLoad = dayLoad,
                 activeScore = dayActive,
-                workoutCount = dayWorkouts.size
+                workoutCount = dayWorkouts.size,
+                hasWatchActiveScore = v != null,
+                hasWatchTrainingLoad = dayWorkouts.any { it.watchTrainingLoad != null }
             )
         }
 
@@ -387,7 +495,11 @@ object WorkoutAnalytics {
             loadStatusLabel = status,
             remainingRecoveryHours = remainingRecovery,
             dailySeries = dailySeries,
-            fromWatchVitality = usedWatchVitality
+            fromWatchVitality = usedWatchVitality,
+            hasWatchActiveScore = weekVitality.isNotEmpty(),
+            hasWatchTrainingLoad = chronicWorkouts.any {
+                it.watchTrainingLoad != null && !it.startTime.atZone(zone).toLocalDate().isBefore(weekStart)
+            }
         )
     }
 

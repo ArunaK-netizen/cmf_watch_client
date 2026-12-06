@@ -3,16 +3,85 @@ package com.cmfwatch.companion.domain
 import com.cmfwatch.companion.domain.algorithms.HrZone
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.ble.TelemetryDecoders
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.storage.repairLegacyWorkout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 class WorkoutAnalyticsTest {
+
+    @Test
+    fun `watch only overview aggregates only watch reported values`() {
+        val zone = ZoneId.of("UTC")
+        val today = LocalDate.parse("2026-03-10")
+        val now = today.atTime(12, 0).atZone(zone).toInstant()
+        val workout = SavedWorkout(
+            type = "Outdoor Cycling",
+            startTime = today.minusDays(1).atTime(18, 0).atZone(zone).toInstant(),
+            durationMinutes = 30,
+            distanceKm = 8f,
+            caloriesKcal = 200,
+            watchTrainingLoad = 23
+        )
+        val vitality = TelemetryDecoders.WatchVitalityReading(
+            date = today,
+            totalScore = 17,
+            lowScore = 5,
+            moderateScore = 7,
+            highScore = 5,
+            lowMinutes = 10,
+            moderateMinutes = 20,
+            highMinutes = 5
+        )
+
+        val overview = WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+            workouts = listOf(workout),
+            vitalityDays = listOf(vitality),
+            now = now,
+            zone = zone
+        )!!
+
+        assertEquals(17, overview.todayActiveScore)
+        assertEquals(17, overview.sevenDayActiveScore)
+        assertEquals(23, overview.sevenDayTrainingLoad)
+        assertEquals(0, overview.todayTrainingLoad)
+        assertEquals("Watch reported", overview.loadStatusLabel)
+        assertNull(overview.remainingRecoveryHours)
+        assertTrue(overview.hasWatchActiveScore)
+        assertTrue(overview.hasWatchTrainingLoad)
+        assertTrue(overview.dailySeries.last().hasWatchActiveScore)
+        assertTrue(overview.dailySeries[overview.dailySeries.lastIndex - 1].hasWatchTrainingLoad)
+        assertFalse(overview.dailySeries.last().hasWatchTrainingLoad)
+        assertFalse(overview.dailySeries[overview.dailySeries.lastIndex - 1].hasWatchActiveScore)
+    }
+
+    @Test
+    fun `watch only overview is absent without watch sourced metrics`() {
+        val overview = WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+            workouts = listOf(
+                SavedWorkout(
+                    type = "Outdoor Cycling",
+                    startTime = Instant.parse("2026-03-09T18:00:00Z"),
+                    durationMinutes = 30,
+                    distanceKm = 8f,
+                    caloriesKcal = 200
+                )
+            ),
+            vitalityDays = emptyList(),
+            now = Instant.parse("2026-03-10T12:00:00Z"),
+            zone = ZoneId.of("UTC")
+        )
+
+        assertNull(overview)
+    }
 
     @Test
     fun `analyzePhysiology returns null when workout window has no HR samples`() {
@@ -294,5 +363,35 @@ class WorkoutAnalyticsTest {
         assertTrue(overview.sevenDayActiveScore >= 24 + overview.todayActiveScore)
         assertTrue(overview.fromWatchVitality)
         assertNotNull(overview.remainingRecoveryHours)
+    }
+
+    @Test
+    fun `analyzePhysiology maps all five watch HR zones and recovery minutes directly`() {
+        val workout = SavedWorkout(
+            type = "Outdoor Cycling",
+            startTime = Instant.parse("2026-12-05T14:04:00Z"),
+            durationMinutes = 50,
+            distanceKm = 23.88f,
+            caloriesKcal = 138,
+            avgHr = 86,
+            durationSeconds = 3005,
+            sportCode = 5,
+            watchTrainingLoad = 0,
+            watchWarmupMinutes = 0,
+            watchAvgSpeedKmh = 37.51f,
+            watchAerobicEffect = 0f,
+            watchAnaerobicEffect = 0f,
+            watchRecoveryMinutes = 0,
+            watchHrZoneMinutes = listOf(0, 0, 0, 0, 0)
+        )
+        val result = WorkoutAnalytics.analyzePhysiology(workout, emptyList())!!
+        assertTrue(result.zonesFromWatch)
+        assertTrue(result.recoveryFromWatch)
+        assertTrue(result.trainingLoadFromWatch)
+        assertEquals(0, result.trainingLoad)
+        assertEquals(0.0, result.recoveryHours!!, 0.01)
+        HrZone.entries.forEach { zone ->
+            assertEquals(0, result.zoneSeconds[zone])
+        }
     }
 }

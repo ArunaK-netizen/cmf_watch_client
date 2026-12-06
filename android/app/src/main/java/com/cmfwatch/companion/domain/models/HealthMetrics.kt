@@ -123,6 +123,7 @@ data class DashboardSummary(
     val activeWatchfaceName: String? = null,
     val activeWatchfaceGroup: String? = null,
     val activeWatchfacePreviewPath: String? = null,
+    val watchVitalityDays: List<com.cmfwatch.companion.ble.TelemetryDecoders.WatchVitalityReading> = emptyList(),
     val fitnessOverview: com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview? = null
 )
 

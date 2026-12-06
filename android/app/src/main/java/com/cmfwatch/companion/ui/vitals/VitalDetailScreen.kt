@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material3.Icon
@@ -62,6 +63,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalyKind
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.features.HeartAlerts
 import com.cmfwatch.companion.features.WatchFeatureController
@@ -71,6 +75,7 @@ import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfSectionLabel
 import com.cmfwatch.companion.ui.components.CmfSegmented
+import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -83,6 +88,7 @@ import com.cmfwatch.companion.ui.theme.CmfSecondaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
 import com.cmfwatch.companion.ui.theme.CmfTertiary
+import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import java.time.Instant
@@ -146,6 +152,7 @@ fun VitalDetailScreen(
     var period by rememberSaveable { mutableStateOf(Period.DAY) }
     var offset by rememberSaveable(period) { mutableIntStateOf(0) }
     var selected by remember(period, offset) { mutableStateOf<Int?>(null) }
+    var showAllReadings by rememberSaveable(period, offset, selected) { mutableStateOf(false) }
     val window = remember(period, offset, is24h) { Window.of(period, offset, zone, is24h = is24h) }
 
     val all: List<Reading> = remember(vital, summary.hrSamplesAll, summary.spo2All, summary.stressAll) {
@@ -261,29 +268,125 @@ fun VitalDetailScreen(
                 }
             }
 
-            // Readings, newest first
-            item { CmfSectionLabel("Readings") }
+        }
+
+        // Beta heart abnormality screening on Heart Rate detail
+        if (vital == Vital.HEART_RATE) {
             item {
-                val shown = focus.sortedByDescending { it.time }.take(MAX_READINGS)
-                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
-                    shown.forEachIndexed { i, r ->
-                        if (i > 0) Divider()
-                        val z = r.time.atZone(zone)
-                        val whenText = if (window.period == Period.DAY) z.format(timeFmt) else "${z.format(dayFmt)}, ${z.format(timeFmt)}"
-                        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(whenText, fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.weight(1f))
-                            if (r.note != null) {
-                                Text(r.note, fontFamily = InterFontFamily, fontSize = 12.sp, color = vital.color,
-                                    modifier = Modifier.clip(CmfPillShape).background(vital.color.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp))
-                                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "HEART ABNORMALITY DETECTION",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        letterSpacing = 0.66.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    CmfStatusPill(
+                        text = "BETA",
+                        container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                        content = CmfPrimary
+                    )
+                }
+            }
+            item {
+                val report = remember(
+                    summary.hrSamplesAll,
+                    summary.stepIntervalsAll,
+                    summary.workoutsAll,
+                    summary.sleepSessionsAll,
+                    summary.restingHeartRate,
+                    watchSettings.heartAlerts,
+                    zone
+                ) {
+                    HeartAnomalyDetector.analyze(
+                        hrSamples = summary.hrSamplesAll,
+                        stepIntervals = summary.stepIntervalsAll,
+                        workouts = summary.workoutsAll,
+                        sleepSessions = summary.sleepSessionsAll,
+                        reportedRestingBpm = summary.restingHeartRate,
+                        highThresholdBpm = watchSettings.heartAlerts?.highBpm,
+                        lowThresholdBpm = watchSettings.heartAlerts?.lowBpm,
+                        zone = zone
+                    )
+                }
+                val (statusLabel, statusTint) = when (report.status) {
+                    HeartAnomalyStatus.COLLECTING_BASELINE -> "Collecting baseline" to CmfOnSurfaceVariant
+                    HeartAnomalyStatus.NORMAL -> "Normal" to CmfTertiaryContainer
+                    HeartAnomalyStatus.ATTENTION -> "Attention suggested" to CmfError
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.MonitorHeart, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = report.summaryLine,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = CmfOnSurface
+                            )
+                        }
+                        CmfStatusPill(
+                            text = statusLabel,
+                            container = statusTint.copy(alpha = 0.14f),
+                            content = statusTint
+                        )
+                    }
+                    StatRow("Resting baseline (30d quiet)", report.baselineBpm?.let { "$it bpm" } ?: "Collecting...")
+                    Divider()
+                    StatRow("Quiet-state checks (7d)", "${report.quietChecksCount}")
+                    Divider()
+                    StatRow("Screening bounds", "Low <= ${report.effectiveLowBpm} · High >= ${report.effectiveHighBpm} bpm")
+
+                    if (report.recentEvents.isNotEmpty()) {
+                        Divider()
+                        report.recentEvents.take(5).forEachIndexed { idx, event ->
+                            if (idx > 0) Divider()
+                            val z = event.timestamp.atZone(zone)
+                            val whenText = "${z.format(dayFmt)}, ${z.format(timeFmt)}"
+                            val tagColor = if (event.kind == HeartAnomalyKind.LOW_AT_REST) CmfPrimaryContainer else CmfError
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(whenText, fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface)
+                                    Text(event.detail, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                                }
+                                CmfStatusPill(
+                                    text = event.kind.label,
+                                    container = tagColor.copy(alpha = 0.14f),
+                                    content = tagColor
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("${event.bpm} bpm", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
                             }
-                            Text("${r.value}${unitSuffix(vital)}", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
                         }
                     }
-                    if (focus.size > MAX_READINGS) {
-                        Divider()
-                        Text("Showing the newest $MAX_READINGS of ${focus.size}", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
-                    }
+
+                    Text(
+                        text = "Informational wellness screening only: analyzes periodic optical BPM during inactive periods. CMF Watch Pro 2 hardware does not provide ECG or beat-to-beat IBI telemetry for AFib diagnosis.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = CmfOnSurfaceVariant
+                    )
                 }
             }
         }
@@ -340,6 +443,45 @@ fun VitalDetailScreen(
                             checked = watchSettings.stressMonitoring ?: false,
                             onChange = { controller.setStressMonitoring(it, sendToast) }
                         )
+                    }
+                }
+            }
+        }
+
+        // Keep the reading history useful without pushing the primary settings far down the screen.
+        if (focus.isNotEmpty()) {
+            item { CmfSectionLabel("Readings") }
+            item {
+                val sorted = focus.sortedByDescending { it.time }
+                val shown = sorted.take(if (showAllReadings) MAX_READINGS else PREVIEW_READINGS)
+                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                    shown.forEachIndexed { i, r ->
+                        if (i > 0) Divider()
+                        val z = r.time.atZone(zone)
+                        val whenText = if (window.period == Period.DAY) z.format(timeFmt) else "${z.format(dayFmt)}, ${z.format(timeFmt)}"
+                        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(whenText, fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.weight(1f))
+                            if (r.note != null) {
+                                Text(r.note, fontFamily = InterFontFamily, fontSize = 12.sp, color = vital.color,
+                                    modifier = Modifier.clip(CmfPillShape).background(vital.color.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp))
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text("${r.value}${unitSuffix(vital)}", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
+                        }
+                    }
+                    if (sorted.size > PREVIEW_READINGS) {
+                        Divider()
+                        Text(
+                            text = if (showAllReadings) "Show fewer readings" else "Show all readings (${minOf(sorted.size, MAX_READINGS)})",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = CmfPrimary,
+                            modifier = Modifier.fillMaxWidth().clickable { showAllReadings = !showAllReadings }.padding(vertical = 12.dp)
+                        )
+                    }
+                    if (sorted.size > MAX_READINGS && showAllReadings) {
+                        Text("Showing the newest $MAX_READINGS of ${sorted.size}", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
                     }
                 }
             }
@@ -457,6 +599,7 @@ private fun VitalSettingToggleRow(title: String, checked: Boolean, onChange: (Bo
 }
 
 private const val MAX_READINGS = 30
+private const val PREVIEW_READINGS = 8
 
 private fun rangeText(r: List<Reading>): String {
     val lo = r.minOf { it.value }
@@ -503,7 +646,7 @@ private fun Divider() {
 
 /** Min–max capsule per slot with a value axis; tap a slot to select it. */
 @Composable
-private fun RangeBars(
+internal fun RangeBars(
     buckets: List<Pair<Float, Float>?>,
     labels: List<String?>,
     color: Color,

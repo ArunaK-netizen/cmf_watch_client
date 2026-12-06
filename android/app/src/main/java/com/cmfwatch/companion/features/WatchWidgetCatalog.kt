@@ -49,6 +49,46 @@ object WatchWidgetCatalog {
 
     fun isSportWidget(widgetId: Int): Boolean = widgetId in 87..91
 
+    fun widgetAssetFile(widgetId: Int): String? = when (widgetId) {
+        in 1..6 -> "steps$widgetId.png"
+        in 7..12 -> "calories${widgetId - 6}.png"
+        in 13..18 -> "stands${widgetId - 12}.png"
+        in 19..24 -> "exercise${widgetId - 18}.png"
+        in 25..30 -> "heartRate${widgetId - 24}.png"
+        in 31..36 -> "bloodOxy${widgetId - 30}.png"
+        in 37..42 -> "stress${widgetId - 36}.png"
+        in 43..48 -> "sleep${widgetId - 42}.png"
+        in 49..53 -> "weather${widgetId - 48}.png"
+        in 54..58 -> "timer${widgetId - 53}.png"
+        in 59..62 -> "breathing${widgetId - 58}.png"
+        63 -> "stopWatch1.png"
+        65 -> "stopWatch3.png"
+        66 -> "stopWatch4.png"
+        67 -> "stopWatch5.png"
+        in 68..71 -> "battery${widgetId - 67}.png"
+        in 72..76 -> "recent${widgetId - 71}.png"
+        in 77..81 -> "contacts${widgetId - 76}.png"
+        in 82..86 -> "dial${widgetId - 81}.png"
+        in 87..91 -> "sport${widgetId - 86}.png"
+        92 -> "concierto1.png"
+        93 -> "goal1.png"
+        94 -> "activeScore1.png"
+        95 -> "cycle1.png"
+        96 -> "cycle2.png"
+        97, 98 -> "weather6.png"
+        else -> null
+    }
+
+    fun styleLabel(widgetId: Int): String = when (widgetId) {
+        1, 7, 13, 19, 25, 31, 37, 43, 49, 54, 72, 77, 82, 87, 92, 93, 94, 95, 96, 97, 98 -> "Wide"
+        2, 8, 14, 20, 26, 32, 38, 44, 50, 55, 59, 63, 68, 73, 78, 83, 88 -> "Circle"
+        3, 9, 15, 21, 27, 33, 39, 45, 51, 56, 60, 65, 69, 74, 79, 84, 89 -> "Tile"
+        4, 10, 16, 22, 28, 34, 40, 46 -> "Chart tile"
+        5, 11, 17, 23, 29, 35, 41, 47, 52, 57, 61, 66, 70, 75, 80, 85, 90 -> "Orange circle"
+        6, 12, 18, 24, 30, 36, 42, 48, 53, 58, 62, 67, 71, 76, 81, 86, 91 -> "Orange tile"
+        else -> if (widgetId in WIDE_WIDGET_IDS) "Wide" else "Compact"
+    }
+
     fun familyName(widgetId: Int): String = when (widgetId) {
         in 1..6 -> "Steps"
         in 7..12 -> "Calories"
@@ -91,47 +131,48 @@ object WatchWidgetCatalog {
         is WatchWidgetCard.Composite -> card.items.joinToString(" · ") { describeItem(it) }.ifBlank { "Empty card" }
     }
 
-    /** Clean curated widget picker options (all IDs verified in `app_073.bin` `wgt_reg`). */
-    val options: List<WatchWidgetOption> = listOf(
-        // Wide cards (2 slots)
-        WatchWidgetOption(93, "Activity rings (Wide)", "Fitness", 2),
-        WatchWidgetOption(94, "Active score (Wide)", "Fitness", 2),
-        WatchWidgetOption(1, "Steps (Wide)", "Fitness", 2),
-        WatchWidgetOption(7, "Calories (Wide)", "Fitness", 2),
-        WatchWidgetOption(19, "Active minutes (Wide)", "Fitness", 2),
-        WatchWidgetOption(13, "Stand hours (Wide)", "Fitness", 2),
-        WatchWidgetOption(25, "Heart rate (Wide)", "Health", 2),
-        WatchWidgetOption(43, "Sleep (Wide)", "Health", 2),
-        WatchWidgetOption(31, "SpO₂ (Wide)", "Health", 2),
-        WatchWidgetOption(37, "Stress (Wide)", "Health", 2),
-        WatchWidgetOption(96, "Women's health (Wide)", "Health", 2),
-        WatchWidgetOption(97, "4-day weather forecast (Wide)", "Daily", 2),
-        WatchWidgetOption(49, "Weather (Wide)", "Daily", 2),
-        WatchWidgetOption(92, "Music player (Wide)", "Daily", 2),
-        WatchWidgetOption(54, "Timer (Wide)", "Tools", 2),
-        WatchWidgetOption(87, "Quick workout (Wide)", "Workout", 2, supportsSportParam = true),
-        WatchWidgetOption(72, "Call recents (Wide)", "Phone", 2),
-        WatchWidgetOption(77, "Contacts (Wide)", "Phone", 2),
-        WatchWidgetOption(82, "Dial pad (Wide)", "Phone", 2),
-        // Compact tiles (1 slot)
-        WatchWidgetOption(3, "Steps", "Fitness", 1),
-        WatchWidgetOption(9, "Calories", "Fitness", 1),
-        WatchWidgetOption(21, "Active minutes", "Fitness", 1),
-        WatchWidgetOption(15, "Stand hours", "Fitness", 1),
-        WatchWidgetOption(27, "Heart rate", "Health", 1),
-        WatchWidgetOption(45, "Sleep", "Health", 1),
-        WatchWidgetOption(33, "SpO₂", "Health", 1),
-        WatchWidgetOption(39, "Stress", "Health", 1),
-        WatchWidgetOption(51, "Weather", "Daily", 1),
-        WatchWidgetOption(69, "Battery", "Tools", 1),
-        WatchWidgetOption(56, "Timer", "Tools", 1),
-        WatchWidgetOption(65, "Stopwatch", "Tools", 1),
-        WatchWidgetOption(60, "Breathing", "Tools", 1),
-        WatchWidgetOption(89, "Quick workout", "Workout", 1, supportsSportParam = true),
-        WatchWidgetOption(74, "Call recents", "Phone", 1),
-        WatchWidgetOption(79, "Contacts", "Phone", 1),
-        WatchWidgetOption(84, "Dial pad", "Phone", 1)
-    )
+    private fun categoryForWidget(widgetId: Int): String = when (widgetId) {
+        in 1..24, 93, 94 -> "Fitness"
+        in 25..48, 95, 96 -> "Health"
+        in 49..53, 92, 97, 98 -> "Daily"
+        in 54..71 -> "Tools"
+        in 72..86 -> "Phone"
+        in 87..91 -> "Workout"
+        else -> "Other"
+    }
+
+    private fun buildOption(widgetId: Int): WatchWidgetOption {
+        val style = styleLabel(widgetId)
+        return WatchWidgetOption(
+            widgetId = widgetId,
+            title = "${familyName(widgetId)} · $style",
+            family = categoryForWidget(widgetId),
+            sizeSlots = slotCost(widgetId),
+            supportsSportParam = isSportWidget(widgetId)
+        )
+    }
+
+    /** Clean curated widget picker options including all Watch Pro 2 visual styles (verified against `app_073.bin` + Nothing X assets). */
+    val options: List<WatchWidgetOption> = (
+        listOf(93, 94, 97, 92, 95) +
+            (1..6).toList() +
+            (7..12).toList() +
+            (19..24).toList() +
+            (13..18).toList() +
+            (25..30).toList() +
+            (43..48).toList() +
+            (31..36).toList() +
+            (37..42).toList() +
+            (49..53).toList() +
+            (68..71).toList() +
+            (54..58).toList() +
+            listOf(63, 65, 66, 67) +
+            (59..62).toList() +
+            (87..91).toList() +
+            (72..76).toList() +
+            (77..81).toList() +
+            (82..86).toList()
+        ).map(::buildOption)
 
     val STARTER_CONFIG = WatchWidgetConfig(
         cycleScrolling = false,

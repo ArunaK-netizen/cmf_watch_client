@@ -64,6 +64,7 @@ import com.cmfwatch.companion.ui.components.CmfDialogActions
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
+import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -150,6 +151,12 @@ fun HomeScreen(
         summary.workoutsToday.maxByOrNull { it.startTime }
             ?: summary.workoutsAll.maxByOrNull { it.startTime }
     }
+    val watchOnlyFitnessOverview = remember(summary.workoutsAll, summary.watchVitalityDays) {
+        WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+            workouts = summary.workoutsAll,
+            vitalityDays = summary.watchVitalityDays
+        )
+    }
     val remainingKcal = max(0, moveGoal - moveVal)
 
 
@@ -231,12 +238,13 @@ fun HomeScreen(
                 )
             }
 
-            if (summary.fitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
+            if (watchOnlyFitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
                 item {
                     com.cmfwatch.companion.ui.activity.ActiveScoreAndLoadCard(
-                        overview = summary.fitnessOverview,
+                        overview = watchOnlyFitnessOverview,
                         compact = true,
-                        onClick = onActivityClick
+                        onClick = onActivityClick,
+                        watchDataOnly = true
                     )
                 }
             }
@@ -1078,13 +1086,23 @@ private fun LatestWorkoutSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Latest Workout",
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Latest Workout",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = CmfOnSurface
+                )
+                CmfStatusPill(
+                    text = "BETA",
+                    container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                    content = CmfPrimary
+                )
+            }
             Row(
                 modifier = Modifier.clickable(onClick = onViewAll),
                 verticalAlignment = Alignment.CenterVertically

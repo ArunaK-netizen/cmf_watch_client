@@ -38,6 +38,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +91,7 @@ fun CmfPageHeader(
     eyebrow: String = LocalDate.now()
         .format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))
         .uppercase(Locale.getDefault()),
+    badge: String? = null,
     trailing: @Composable (RowScope.() -> Unit)? = null
 ) {
     Row(
@@ -103,14 +108,26 @@ fun CmfPageHeader(
                 letterSpacing = 0.66.sp,
                 color = CmfOnSurfaceVariant
             )
-            Text(
-                text = title,
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
-                letterSpacing = (-0.56).sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    letterSpacing = (-0.56).sp,
+                    color = CmfOnSurface
+                )
+                if (badge != null) {
+                    CmfStatusPill(
+                        text = badge,
+                        container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                        content = CmfPrimary
+                    )
+                }
+            }
         }
         if (trailing != null) {
             Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
@@ -288,28 +305,36 @@ fun CmfAppHeader(
 
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .shadow(2.dp, CircleShape)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh)
-                .clickable(onClick = onAvatarClick),
+                .clickable(onClick = onAvatarClick)
+                .semantics {
+                    contentDescription = "Account & backup"
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
         ) {
-            if (!accountInitials.isNullOrBlank()) {
-                Text(
-                    text = accountInitials,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = Color.White
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Person,
-                    contentDescription = "Account & backup",
-                    tint = CmfOnSurface,
-                    modifier = Modifier.size(18.dp)
-                )
+            Box(
+                Modifier.size(34.dp).shadow(2.dp, CircleShape).clip(CircleShape)
+                    .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!accountInitials.isNullOrBlank()) {
+                    Text(
+                        text = accountInitials,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = null,
+                        tint = CmfOnSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

@@ -14,18 +14,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -39,11 +35,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.ui.components.CmfDetailHeader
+import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
+import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
@@ -77,34 +76,31 @@ fun ActiveWorkoutScreen(
     val shownBpm = bpm ?: newest?.bpm
     val (zone, zoneColor) = hrZone(shownBpm)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(CmfBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    Column(modifier.fillMaxSize().background(CmfBackground)) {
+        CmfDetailHeader(
+            backLabel = "Workouts",
+            onBack = onMinimize,
+            trailing = {
+                CmfStatusPill(
+                    text = if (isPaused) "PAUSED" else "LIVE",
+                    container = if (isPaused) CmfSurfaceLow else CmfPrimaryContainer.copy(alpha = 0.16f),
+                    content = if (isPaused) CmfOnSurfaceVariant else CmfPrimary
+                )
+            }
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (isPaused) CmfOnSurfaceVariant else CmfError))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (isPaused) "PAUSED ON WATCH" else "LIVE ON WATCH",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        letterSpacing = 0.66.sp,
-                        color = CmfOnSurfaceVariant
-                    )
-                }
+                Text("LIVE SESSION", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.66.sp, color = CmfOnSurfaceVariant)
                 Text(workoutType, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = CmfOnSurface)
-            }
-            IconButton(onClick = onMinimize) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize", tint = CmfOnSurface)
             }
         }
 
@@ -131,6 +127,46 @@ fun ActiveWorkoutScreen(
                     } else if ((steps ?: 0) > 0) {
                         MiniStat(Modifier.weight(1f), "Steps", steps.toString())
                     }
+                }
+            }
+        }
+
+        // Keep the controls close to the live timer so they stay easy to reach while exercising.
+        if (canControlWatch) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isPaused) CmfPrimaryContainer else CmfSurfaceLow)
+                        .clickable(onClick = onPauseToggle)
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isPaused) "Resume" else "Pause",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = if (isPaused) Color.White else CmfOnSurface
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(CmfError.copy(alpha = 0.14f))
+                        .clickable(onClick = onStopWorkout)
+                        .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Finish Workout",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = CmfError
+                    )
                 }
             }
         }
@@ -171,45 +207,6 @@ fun ActiveWorkoutScreen(
             }
         }
 
-        if (canControlWatch) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (isPaused) CmfPrimaryContainer else CmfSurfaceLow)
-                        .clickable(onClick = onPauseToggle)
-                        .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isPaused) "Resume" else "Pause",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = if (isPaused) Color.White else CmfOnSurface
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(CmfError.copy(alpha = 0.14f))
-                        .clickable(onClick = onStopWorkout)
-                        .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Finish Workout",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = CmfError
-                    )
-                }
-            }
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CmfSurfaceLow).padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -226,6 +223,7 @@ fun ActiveWorkoutScreen(
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
             )
+        }
         }
     }
 }

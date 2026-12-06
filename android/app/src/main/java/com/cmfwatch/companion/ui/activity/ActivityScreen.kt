@@ -204,7 +204,7 @@ fun ActivityScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CmfPageHeader(title = "Workouts", eyebrow = "FITNESS & TRAINING")
+                    CmfPageHeader(title = "Workouts", eyebrow = "FITNESS & TRAINING", badge = "BETA")
 
                     val connected = summary.connectionState.isCmfConnected()
                     if (summary.isWorkoutActive) {

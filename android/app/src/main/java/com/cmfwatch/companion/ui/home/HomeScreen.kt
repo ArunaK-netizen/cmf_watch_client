@@ -64,6 +64,7 @@ import com.cmfwatch.companion.ui.components.CmfDialogActions
 import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
+import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -1085,13 +1086,23 @@ private fun LatestWorkoutSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Latest Workout",
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Latest Workout",
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = CmfOnSurface
+                )
+                CmfStatusPill(
+                    text = "BETA",
+                    container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                    content = CmfPrimary
+                )
+            }
             Row(
                 modifier = Modifier.clickable(onClick = onViewAll),
                 verticalAlignment = Alignment.CenterVertically

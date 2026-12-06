@@ -91,6 +91,7 @@ fun CmfPageHeader(
     eyebrow: String = LocalDate.now()
         .format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))
         .uppercase(Locale.getDefault()),
+    badge: String? = null,
     trailing: @Composable (RowScope.() -> Unit)? = null
 ) {
     Row(
@@ -107,14 +108,26 @@ fun CmfPageHeader(
                 letterSpacing = 0.66.sp,
                 color = CmfOnSurfaceVariant
             )
-            Text(
-                text = title,
-                fontFamily = HeadlineFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
-                letterSpacing = (-0.56).sp,
-                color = CmfOnSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    letterSpacing = (-0.56).sp,
+                    color = CmfOnSurface
+                )
+                if (badge != null) {
+                    CmfStatusPill(
+                        text = badge,
+                        container = CmfPrimaryContainer.copy(alpha = 0.14f),
+                        content = CmfPrimary
+                    )
+                }
+            }
         }
         if (trailing != null) {
             Row(verticalAlignment = Alignment.CenterVertically, content = trailing)

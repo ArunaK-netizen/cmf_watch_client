@@ -25,11 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DirectionsBike
+import androidx.compose.material.icons.automirrored.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.DirectionsBike
-import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.GpsFixed
@@ -53,13 +53,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,8 +90,10 @@ import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.storage.UserGoals
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfDialogActions
+import com.cmfwatch.companion.ui.components.CmfPageHeader
 import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.components.CmfPulseDot
+import com.cmfwatch.companion.ui.components.CmfSectionLabel
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
@@ -145,16 +147,22 @@ fun ActivityScreen(
     onStartWorkout: (CmfSport, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
     onPauseToggle: () -> Unit = {},
     onStopWorkout: () -> Unit = {},
+    onOpenSteps: () -> Unit = {},
+    onOpenDistance: () -> Unit = {},
+    onOpenFitness: () -> Unit = {},
+    onOpenVolume: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
     val goalStore = remember { UserGoalStore(context) }
     val goalVersion by UserGoalStore.version.collectAsState()
     var goals by remember(goalVersion) { mutableStateOf(goalStore.getGoals()) }
     var showGoalDialog by remember { mutableStateOf(false) }
     var showSportPicker by remember { mutableStateOf(false) }
     var selectedSport by remember { mutableStateOf(CmfSport.OUTDOOR_WALK) }
-    val scope = rememberCoroutineScope()
 
     val workouts = summary.workoutsToday
     val allWorkouts = summary.workoutsAll
@@ -166,10 +174,11 @@ fun ActivityScreen(
     val goalPct = if (weeklyGoal > 0f) ((weeklyKm / weeklyGoal) * 100f).roundToInt().coerceAtMost(999) else 0
     val activeMinutes = effectiveWorkouts.sumOf { it.durationMinutes }
     val energy = effectiveWorkouts.sumOf { it.caloriesKcal }
-    val avgPace = averagePace(effectiveWorkouts)
     val latest = allWorkouts.maxByOrNull { it.startTime } ?: workouts.maxByOrNull { it.startTime }
+    val watchFitnessOverview = remember(allWorkouts, summary.watchVitalityDays, today) {
+        WorkoutAnalytics.buildWatchOnlyFitnessOverview(allWorkouts, summary.watchVitalityDays, zone = zone)
+    }
     val dayBars = remember(effectiveWorkouts) { weeklyBars(effectiveWorkouts) }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -191,34 +200,11 @@ fun ActivityScreen(
                 top = 8.dp,
                 bottom = 132.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Column {
-                            Text(
-                                text = "FITNESS & TRAINING",
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                letterSpacing = 0.66.sp,
-                                color = CmfOnSurfaceVariant
-                            )
-                            Text(
-                                text = "Workouts",
-                                fontFamily = HeadlineFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 28.sp,
-                                letterSpacing = (-0.56).sp,
-                                color = CmfOnSurface
-                            )
-                        }
-                    }
+                    CmfPageHeader(title = "Workouts", eyebrow = "FITNESS & TRAINING")
 
                     val connected = summary.connectionState.isCmfConnected()
                     if (summary.isWorkoutActive) {
@@ -243,8 +229,8 @@ fun ActivityScreen(
                             onOpenAllSports = { showSportPicker = true },
                             onStart = {
                                 onStartWorkout(selectedSport) { ok ->
-                                    val msg = if (ok) "Started ${selectedSport.displayName} on watch"
-                                    else "Connect your watch to start ${selectedSport.displayName}"
+                                    val msg = if (ok) "${selectedSport.displayName} started on the watch"
+                                    else "The watch didn't confirm ${selectedSport.displayName}. Check the watch and connection."
                                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
                             },
@@ -255,47 +241,57 @@ fun ActivityScreen(
             }
 
             item {
-                DailyStepsCard(
-                    steps = summary.todaySteps,
-                    stepGoal = goals.stepGoal,
-                    distanceKm = summary.todayDistanceKm,
-                    caloriesKcal = summary.todayCaloriesKcal,
-                    onEditGoals = { showGoalDialog = true }
-                )
-            }
-
-            item {
-                ActiveScoreAndLoadCard(
-                    overview = summary.fitnessOverview,
-                    compact = false
-                )
-            }
-
-            item {
-                WeeklyVolumeCard(
-                    weeklyKm = weeklyKm,
-                    weeklyGoal = weeklyGoal,
-                    goalPct = goalPct,
-                    bars = dayBars,
-                    avgPace = avgPace,
-                    activeMinutes = activeMinutes,
-                    sessions = effectiveWorkouts.size,
-                    energy = energy
-                )
-            }
-
-            item {
-                val latestHr = remember(latest, summary.hrSamplesAll) {
-                    latest?.let { WorkoutAnalytics.resolveHr(it, summary.hrSamplesAll) }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CmfSectionLabel("Today's activity")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        DashboardMetricTile(
+                            title = "Steps",
+                            value = summary.todaySteps?.let { NumberFormat.getIntegerInstance().format(it) } ?: "--",
+                            subtitle = "of ${NumberFormat.getIntegerInstance().format(goals.stepGoal)} goal",
+                            goalProgress = summary.todaySteps?.toFloat()?.div(goals.stepGoal.coerceAtLeast(1).toFloat()),
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSteps
+                        )
+                        DashboardMetricTile(
+                            title = "Distance",
+                            value = summary.todayDistanceKm?.let { String.format(Locale.US, "%.1f km", it) } ?: "--",
+                            subtitle = "of ${String.format(Locale.US, "%.1f km", goals.distanceGoalKm)} goal",
+                            goalProgress = summary.todayDistanceKm?.div(goals.distanceGoalKm.coerceAtLeast(0.1f)),
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenDistance
+                        )
+                    }
+                    ActiveScoreAndLoadCard(
+                        overview = watchFitnessOverview,
+                        compact = true,
+                        watchDataOnly = true,
+                        onClick = onOpenFitness
+                    )
                 }
+            }
+
+            item {
+                WeeklyTrainingGlance(
+                    weeklyKm = weeklyKm,
+                    weeklyGoalKm = weeklyGoal,
+                    goalPct = goalPct,
+                    sessions = effectiveWorkouts.size,
+                    activeMinutes = activeMinutes,
+                    energy = energy,
+                    bars = dayBars,
+                    onClick = onOpenVolume
+                )
+            }
+
+            item {
                 LatestSessionCard(
                     workout = latest,
-                    avgHr = latestHr?.avgHr,
-                    maxHr = latestHr?.maxHr,
+                    avgHr = latest?.avgHr?.takeIf { it > 0 },
+                    maxHr = latest?.maxHr?.takeIf { it > 0 },
                     onOpenDetail = latest?.let { w -> { onWorkoutClick(w) } },
                     onShare = {
                         if (latest != null) {
-                            ReportPdfExporter.shareWorkoutPdf(context, latest, summary)
+                            com.cmfwatch.companion.ui.export.WorkoutShareImageRenderer.shareWorkoutImage(context, latest, summary)
                         } else {
                             Toast.makeText(context, "No workout recorded yet", Toast.LENGTH_SHORT).show()
                         }
@@ -304,11 +300,7 @@ fun ActivityScreen(
             }
 
             item {
-                WorkoutHistorySection(
-                    workouts = summary.workoutsAll.sortedByDescending { it.startTime },
-                    hrSamples = summary.hrSamplesAll,
-                    onWorkoutClick = onWorkoutClick
-                )
+                HistoryLinkRow(count = allWorkouts.size, onClick = onOpenHistory)
             }
 
         }
@@ -339,6 +331,176 @@ fun ActivityScreen(
 }
 
 @Composable
+private fun DashboardMetricTile(
+    title: String,
+    value: String,
+    subtitle: String,
+    goalProgress: Float?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier.height(112.dp).cmfCard().clickable(onClick = onClick).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+            CircularProgressIndicator(
+                progress = { goalProgress?.coerceIn(0f, 1f) ?: 0f },
+                modifier = Modifier.size(24.dp),
+                color = CmfPrimaryContainer,
+                trackColor = CmfSurfaceContainer,
+                strokeWidth = 2.5.dp
+            )
+        }
+        Column {
+            Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 23.sp, color = CmfOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun MiniTrendBars(
+    values: List<Float?>,
+    labels: List<String>,
+    color: Color
+) {
+    val maxValue = values.filterNotNull().maxOrNull()?.coerceAtLeast(1f) ?: 1f
+    Row(
+        Modifier.fillMaxWidth().height(33.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        values.takeLast(7).forEachIndexed { index, value ->
+            val fraction = value?.takeIf { it > 0f }?.div(maxValue)?.coerceIn(0.06f, 1f) ?: 0f
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                if (fraction > 0f) {
+                    Box(
+                        Modifier.width(8.dp).fillMaxHeight(fraction).align(Alignment.BottomCenter)
+                            .clip(PillShape)
+                            .background(if (index == values.takeLast(7).lastIndex) color else color.copy(alpha = 0.55f))
+                    )
+                }
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        labels.takeLast(7).forEachIndexed { index, label ->
+            Text(
+                label,
+                modifier = Modifier.weight(1f),
+                fontFamily = InterFontFamily,
+                fontWeight = if (index == labels.takeLast(7).lastIndex) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 9.sp,
+                color = if (index == labels.takeLast(7).lastIndex) CmfPrimary else CmfOnSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeeklyTrainingGlance(
+    weeklyKm: Float,
+    weeklyGoalKm: Float,
+    goalPct: Int,
+    sessions: Int,
+    activeMinutes: Int,
+    energy: Int,
+    bars: List<DayBar>,
+    onClick: () -> Unit
+) {
+    val progress = if (weeklyGoalKm > 0f) (weeklyKm / weeklyGoalKm).coerceIn(0f, 1f) else 0f
+    Column(
+        modifier = Modifier.fillMaxWidth().cmfCard().clickable(onClick = onClick).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("THIS WEEK", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = .66.sp, color = CmfOnSurfaceVariant)
+                Text("Training volume", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
+            }
+            Icon(Icons.Outlined.ChevronRight, contentDescription = "View weekly training", tint = CmfOnSurfaceVariant)
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("DISTANCE", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, letterSpacing = .5.sp, color = CmfOnSurfaceVariant)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(String.format(Locale.US, "%.1f", weeklyKm), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
+                    Spacer(Modifier.width(4.dp))
+                    Text("km", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
+                }
+                Text("of ${String.format(Locale.US, "%.0f", weeklyGoalKm)} km weekly goal", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("$goalPct%", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = CmfPrimary)
+                Text("of goal", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(7.dp).clip(PillShape).background(CmfSurfaceContainer)) {
+            if (progress > 0f) {
+                Box(Modifier.fillMaxWidth(progress.coerceAtLeast(0.03f)).fillMaxHeight().clip(PillShape).background(CmfPrimaryContainer))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            GlanceValue(sessions.toString(), "Sessions")
+            GlanceValue("${activeMinutes}m", "Active")
+            GlanceValue("${energy} kcal", "Energy")
+        }
+        MiniWeekBars(bars)
+    }
+}
+
+@Composable
+private fun GlanceValue(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+        Text(label, fontFamily = InterFontFamily, fontSize = 10.sp, color = CmfOnSurfaceVariant)
+    }
+}
+
+@Composable
+private fun MiniWeekBars(bars: List<DayBar>) {
+    Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+        bars.forEach { bar ->
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                Box(
+                    Modifier
+                        .width(12.dp)
+                        .height(34.dp * bar.heightFrac.coerceIn(.08f, 1f))
+                        .clip(PillShape)
+                        .background(bar.color)
+                )
+                Text(
+                    bar.label,
+                    fontFamily = InterFontFamily,
+                    fontSize = 9.sp,
+                    color = if (bar.isPeak) CmfPrimary else CmfOnSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryLinkRow(count: Int, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().cmfCard().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Outlined.History, null, tint = CmfPrimary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Workout history", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
+            Text("$count recorded sessions", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+        }
+        Icon(Icons.Outlined.ChevronRight, contentDescription = "Open workout history", tint = CmfOnSurfaceVariant)
+    }
+}
+
+@Composable
 private fun SportPickerDialog(
     selected: CmfSport,
     onSelect: (CmfSport) -> Unit,
@@ -354,7 +516,7 @@ private fun SportPickerDialog(
     CmfPopupDialog(
         title = "Choose workout",
         subtitle = "GPS sports use your phone location automatically",
-        icon = Icons.Outlined.DirectionsRun,
+        icon = Icons.AutoMirrored.Outlined.DirectionsRun,
         onDismissRequest = onDismiss,
         footer = {
             CmfDialogActions(
@@ -434,7 +596,8 @@ private fun DailyStepsCard(
     stepGoal: Int,
     distanceKm: Float?,
     caloriesKcal: Int?,
-    onEditGoals: () -> Unit
+    onEditGoals: () -> Unit,
+    onOpenDetail: (() -> Unit)? = null
 ) {
     val nf = remember { NumberFormat.getIntegerInstance() }
     val safeGoal = stepGoal.coerceAtLeast(1)
@@ -445,6 +608,7 @@ private fun DailyStepsCard(
         modifier = Modifier
             .fillMaxWidth()
             .cmfCard()
+            .then(if (onOpenDetail != null) Modifier.clickable(onClick = onOpenDetail) else Modifier)
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -750,7 +914,8 @@ private fun StatChip(
 fun ActiveScoreAndLoadCard(
     overview: FitnessLoadOverview?,
     compact: Boolean = false,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    watchDataOnly: Boolean = false
 ) {
     Column(
         modifier = Modifier
@@ -775,7 +940,7 @@ fun ActiveScoreAndLoadCard(
                     color = CmfOnSurfaceVariant
                 )
                 Text(
-                    text = if (compact) "Readiness & Strain" else "7-Day Vitality & Load",
+                    text = if (watchDataOnly) "Watch-reported activity" else if (compact) "Readiness & Strain" else "7-Day Vitality & Load",
                     fontFamily = HeadlineFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 19.sp,
@@ -796,7 +961,7 @@ fun ActiveScoreAndLoadCard(
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "${overview.loadStatusLabel} load",
+                        text = if (watchDataOnly) "WATCH DATA" else "${overview.loadStatusLabel} load",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -808,7 +973,11 @@ fun ActiveScoreAndLoadCard(
 
         if (overview == null) {
             Text(
-                text = "Record a workout with heart rate or sync watch Vitality to track your 7-day Active Score, Training Load, and Recovery.",
+                text = if (watchDataOnly) {
+                    "No watch-reported Active Score or Training Load is available. Sync your watch to see its recorded values."
+                } else {
+                    "Record a workout with heart rate or sync watch Vitality to track your 7-day Active Score, Training Load, and Recovery."
+                },
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
@@ -816,11 +985,99 @@ fun ActiveScoreAndLoadCard(
             return@Column
         }
 
-        val scoreFraction = (overview.sevenDayActiveScore / overview.activeScoreGoal.toFloat()).coerceIn(0f, 1f)
+        val hasActiveScore = !watchDataOnly || overview.hasWatchActiveScore
+        val hasTrainingLoad = !watchDataOnly || overview.hasWatchTrainingLoad
+        val scoreFraction = if (hasActiveScore) {
+            (overview.sevenDayActiveScore / overview.activeScoreGoal.toFloat()).coerceIn(0f, 1f)
+        } else 0f
         val recoveryLabel = when (val rec = overview.remainingRecoveryHours) {
             null -> "--"
             in 0.0..0.49 -> "Ready"
             else -> String.format(Locale.US, "%.1fh", rec)
+        }
+
+        if (compact && watchDataOnly) {
+            val labels = overview.dailySeries.map { it.date.dayOfWeek.name.take(2) }
+            val todayPoint = overview.dailySeries.lastOrNull()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f).clip(InnerShape)
+                        .background(CmfSurfaceLow.copy(alpha = 0.55f)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        "ACTIVE SCORE · 7D",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.35.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    Text(
+                        if (hasActiveScore) overview.sevenDayActiveScore.toString() else "--",
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        when {
+                            todayPoint?.hasWatchActiveScore == true -> "+${overview.todayActiveScore} today"
+                            hasActiveScore -> "No score today"
+                            else -> "No watch score"
+                        },
+                        fontFamily = InterFontFamily,
+                        fontSize = 10.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    MiniTrendBars(
+                        values = overview.dailySeries.map { point ->
+                            point.activeScore.takeIf { point.hasWatchActiveScore }?.toFloat()
+                        },
+                        labels = labels,
+                        color = CmfPrimaryContainer
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f).clip(InnerShape)
+                        .background(CmfSurfaceLow.copy(alpha = 0.55f)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        "TRAINING LOAD · 7D",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 9.sp,
+                        letterSpacing = 0.35.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    Text(
+                        if (hasTrainingLoad) overview.sevenDayTrainingLoad.toString() else "--",
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        when {
+                            todayPoint?.hasWatchTrainingLoad == true -> "+${overview.todayTrainingLoad} today"
+                            hasTrainingLoad -> "No load today"
+                            else -> "No watch load"
+                        },
+                        fontFamily = InterFontFamily,
+                        fontSize = 10.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                    MiniTrendBars(
+                        values = overview.dailySeries.map { point ->
+                            point.trainingLoad.takeIf { point.hasWatchTrainingLoad }?.toFloat()
+                        },
+                        labels = labels,
+                        color = CmfPrimaryContainer
+                    )
+                }
+            }
+            return
         }
 
         if (compact) {
@@ -843,7 +1100,7 @@ fun ActiveScoreAndLoadCard(
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = overview.sevenDayActiveScore.toString(),
+                            text = if (hasActiveScore) overview.sevenDayActiveScore.toString() else "--",
                             fontFamily = HeadlineFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 26.sp,
@@ -851,7 +1108,7 @@ fun ActiveScoreAndLoadCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "/ ${overview.activeScoreGoal}",
+                            text = if (hasActiveScore) "/ ${overview.activeScoreGoal}" else "",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = CmfOnSurfaceVariant,
@@ -876,7 +1133,7 @@ fun ActiveScoreAndLoadCard(
                         }
                     }
                     Text(
-                        text = "+${overview.todayActiveScore} today",
+                        text = if (hasActiveScore) "+${overview.todayActiveScore} today" else "No watch score",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
@@ -902,29 +1159,33 @@ fun ActiveScoreAndLoadCard(
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = overview.sevenDayTrainingLoad.toString(),
+                            text = if (hasTrainingLoad) overview.sevenDayTrainingLoad.toString() else "--",
                             fontFamily = HeadlineFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 26.sp,
                             color = CmfOnSurface
                         )
                         Spacer(Modifier.width(6.dp))
+                        if (!watchDataOnly || hasTrainingLoad) {
+                            Text(
+                                text = "+${overview.todayTrainingLoad} today",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                color = CmfSecondary,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                    }
+                    if (hasTrainingLoad) MiniLoadBars(series = overview.dailySeries, barHeightDp = 20)
+                    if (!watchDataOnly) {
                         Text(
-                            text = "+${overview.todayTrainingLoad} today",
+                            text = "Recovery: $recoveryLabel",
                             fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium,
                             fontSize = 11.sp,
-                            color = CmfSecondary,
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            color = CmfOnSurfaceVariant
                         )
                     }
-                    MiniLoadBars(series = overview.dailySeries, barHeightDp = 20)
-                    Text(
-                        text = "Recovery: $recoveryLabel",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
-                        color = CmfOnSurfaceVariant
-                    )
                 }
             }
             return@Column
@@ -1127,13 +1388,24 @@ private fun LatestSessionCard(
     onOpenDetail: (() -> Unit)? = null,
     onShare: () -> Unit
 ) {
+    val sport = remember(workout?.sportCode, workout?.type) {
+        workout?.let {
+            if (it.sportCode >= 0) CmfSport.fromId(it.sportCode) else CmfSport.fromName(it.type)
+        }
+    }
+    val tracksDistance = workout?.let {
+        if (sport != null && sport != CmfSport.UNKNOWN) sport.tracksDistance else it.distanceKm >= 0.05f
+    } ?: false
+    val duration = workout?.let { formatDurationDisplay(it) }?.let { (value, unit) ->
+        if (unit.isBlank()) value else "$value $unit"
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .cmfCard()
             .then(if (workout != null && onOpenDetail != null) Modifier.clickable(onClick = onOpenDetail) else Modifier)
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1141,7 +1413,7 @@ private fun LatestSessionCard(
                     Icon(Icons.Outlined.History, null, tint = CmfPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "LATEST SESSION",
+                        text = "LATEST WORKOUT",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -1164,196 +1436,74 @@ private fun LatestSessionCard(
                     color = CmfOnSurfaceVariant
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(CmfSurfaceContainer)
-                    .clickable(onClick = onShare),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Outlined.Share, contentDescription = "Share", tint = CmfOnSurface, modifier = Modifier.size(20.dp))
+            if (workout != null) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(CmfSurfaceContainer)
+                        .clickable(onClick = onShare),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = "Share workout", tint = CmfOnSurface, modifier = Modifier.size(18.dp))
+                }
             }
         }
 
         if (workout == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(InnerShape)
-                    .background(CmfSurfaceLow)
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(InnerShape).background(CmfSurfaceLow).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.FitnessCenter,
-                    contentDescription = null,
-                    tint = CmfPrimary.copy(alpha = 0.5f),
-                    modifier = Modifier.size(36.dp)
-                )
+                Icon(Icons.Outlined.FitnessCenter, null, tint = CmfPrimary, modifier = Modifier.size(22.dp))
                 Text(
-                    text = "No Workouts Recorded",
-                    fontFamily = HeadlineFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = CmfOnSurface
-                )
-                Text(
-                    text = "Start a workout on your CMF Watch (Running, Cycling, Walk, HIIT) to view pace, heart rate, and training load analytics.",
+                    "Your completed workouts will appear here.",
                     fontFamily = InterFontFamily,
-                    fontSize = 12.sp,
-                    color = CmfOnSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    fontSize = 13.sp,
+                    color = CmfOnSurfaceVariant
                 )
             }
         } else {
-            val sport = remember(workout.sportCode, workout.type) {
-                if (workout.sportCode >= 0) CmfSport.fromId(workout.sportCode)
-                else CmfSport.fromName(workout.type)
-            }
-            val showDistance = if (sport != CmfSport.UNKNOWN) sport.tracksDistance else workout.distanceKm >= 0.05f
-            val km = String.format(Locale.US, "%.2f", workout.distanceKm)
-            val pace = formatPace(workout)
-            val zone = avgHr?.let { hrZone(it) }
-            val durationText = formatDurationDisplay(workout)
+            val distanceText = if (tracksDistance) {
+                workout.distanceKm.takeIf { it > 0f }?.let { String.format(Locale.US, "%.2f km", it) } ?: "--"
+            } else workout.caloriesKcal.takeIf { it > 0 }?.let { "$it kcal" } ?: "--"
+            val heartRateText = avgHr?.let { "$it bpm" } ?: "--"
+            val heartRateDetail = maxHr?.let { "Max $it bpm" }.orEmpty()
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SessionMetric("DURATION", duration ?: "--", Modifier.weight(1f))
+                SessionMetric(if (tracksDistance) "DISTANCE" else "CALORIES", distanceText, Modifier.weight(1f))
+                SessionMetric("AVG HEART RATE", heartRateText, Modifier.weight(1f), heartRateDetail, CmfError)
+            }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(InnerShape)
-                    .background(CmfSurfaceLow)
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CheckCircle, null, tint = CmfTertiary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (showDistance) "$km KM VERIFIED SESSION" else "${workout.type.uppercase(Locale.getDefault())} SESSION",
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.4.sp,
-                        color = CmfOnSurface
-                    )
-                }
-                Text(
-                    text = "${workout.caloriesKcal} kcal",
-                    fontFamily = HeadlineFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = CmfPrimary
-                )
+                Text("View workout", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
+                Icon(Icons.Outlined.ChevronRight, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
             }
+        }
+    }
+}
 
-            if (showDistance) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricCell(modifier = Modifier.weight(1f), label = "Total Distance", value = km, unit = "km")
-                    MetricCell(modifier = Modifier.weight(1f), label = "Avg Pace", value = pace, unit = if (pace != "--") "/km" else "")
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Avg Heart Rate",
-                        value = avgHr?.toString() ?: "--",
-                        unit = "bpm",
-                        valueColor = CmfError,
-                        badge = zone
-                    )
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Duration",
-                        value = durationText.first,
-                        unit = durationText.second
-                    )
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Duration",
-                        value = durationText.first,
-                        unit = durationText.second
-                    )
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Calories",
-                        value = workout.caloriesKcal.toString(),
-                        unit = "kcal",
-                        valueColor = CmfPrimary
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Avg Heart Rate",
-                        value = avgHr?.toString() ?: "--",
-                        unit = "bpm",
-                        valueColor = CmfError,
-                        badge = zone
-                    )
-                    MetricCell(
-                        modifier = Modifier.weight(1f),
-                        label = "Max Heart Rate",
-                        value = maxHr?.toString() ?: "--",
-                        unit = "bpm",
-                        valueColor = CmfError
-                    )
-                }
-            }
-
-            if (showDistance && workout.distanceKm >= 1.0f && pace != "--") {
-                val kmCount = workout.distanceKm.toInt().coerceIn(1, 6)
-                val even = formatPaceClock(workout)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            text = "ESTIMATED PACE SPLITS",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.66.sp,
-                            color = CmfOnSurfaceVariant
-                        )
-                        Text(
-                            text = "Avg Pace $even/km",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = CmfPrimary
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        repeat(kmCount) { i ->
-                            val highlight = i == (kmCount / 2).coerceAtLeast(0)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (highlight) CmfPrimaryFixed.copy(alpha = 0.40f) else CmfSurfaceLow.copy(alpha = 0.50f))
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = "km ${i + 1}",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 10.sp,
-                                    color = if (highlight) CmfPrimary else CmfOnSurfaceVariant
-                                )
-                                Text(
-                                    text = even,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = if (highlight) CmfPrimary else CmfOnSurface
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+@Composable
+private fun SessionMetric(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    detail: String = "",
+    valueColor: Color = CmfOnSurface
+) {
+    Column(
+        modifier = modifier.clip(InnerShape).background(CmfSurfaceLow).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 9.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (detail.isNotBlank()) {
+            Text(detail, fontFamily = InterFontFamily, fontSize = 9.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1599,25 +1749,22 @@ private data class DayBar(
 
 private fun weeklyBars(workouts: List<SavedWorkout>): List<DayBar> {
     val zone = ZoneId.systemDefault()
-    val km = FloatArray(7)
-    workouts.forEach {
-        val idx = it.startTime.atZone(zone).dayOfWeek.value - 1
-        km[idx] += it.distanceKm
+    val today = LocalDate.now(zone)
+    val dates = (6 downTo 0).map { today.minusDays(it.toLong()) }
+    val km = dates.map { date ->
+        workouts.filter { it.startTime.atZone(zone).toLocalDate() == date }.sumOf { it.distanceKm.toDouble() }.toFloat()
     }
-    var max = 0.1f
-    km.forEach { if (it > max) max = it }
-    val today = LocalDate.now().dayOfWeek.value - 1
+    val max = km.maxOrNull()?.coerceAtLeast(0.1f) ?: 0.1f
     val peakIdx = km.indices.maxByOrNull { km[it] }
-    val labels = listOf("M", "T", "W", "T", "F", "S", "S")
-    return labels.mapIndexed { i, label ->
+    return dates.mapIndexed { i, date ->
         val value = km[i]
         val isPeak = peakIdx == i && value > 0f
         DayBar(
-            label = label,
+            label = date.dayOfWeek.name.take(1),
             heightFrac = if (value <= 0f) 0.08f else (value / max).coerceIn(0.12f, 1f),
             color = when {
                 isPeak -> CmfPrimaryContainer
-                i == today && value > 0f -> CmfSecondaryContainer.copy(alpha = 0.80f)
+                i == dates.lastIndex && value > 0f -> CmfSecondaryContainer.copy(alpha = 0.80f)
                 value > 0f -> CmfSurfaceHigh
                 else -> CmfSurfaceContainer
             },
@@ -1632,32 +1779,21 @@ private fun averagePace(workouts: List<SavedWorkout>): String {
     val totalSec = workouts.sumOf { if (it.durationSeconds > 0) it.durationSeconds else it.durationMinutes * 60 }
     if (dist < 0.1 || totalSec <= 0) return "--"
     val paceMin = (totalSec / 60.0) / dist
-    if (paceMin > 30.0 || paceMin.isInfinite() || paceMin.isNaN()) return "--"
+    if (paceMin > 1440.0 || paceMin.isInfinite() || paceMin.isNaN()) return "--"
     val m = paceMin.toInt()
     val s = ((paceMin - m) * 60).roundToInt().coerceIn(0, 59)
     return "${m}'${s.toString().padStart(2, '0')}\""
 }
 
 internal fun formatPace(workout: SavedWorkout): String {
-    if (workout.distanceKm < 0.1f) return "--"
+    if (workout.distanceKm < 0.01f) return "--"
     val durationMin = if (workout.durationSeconds > 0) workout.durationSeconds / 60.0f else workout.durationMinutes.toFloat()
     if (durationMin <= 0f) return "--"
     val paceMin = durationMin / workout.distanceKm
-    if (paceMin > 30.0f || paceMin.isInfinite() || paceMin.isNaN()) return "--"
+    if (paceMin > 1440.0f || paceMin.isInfinite() || paceMin.isNaN()) return "--"
     val m = paceMin.toInt()
     val s = ((paceMin - m) * 60).roundToInt().coerceIn(0, 59)
     return "${m}'${s.toString().padStart(2, '0')}\""
-}
-
-private fun formatPaceClock(workout: SavedWorkout): String {
-    if (workout.distanceKm < 0.1f) return "--"
-    val durationMin = if (workout.durationSeconds > 0) workout.durationSeconds / 60.0f else workout.durationMinutes.toFloat()
-    if (durationMin <= 0f) return "--"
-    val paceMin = durationMin / workout.distanceKm
-    if (paceMin > 30.0f || paceMin.isInfinite() || paceMin.isNaN()) return "--"
-    val m = paceMin.toInt()
-    val s = ((paceMin - m) * 60).roundToInt().coerceIn(0, 59)
-    return "%d:%02d".format(m, s)
 }
 
 internal fun formatDurationDisplay(workout: SavedWorkout): Pair<String, String> {
@@ -1683,8 +1819,11 @@ private fun WorkoutHistorySection(
     workouts: List<SavedWorkout>,
     hrSamples: List<HeartRateSample>,
     onWorkoutClick: (SavedWorkout) -> Unit,
+    visibleCount: Int,
+    onShowMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val visibleWorkouts = workouts.take(visibleCount)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1706,7 +1845,7 @@ private fun WorkoutHistorySection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "WORKOUT HISTORY (${workouts.size})",
+                text = "WORKOUT HISTORY (${workouts.size})",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -1718,6 +1857,7 @@ private fun WorkoutHistorySection(
                 Text(
                     text = "${workouts.size} sessions",
                     fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Normal,
                     fontSize = 12.sp,
                     color = CmfPrimary
                 )
@@ -1749,9 +1889,28 @@ private fun WorkoutHistorySection(
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                workouts.forEach { session ->
+                visibleWorkouts.forEach { session ->
                     WorkoutHistoryRow(session, hrSamples, onClick = { onWorkoutClick(session) })
                 }
+            }
+            if (workouts.size > visibleWorkouts.size) {
+                Text(
+                    text = "Show more (${workouts.size - visibleWorkouts.size})",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = CmfPrimary,
+                    modifier = Modifier.fillMaxWidth().clip(PillShape).clickable(onClick = onShowMore).padding(vertical = 10.dp)
+                )
+            } else if (workouts.size > 5) {
+                Text(
+                    text = "Show fewer",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = CmfPrimary,
+                    modifier = Modifier.fillMaxWidth().clip(PillShape).clickable(onClick = onShowMore).padding(vertical = 10.dp)
+                )
             }
         }
     }
@@ -1881,8 +2040,8 @@ private fun WorkoutHistoryRow(
 internal fun sportIconFor(type: String): ImageVector {
     val lower = type.lowercase()
     return when {
-        "run" in lower -> Icons.Outlined.DirectionsRun
-        "bike" in lower || "cycl" in lower -> Icons.Outlined.DirectionsBike
+        "run" in lower -> Icons.AutoMirrored.Outlined.DirectionsRun
+        "bike" in lower || "cycl" in lower -> Icons.AutoMirrored.Outlined.DirectionsBike
         "swim" in lower -> Icons.Outlined.Pool
         else -> Icons.Outlined.FitnessCenter
     }

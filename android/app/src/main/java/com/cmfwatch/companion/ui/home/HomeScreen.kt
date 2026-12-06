@@ -150,6 +150,12 @@ fun HomeScreen(
         summary.workoutsToday.maxByOrNull { it.startTime }
             ?: summary.workoutsAll.maxByOrNull { it.startTime }
     }
+    val watchOnlyFitnessOverview = remember(summary.workoutsAll, summary.watchVitalityDays) {
+        WorkoutAnalytics.buildWatchOnlyFitnessOverview(
+            workouts = summary.workoutsAll,
+            vitalityDays = summary.watchVitalityDays
+        )
+    }
     val remainingKcal = max(0, moveGoal - moveVal)
 
 
@@ -231,12 +237,13 @@ fun HomeScreen(
                 )
             }
 
-            if (summary.fitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
+            if (watchOnlyFitnessOverview != null || summary.workoutsAll.isNotEmpty()) {
                 item {
                     com.cmfwatch.companion.ui.activity.ActiveScoreAndLoadCard(
-                        overview = summary.fitnessOverview,
+                        overview = watchOnlyFitnessOverview,
                         compact = true,
-                        onClick = onActivityClick
+                        onClick = onActivityClick,
+                        watchDataOnly = true
                     )
                 }
             }

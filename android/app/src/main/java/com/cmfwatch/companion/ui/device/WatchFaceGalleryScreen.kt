@@ -23,11 +23,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -59,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.features.FmcCatalog
 import com.cmfwatch.companion.features.FmcFace
+import com.cmfwatch.companion.storage.WatchFaceFavoritesStore
 import com.cmfwatch.companion.ui.components.CmfConfirmPopup
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.CmfPillShape
@@ -77,9 +84,36 @@ import com.cmfwatch.companion.ui.theme.CmfTertiary
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.util.Locale
 
 private enum class FaceSource { COMMUNITY, FILE }
-private enum class FaceSort { NEWEST, POPULAR }
+
+internal enum class FaceSortOrder(val label: String) {
+    MOST_DOWNLOADED("Most downloads"),
+    LEAST_DOWNLOADED("Fewest downloads"),
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    MOST_LIKED("Most liked"),
+    NAME_AZ("Name A-Z")
+}
+
+internal fun sortWatchFaces(faces: List<FmcFace>, order: FaceSortOrder): List<FmcFace> {
+    val byName = compareBy<FmcFace> { it.name.lowercase(Locale.ROOT) }.thenBy { it.id }
+    return when (order) {
+        FaceSortOrder.MOST_DOWNLOADED -> faces.sortedWith(compareByDescending<FmcFace> { it.downloads }.thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id })
+        FaceSortOrder.LEAST_DOWNLOADED -> faces.sortedWith(compareBy<FmcFace> { it.downloads }.thenBy { it.name.lowercase(Locale.ROOT) }.thenBy { it.id })
+        FaceSortOrder.NEWEST -> faces.sortedWith(compareByDescending<FmcFace> { it.createdEpochMillis() ?: Long.MIN_VALUE }.then(byName))
+        FaceSortOrder.OLDEST -> faces.sortedWith(compareBy<FmcFace> { it.createdEpochMillis() ?: Long.MAX_VALUE }.then(byName))
+        FaceSortOrder.MOST_LIKED -> faces.sortedWith(compareByDescending<FmcFace> { it.likes }.then(byName))
+        FaceSortOrder.NAME_AZ -> faces.sortedWith(byName)
+    }
+}
+
+private fun FmcFace.createdEpochMillis(): Long? =
+    created.trim().replaceFirst(" ", "T").takeIf { it.isNotEmpty() }?.let {
+        runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
+    }
 
 private sealed interface GalleryInstall {
     data object Idle : GalleryInstall
@@ -101,8 +135,12 @@ fun WatchFaceGalleryScreen(
 ) {
     val context = LocalContext.current
     val catalog = remember { FmcCatalog.getInstance(context) }
+    val favoritesStore = remember { WatchFaceFavoritesStore.getInstance(context) }
+    val favorites by favoritesStore.favorites.collectAsState()
     var source by rememberSaveable { mutableStateOf(FaceSource.COMMUNITY) }
-    var sort by rememberSaveable { mutableStateOf(FaceSort.NEWEST) }
+    var showingFavorites by rememberSaveable { mutableStateOf(false) }
+    var sortOrder by rememberSaveable { mutableStateOf(FaceSortOrder.MOST_DOWNLOADED) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var shown by rememberSaveable { mutableIntStateOf(PAGE) }
     var reload by remember { mutableIntStateOf(0) }
@@ -125,11 +163,11 @@ fun WatchFaceGalleryScreen(
             .onFailure { error = "Couldn't load the catalogue. Check your internet connection." }
     }
 
-    val visible = remember(faces, query, sort) {
+    val visible = remember(faces, query, showingFavorites, favorites, sortOrder) {
         val q = query.trim().lowercase()
-        (faces ?: emptyList())
-            .filter { q.isEmpty() || it.name.lowercase().contains(q) || it.creator.lowercase().contains(q) }
-            .let { list -> if (sort == FaceSort.POPULAR) list.sortedByDescending { it.downloads + it.likes * 3 } else list }
+        val filtered = (faces ?: emptyList())
+            .filter { (!showingFavorites || it.id in favorites) && (q.isEmpty() || it.name.lowercase().contains(q) || it.creator.lowercase().contains(q)) }
+        sortWatchFaces(filtered, if (showingFavorites) FaceSortOrder.MOST_DOWNLOADED else sortOrder)
     }
 
     CmfDetailScaffold(title = "Watch faces", eyebrow = "Device", backLabel = "Device", onBack = onBack) {
@@ -165,7 +203,47 @@ fun WatchFaceGalleryScreen(
             SearchField(query) { query = it; shown = PAGE }
         }
         item {
-            CmfSegmented(FaceSort.entries, sort, { if (it == FaceSort.NEWEST) "Newest" else "Popular" }, { sort = it; shown = PAGE })
+            CmfSegmented(
+                options = listOf(false, true),
+                selected = showingFavorites,
+                label = { if (it) "Favorites (${favorites.size})" else "All faces" },
+                onSelect = { showingFavorites = it; shown = PAGE }
+            )
+        }
+        if (!showingFavorites) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sort by", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                    Box {
+                        Row(
+                            modifier = Modifier.clip(CmfPillShape).background(CmfSurfaceContainer)
+                                .clickable { showSortMenu = true }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(sortOrder.label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurface)
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            FaceSortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = { Text(order.label, fontFamily = InterFontFamily) },
+                                    onClick = {
+                                        sortOrder = order
+                                        showSortMenu = false
+                                        shown = PAGE
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         when {
@@ -182,14 +260,27 @@ fun WatchFaceGalleryScreen(
                 }
             }
             visible.isEmpty() -> item {
-                Text("No faces match \"$query\".", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(8.dp))
+                Text(
+                    if (showingFavorites && query.isBlank()) "No favourite faces yet. Tap the heart on a face to save it here."
+                    else "No faces match \"$query\".",
+                    fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(8.dp)
+                )
             }
             else -> {
                 val rows = visible.take(shown).chunked(2)
                 rows.forEachIndexed { i, row ->
                     item(key = "row$i-${row.first().id}") {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { face -> FaceTile(face, catalog, Modifier.weight(1f)) { opened = face } }
+                            row.forEach { face ->
+                                FaceTile(
+                                    face = face,
+                                    catalog = catalog,
+                                    modifier = Modifier.weight(1f),
+                                    isFavorite = face.id in favorites,
+                                    onToggleFavorite = { favoritesStore.toggle(face.id) },
+                                    onClick = { opened = face }
+                                )
+                            }
                             if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
@@ -214,14 +305,21 @@ fun WatchFaceGalleryScreen(
     }
 
     opened?.let { face ->
-        FaceSheet(face, catalog, canInstall, onDismiss = { opened = null })
+        FaceSheet(
+            face = face,
+            catalog = catalog,
+            canInstall = canInstall,
+            isFavorite = face.id in favorites,
+            onToggleFavorite = { favoritesStore.toggle(face.id) },
+            onDismiss = { opened = null }
+        )
     }
     if (showFileDialog) {
         WatchFaceManagerDialog(canInstall = canInstall, onDismiss = { showFileDialog = false }, onFlashWatchface = onFlashWatchface)
     }
 }
 
-private const val PAGE = 30
+private const val PAGE = 12
 
 @Composable
 private fun SearchField(value: String, onChange: (String) -> Unit) {
@@ -265,11 +363,21 @@ private fun FacePreview(url: String?, catalog: FmcCatalog, size: Dp? = null, mod
 }
 
 @Composable
-private fun FaceTile(face: FmcFace, catalog: FmcCatalog, modifier: Modifier, onClick: () -> Unit) {
+private fun FaceTile(
+    face: FmcFace,
+    catalog: FmcCatalog,
+    modifier: Modifier,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onClick: () -> Unit
+) {
     Column(modifier.cmfCard().clickable(onClick = onClick).padding(12.dp)) {
         FacePreview(face.previewUrl, catalog)
         Spacer(Modifier.height(10.dp))
-        Text(face.name, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(face.name, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            FavoriteButton(isFavorite, onToggleFavorite)
+        }
         Text(
             listOfNotNull(face.creator.ifBlank { null }, if (face.downloads > 0) "${face.downloads} installs" else null).joinToString(" · "),
             fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -283,6 +391,8 @@ private fun FaceSheet(
     face: FmcFace,
     catalog: FmcCatalog,
     canInstall: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -312,7 +422,11 @@ private fun FaceSheet(
         ) {
             FacePreview(face.previewUrl, catalog, size = 180.dp)
             Spacer(Modifier.height(14.dp))
-            Text(face.name, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = CmfOnSurface, textAlign = TextAlign.Center)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(48.dp))
+                Text(face.name, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = CmfOnSurface, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                FavoriteButton(isFavorite, onToggleFavorite)
+            }
             if (face.creator.isNotBlank()) Text("by ${face.creator}", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
             if (face.description.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -408,6 +522,17 @@ private fun FaceSheet(
                 }.padding(10.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun FavoriteButton(isFavorite: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+            contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+            tint = if (isFavorite) CmfError else CmfOnSurfaceVariant
+        )
     }
 }
 

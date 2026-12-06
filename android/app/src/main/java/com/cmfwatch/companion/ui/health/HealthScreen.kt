@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
+import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.storage.SavedWorkout
@@ -63,6 +64,7 @@ import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.ui.activity.GoalSettingsDialog
 import com.cmfwatch.companion.ui.activity.formatSleepGoalLabel
 import com.cmfwatch.companion.ui.activity.saveGoalsAndSync
+import com.cmfwatch.companion.ui.activity.ActiveScoreAndLoadCard
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfPulseDot
 import com.cmfwatch.companion.ui.components.cmfCard
@@ -118,6 +120,7 @@ fun HealthScreen(
     onSleepClick: () -> Unit = {},
     onWomensHealthClick: () -> Unit = {},
     onAvatarClick: () -> Unit = {},
+    onTrainingLoadClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -152,6 +155,9 @@ fun HealthScreen(
     }
     val spo2 = summary.latestSpO2
     val connected = summary.connectionState.isCmfConnected()
+    val watchFitnessOverview = remember(summary.workoutsAll, summary.watchVitalityDays, today) {
+        WorkoutAnalytics.buildWatchOnlyFitnessOverview(summary.workoutsAll, summary.watchVitalityDays, zone = zone)
+    }
 
     Column(
         modifier = modifier
@@ -204,7 +210,7 @@ fun HealthScreen(
                         Row(
                             modifier = Modifier
                                 .clip(PillShape)
-                                .background(CmfSurfaceLow)
+                                .background(CmfPrimaryContainer.copy(alpha = 0.16f))
                                 .clickable { showGoalDialog = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -221,7 +227,7 @@ fun HealthScreen(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
-                                color = CmfOnSurface
+                                color = CmfPrimary
                             )
                         }
                         Row(
@@ -265,6 +271,15 @@ fun HealthScreen(
                     bars = bars,
                     workouts = summary.workoutsToday,
                     onClick = onHeartRateClick
+                )
+            }
+
+            item {
+                ActiveScoreAndLoadCard(
+                    overview = watchFitnessOverview,
+                    compact = true,
+                    watchDataOnly = true,
+                    onClick = onTrainingLoadClick
                 )
             }
 

@@ -2,8 +2,10 @@ package com.cmfwatch.companion.ui.sleep
 
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -696,6 +702,7 @@ private fun SleepingHeartRateCard(night: SleepSession, summary: SleepAnalytics.N
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun TrendCard(
     window: List<SleepSession>,
     trend: SleepAnalytics.Trend,
@@ -718,7 +725,7 @@ private fun TrendCard(
             CardEyebrow(if (trend.nights > 1) "LAST ${trend.nights} NIGHTS" else "TREND")
             if (trend.nights > 1) {
                 Text(
-                    text = "Tap a night",
+                    text = "Tap or hold a night",
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant
@@ -750,7 +757,14 @@ private fun TrendCard(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectNight(n) },
+                        .combinedClickable(
+                            onClick = { onSelectNight(n) },
+                            onLongClick = { onSelectNight(n) }
+                        )
+                        .semantics {
+                            contentDescription = "${n.endTime.atZone(zone).format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))}, ${formatMinutes(n.totalSleepMinutes)} asleep"
+                            role = Role.Button
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Bottom
                 ) {
@@ -772,6 +786,15 @@ private fun TrendCard(
                 }
             }
         }
+
+        Text(
+            text = "${selectedNight.endTime.atZone(zone).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))} · ${formatMinutes(selectedNight.totalSleepMinutes)} asleep",
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            color = CmfOnSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatTile(label = "Average", value = formatMinutes(trend.avgAsleepMinutes))

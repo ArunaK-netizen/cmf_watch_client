@@ -146,6 +146,7 @@ fun VitalDetailScreen(
     var period by rememberSaveable { mutableStateOf(Period.DAY) }
     var offset by rememberSaveable(period) { mutableIntStateOf(0) }
     var selected by remember(period, offset) { mutableStateOf<Int?>(null) }
+    var showAllReadings by rememberSaveable(period, offset, selected) { mutableStateOf(false) }
     val window = remember(period, offset, is24h) { Window.of(period, offset, zone, is24h = is24h) }
 
     val all: List<Reading> = remember(vital, summary.hrSamplesAll, summary.spo2All, summary.stressAll) {
@@ -261,31 +262,6 @@ fun VitalDetailScreen(
                 }
             }
 
-            // Readings, newest first
-            item { CmfSectionLabel("Readings") }
-            item {
-                val shown = focus.sortedByDescending { it.time }.take(MAX_READINGS)
-                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
-                    shown.forEachIndexed { i, r ->
-                        if (i > 0) Divider()
-                        val z = r.time.atZone(zone)
-                        val whenText = if (window.period == Period.DAY) z.format(timeFmt) else "${z.format(dayFmt)}, ${z.format(timeFmt)}"
-                        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(whenText, fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.weight(1f))
-                            if (r.note != null) {
-                                Text(r.note, fontFamily = InterFontFamily, fontSize = 12.sp, color = vital.color,
-                                    modifier = Modifier.clip(CmfPillShape).background(vital.color.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp))
-                                Spacer(Modifier.width(10.dp))
-                            }
-                            Text("${r.value}${unitSuffix(vital)}", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
-                        }
-                    }
-                    if (focus.size > MAX_READINGS) {
-                        Divider()
-                        Text("Showing the newest $MAX_READINGS of ${focus.size}", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp))
-                    }
-                }
-            }
         }
 
         // Goals, alerts & monitoring right on this vital's screen
@@ -340,6 +316,45 @@ fun VitalDetailScreen(
                             checked = watchSettings.stressMonitoring ?: false,
                             onChange = { controller.setStressMonitoring(it, sendToast) }
                         )
+                    }
+                }
+            }
+        }
+
+        // Keep the reading history useful without pushing the primary settings far down the screen.
+        if (focus.isNotEmpty()) {
+            item { CmfSectionLabel("Readings") }
+            item {
+                val sorted = focus.sortedByDescending { it.time }
+                val shown = sorted.take(if (showAllReadings) MAX_READINGS else PREVIEW_READINGS)
+                Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                    shown.forEachIndexed { i, r ->
+                        if (i > 0) Divider()
+                        val z = r.time.atZone(zone)
+                        val whenText = if (window.period == Period.DAY) z.format(timeFmt) else "${z.format(dayFmt)}, ${z.format(timeFmt)}"
+                        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(whenText, fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.weight(1f))
+                            if (r.note != null) {
+                                Text(r.note, fontFamily = InterFontFamily, fontSize = 12.sp, color = vital.color,
+                                    modifier = Modifier.clip(CmfPillShape).background(vital.color.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 2.dp))
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text("${r.value}${unitSuffix(vital)}", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
+                        }
+                    }
+                    if (sorted.size > PREVIEW_READINGS) {
+                        Divider()
+                        Text(
+                            text = if (showAllReadings) "Show fewer readings" else "Show all readings (${minOf(sorted.size, MAX_READINGS)})",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = CmfPrimary,
+                            modifier = Modifier.fillMaxWidth().clickable { showAllReadings = !showAllReadings }.padding(vertical = 12.dp)
+                        )
+                    }
+                    if (sorted.size > MAX_READINGS && showAllReadings) {
+                        Text("Showing the newest $MAX_READINGS of ${sorted.size}", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
                     }
                 }
             }
@@ -457,6 +472,7 @@ private fun VitalSettingToggleRow(title: String, checked: Boolean, onChange: (Bo
 }
 
 private const val MAX_READINGS = 30
+private const val PREVIEW_READINGS = 8
 
 private fun rangeText(r: List<Reading>): String {
     val lo = r.minOf { it.value }
@@ -503,7 +519,7 @@ private fun Divider() {
 
 /** Min–max capsule per slot with a value axis; tap a slot to select it. */
 @Composable
-private fun RangeBars(
+internal fun RangeBars(
     buckets: List<Pair<Float, Float>?>,
     labels: List<String?>,
     color: Color,

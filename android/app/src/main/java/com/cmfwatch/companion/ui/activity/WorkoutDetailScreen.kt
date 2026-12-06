@@ -1,8 +1,9 @@
 package com.cmfwatch.companion.ui.activity
 
 import android.text.format.DateFormat
-import com.cmfwatch.companion.ui.export.ReportPdfExporter
+import com.cmfwatch.companion.ui.export.WorkoutShareImageRenderer
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,17 +22,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Watch
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,15 +52,21 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.cmfwatch.companion.domain.algorithms.HrZone
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
+import com.cmfwatch.companion.domain.algorithms.HrZone
 import com.cmfwatch.companion.domain.algorithms.WorkoutPhysiology
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
@@ -64,6 +81,7 @@ import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
 import com.cmfwatch.companion.ui.theme.CmfOutlineVariant
 import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryFixed
+import com.cmfwatch.companion.ui.theme.CmfSecondary
 import com.cmfwatch.companion.ui.theme.CmfSurfaceContainer
 import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
 import com.cmfwatch.companion.ui.theme.CmfTertiary
@@ -93,11 +111,11 @@ fun WorkoutDetailScreen(
         else CmfSport.fromName(workout.type)
     }
     val tracksDistance = if (sport != CmfSport.UNKNOWN) sport.tracksDistance else workout.distanceKm >= 0.05f
+    val hrSamples = remember(workout, summary.hrSamplesAll) {
+        WorkoutAnalytics.samplesForWorkout(workout, summary.hrSamplesAll)
+    }
     val resolvedHr = remember(workout, summary.hrSamplesAll) {
         WorkoutAnalytics.resolveHr(workout, summary.hrSamplesAll)
-    }
-    val physiology = remember(workout, summary.hrSamplesAll, summary.restingHeartRate) {
-        WorkoutAnalytics.analyzePhysiology(workout, summary.hrSamplesAll, summary.restingHeartRate)
     }
     val gpsTrack = remember(workout, summary.gpsPointsAll) {
         WorkoutAnalytics.gpsForWorkout(workout, summary.gpsPointsAll)
@@ -114,6 +132,22 @@ fun WorkoutDetailScreen(
     val startLocal = remember(workout, zone) { workout.startTime.atZone(zone) }
     val endLocal = remember(endTime, zone) { endTime.atZone(zone) }
     val dateTimeHeader = "${startLocal.format(dateFmt)} · ${startLocal.format(timeFmt)} – ${endLocal.format(timeFmt)}"
+    val averageSpeedKmh = remember(workout.watchAvgSpeedKmh, workout.distanceKm, durSec) {
+        workout.watchAvgSpeedKmh?.takeIf { it > 0f }?.toDouble()
+            ?: if (workout.distanceKm > 0f && durSec > 0L) workout.distanceKm * 3600.0 / durSec else null
+    }
+    val averagePaceSecPerKm = remember(workout.avgPaceSec, workout.watchAvgSpeedKmh, workout.distanceKm, durSec) {
+        workout.avgPaceSec.takeIf { it > 0 }?.toDouble()
+            ?: workout.watchAvgSpeedKmh?.takeIf { it > 0f }?.let { (3600.0 / it) }
+            ?: if (workout.distanceKm > 0f && durSec > 0L) durSec.toDouble() / workout.distanceKm.toDouble() else null
+    }
+    val fastestGpsPaceSecPerKm = remember(gpsTrack) { fastestGpsPaceSecPerKm(gpsTrack) }
+    val dailyActiveScore = remember(summary.watchVitalityDays, startLocal) {
+        summary.watchVitalityDays.firstOrNull { it.date == startLocal.toLocalDate() }?.totalScore
+    }
+    val physiology = remember(workout, hrSamples) {
+        WorkoutAnalytics.analyzePhysiology(workout, hrSamples)
+    }
 
     val durationPair = remember(workout) { formatDurationDisplay(workout) }
     val durationValue = if (durationPair.second.isNotBlank()) "${durationPair.first} ${durationPair.second}" else durationPair.first
@@ -131,7 +165,7 @@ fun WorkoutDetailScreen(
                     .clip(CircleShape)
                     .background(CmfSurfaceContainer)
                     .clickable {
-                        ReportPdfExporter.shareWorkoutPdf(context, workout, summary)
+                        WorkoutShareImageRenderer.shareWorkoutImage(context, workout, summary)
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -202,30 +236,35 @@ fun WorkoutDetailScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DetailMetricTile(
-                        icon = Icons.Outlined.Schedule,
-                        tint = CmfPrimary,
-                        label = "Duration",
-                        value = durationValue,
-                        modifier = Modifier.weight(1f)
-                    )
-                    DetailMetricTile(
-                        icon = Icons.Outlined.LocalFireDepartment,
-                        tint = Color(0xFFFF6D00),
-                        label = "Calories",
-                        value = "${workout.caloriesKcal} kcal",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Text(
+                    text = "DURATION",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                Text(
+                    text = durationValue,
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 38.sp,
+                    color = CmfOnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    DetailMetricTile(
+                        icon = Icons.Outlined.LocalFireDepartment,
+                        tint = Color(0xFFFF6D00),
+                        label = "Calories",
+                        value = workout.caloriesKcal.takeIf { it > 0 }?.let { "$it kcal" } ?: "--",
+                        modifier = Modifier.weight(1f)
+                    )
                     DetailMetricTile(
                         icon = Icons.Filled.Favorite,
                         tint = CmfError,
@@ -233,21 +272,20 @@ fun WorkoutDetailScreen(
                         value = resolvedHr.avgHr?.let { "$it bpm" } ?: "--",
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     DetailMetricTile(
                         icon = Icons.Filled.Favorite,
                         tint = CmfError.copy(alpha = 0.8f),
                         label = "Max Heart Rate",
                         value = resolvedHr.maxHr?.let { "$it bpm" } ?: "--",
-                        modifier = Modifier.weight(1f)
+                        modifier = if (tracksDistance) Modifier.weight(1f) else Modifier.fillMaxWidth()
                     )
-                }
-
-                if (tracksDistance) {
-                    val pace = formatPace(workout)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    if (tracksDistance) {
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
@@ -257,30 +295,69 @@ fun WorkoutDetailScreen(
                             } else "--",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+                Text(
+                    "Heart-rate summary fields are watch-reported; missing values are calculated only from recorded watch readings.",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.sp,
+                    color = CmfOnSurfaceVariant
+                )
+                if (tracksDistance) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         DetailMetricTile(
-                            icon = Icons.Outlined.Speed,
-                            tint = CmfTertiary,
+                            icon = Icons.Outlined.Straighten,
+                            tint = CmfPrimary,
+                            label = "Avg Speed",
+                            value = averageSpeedKmh?.let { String.format(Locale.US, "%.2f km/h", it) } ?: "--",
+                            modifier = Modifier.weight(1f)
+                        )
+                        DetailMetricTile(
+                            icon = Icons.Outlined.Straighten,
+                            tint = CmfPrimary,
                             label = "Avg Pace",
-                            value = if (pace != "--") "$pace /km" else "--",
+                            value = averagePaceSecPerKm?.let(::formatPace) ?: "--",
+                            modifier = Modifier.weight(1f)
+                        )
+                        DetailMetricTile(
+                            icon = Icons.Outlined.Straighten,
+                            tint = CmfPrimary,
+                            label = "Max Pace",
+                            value = fastestGpsPaceSecPerKm?.let(::formatPace) ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Text(
+                        if (workout.watchAvgSpeedKmh != null || workout.avgPaceSec > 0) {
+                            "Average speed and pace come from watch summary telemetry when present; max pace is calculated from recorded GPS points."
+                        } else {
+                            "Average pace and speed use watch-reported distance and duration; max pace is calculated from recorded GPS points."
+                        },
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        color = CmfOnSurfaceVariant
+                    )
                 }
             }
         }
 
-        // Heart rate zones + timeline chart
         item {
-            HrZonesCard(
-                durSec = durSec.toInt().coerceAtLeast(1),
-                physiology = physiology,
-                restingHr = summary.restingHeartRate
+            WorkoutHeartRateCard(
+                samples = hrSamples
             )
         }
 
-        // Training Load, Recovery Time, Active Score
+        if (physiology != null) {
+            item {
+                WorkoutZoneCard(physiology = physiology)
+            }
+        }
+
         item {
-            TrainingEffectCard(physiology = physiology)
+            WatchWorkoutDataCard(workout = workout, dailyActiveScore = dailyActiveScore)
         }
 
         // Watch GPS route path when 0xFFFF/0xA05A track coordinates exist (or note when GPS flagged)
@@ -292,11 +369,117 @@ fun WorkoutDetailScreen(
     }
 }
 
+private fun formatPace(secondsPerKm: Double): String {
+    val seconds = secondsPerKm.toInt().coerceAtLeast(0)
+    return "%d:%02d /km".format(seconds / 60, seconds % 60)
+}
+
+private fun fastestGpsPaceSecPerKm(points: List<WorkoutGpsPoint>): Double? {
+    return points.zipWithNext().mapNotNull { (start, end) ->
+        val seconds = Duration.between(start.timestamp, end.timestamp).seconds
+        if (seconds !in 2..120) return@mapNotNull null
+        val distanceMeters = distanceBetweenMeters(
+            start.latitude,
+            start.longitude,
+            end.latitude,
+            end.longitude
+        )
+        if (distanceMeters < 3.0) return@mapNotNull null
+        val speedMetersPerSecond = distanceMeters / seconds
+        if (speedMetersPerSecond > 40.0) return@mapNotNull null
+        1000.0 / speedMetersPerSecond
+    }.minOrNull()
+}
+
+private fun distanceBetweenMeters(
+    latitude1: Double,
+    longitude1: Double,
+    latitude2: Double,
+    longitude2: Double
+): Double {
+    val earthRadiusMeters = 6_371_000.0
+    val latDelta = Math.toRadians(latitude2 - latitude1)
+    val lonDelta = Math.toRadians(longitude2 - longitude1)
+    val a = kotlin.math.sin(latDelta / 2).let { it * it } +
+        kotlin.math.cos(Math.toRadians(latitude1)) *
+        kotlin.math.cos(Math.toRadians(latitude2)) *
+        kotlin.math.sin(lonDelta / 2).let { it * it }
+    return earthRadiusMeters * 2 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
+}
+
 @Composable
 private fun GpsRouteCard(
     points: List<WorkoutGpsPoint>,
     hasGpsFlag: Boolean
 ) {
+    val context = LocalContext.current
+    var zoomDelta by remember(points) { mutableIntStateOf(0) }
+    var expanded by remember { mutableStateOf(false) }
+
+    var mapRender by remember(points, zoomDelta) { mutableStateOf<StreetMapRenderResult?>(null) }
+    LaunchedEffect(points, zoomDelta) {
+        if (points.size >= 2) {
+            mapRender = withContext(Dispatchers.IO) {
+                StreetMapRenderer.renderStreetMapBitmap(
+                    context = context,
+                    points = points,
+                    widthPx = 960,
+                    heightPx = 560,
+                    zoomDelta = zoomDelta
+                )
+            }
+        }
+    }
+
+    if (expanded && points.size >= 2) {
+        var fullRender by remember(points, zoomDelta) { mutableStateOf(mapRender) }
+        LaunchedEffect(points, zoomDelta) {
+            fullRender = withContext(Dispatchers.IO) {
+                StreetMapRenderer.renderStreetMapBitmap(
+                    context = context,
+                    points = points,
+                    widthPx = 1280,
+                    heightPx = 1280,
+                    zoomDelta = zoomDelta
+                )
+            }
+        }
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .padding(16.dp)
+            ) {
+                fullRender?.let { rendered ->
+                    Image(
+                        bitmap = rendered.bitmap.asImageBitmap(),
+                        contentDescription = "Full street route map",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(20.dp))
+                    )
+                } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CmfPrimary)
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MapControlPill(Icons.Outlined.Remove, "Zoom out", enabled = zoomDelta > -3) { zoomDelta-- }
+                    MapControlPill(Icons.Outlined.Add, "Zoom in", enabled = zoomDelta < 3) { zoomDelta++ }
+                    MapControlPill(Icons.Outlined.Close, "Close") { expanded = false }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -312,7 +495,7 @@ private fun GpsRouteCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = CmfPrimary, modifier = Modifier.size(16.dp))
                 Text(
-                    text = "GPS ROUTE",
+                    text = "STREET ROUTE MAP",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -331,49 +514,46 @@ private fun GpsRouteCard(
         }
 
         if (points.size >= 2) {
-            Canvas(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(224.dp)
                     .clip(DetailTileShape)
                     .background(CmfSurfaceLow)
-                    .padding(16.dp)
+                    .clickable { expanded = true }
             ) {
-                val meanLatRad = Math.toRadians(points.map { it.latitude }.average())
-                val lonScale = kotlin.math.cos(meanLatRad).coerceAtLeast(0.2)
-                val xs = points.map { it.longitude * lonScale }
-                val ys = points.map { it.latitude }
-                val minX = xs.min()
-                val maxX = xs.max()
-                val minY = ys.min()
-                val maxY = ys.max()
-                val spanX = (maxX - minX).coerceAtLeast(1e-6)
-                val spanY = (maxY - minY).coerceAtLeast(1e-6)
-                val scale = minOf(size.width / spanX.toFloat(), size.height / spanY.toFloat())
-                val offsetX = (size.width - spanX.toFloat() * scale) / 2f
-                val offsetY = (size.height - spanY.toFloat() * scale) / 2f
-
-                val coords = points.indices.map { idx ->
-                    val px = offsetX + ((xs[idx] - minX).toFloat() * scale)
-                    val py = size.height - (offsetY + ((ys[idx] - minY).toFloat() * scale))
-                    Offset(px, py)
+                val rendered = mapRender
+                if (rendered != null) {
+                    Image(
+                        bitmap = rendered.bitmap.asImageBitmap(),
+                        contentDescription = "Workout street map route",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            color = CmfPrimary,
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.5.dp
+                        )
+                    }
                 }
-                val path = Path().apply {
-                    moveTo(coords.first().x, coords.first().y)
-                    for (i in 1 until coords.size) lineTo(coords[i].x, coords[i].y)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MapControlPill(Icons.Outlined.Remove, "Zoom out", enabled = zoomDelta > -3) { zoomDelta-- }
+                    MapControlPill(Icons.Outlined.Add, "Zoom in", enabled = zoomDelta < 3) { zoomDelta++ }
+                    MapControlPill(Icons.Outlined.OpenInFull, "Expand street map") { expanded = true }
                 }
-                drawPath(
-                    path = path,
-                    color = CmfPrimary,
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawCircle(Color(0xFF2E7D32), radius = 5.dp.toPx(), center = coords.first())
-                drawCircle(CmfError, radius = 5.dp.toPx(), center = coords.last())
             }
             val start = points.first()
             val end = points.last()
             Text(
-                text = "Start %.4f, %.4f → End %.4f, %.4f".format(
+                text = "Start %.4f, %.4f → End %.4f, %.4f  ·  Tap map to expand".format(
                     Locale.US, start.latitude, start.longitude, end.latitude, end.longitude
                 ),
                 fontFamily = InterFontFamily,
@@ -389,6 +569,30 @@ private fun GpsRouteCard(
                 lineHeight = 16.sp
             )
         }
+    }
+}
+
+@Composable
+private fun MapControlPill(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = if (enabled) 0.9f else 0.45f))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color(0xFF1F242B).copy(alpha = if (enabled) 1f else 0.4f),
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
@@ -430,10 +634,8 @@ private fun DetailMetricTile(
 }
 
 @Composable
-private fun HrZonesCard(
-    durSec: Int,
-    physiology: WorkoutPhysiology?,
-    restingHr: Int?
+private fun WorkoutHeartRateCard(
+    samples: List<HeartRateSample>
 ) {
     Column(
         modifier = Modifier
@@ -448,16 +650,16 @@ private fun HrZonesCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "HEART RATE ZONES",
+                text = "WATCH HEART-RATE READINGS",
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
                 letterSpacing = 0.66.sp,
                 color = CmfOnSurfaceVariant
             )
-            if (physiology != null && physiology.samplesInWorkout.isNotEmpty()) {
+            if (samples.isNotEmpty()) {
                 Text(
-                    text = "${physiology.samplesInWorkout.size} HR readings",
+                    text = "${samples.size} readings",
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant
@@ -465,92 +667,15 @@ private fun HrZonesCard(
             }
         }
 
-        if (physiology != null && physiology.samplesInWorkout.size >= 2) {
-            WorkoutHrTraceChart(samples = physiology.samplesInWorkout)
+        if (samples.size >= 2) WorkoutHrTraceChart(samples = samples)
+        if (samples.isEmpty()) {
+            Text(
+                text = "No continuous heart-rate readings were received from the watch for this session.",
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                color = CmfOnSurfaceVariant
+            )
         }
-
-        val totalTracked = physiology?.zoneSeconds?.values?.filterNotNull()?.sum()?.coerceAtLeast(durSec) ?: durSec
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            HrZone.entries.forEach { zone ->
-                val sec = physiology?.zoneSeconds?.get(zone)
-                val fraction = if (sec != null && totalTracked > 0) {
-                    (sec.toFloat() / totalTracked.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                val color = zoneColor(zone)
-
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = zone.label,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 13.sp,
-                                color = CmfOnSurface
-                            )
-                        }
-                        Text(
-                            text = sec?.let { WorkoutAnalytics.formatZoneDuration(it) } ?: "--:--",
-                            fontFamily = HeadlineFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = if (sec != null && sec > 0) CmfOnSurface else CmfOnSurfaceVariant
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(CmfSurfaceContainer)
-                    ) {
-                        if (fraction > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(fraction.coerceAtLeast(0.02f))
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(50))
-                                    .background(color)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        val note = when {
-            physiology == null ->
-                "No continuous HR samples were recorded during this workout window, so HR zones cannot be computed."
-            physiology.warmupFromWatch && physiology.samplesInWorkout.isEmpty() ->
-                "Warmup read directly from Watch Pro 2 0x0057 summary; other zones require continuous workout HR readings."
-            physiology.warmupFromWatch -> {
-                val restLabel = restingHr?.let { " · Resting HR ${it} bpm" } ?: ""
-                "Warmup from Watch Pro 2 summary; other zones computed from ${physiology.samplesInWorkout.size} HR readings$restLabel."
-            }
-            else -> {
-                val restLabel = restingHr?.let { " · Resting HR ${it} bpm" } ?: ""
-                "Computed on-device from ${physiology.samplesInWorkout.size} watch HR samples$restLabel."
-            }
-        }
-        Text(
-            text = note,
-            fontFamily = InterFontFamily,
-            fontSize = 11.sp,
-            color = CmfOnSurfaceVariant,
-            lineHeight = 15.sp
-        )
     }
 }
 
@@ -576,7 +701,7 @@ private fun WorkoutHrTraceChart(samples: List<HeartRateSample>) {
                 color = CmfOnSurface
             )
             Text(
-                text = "${samples.minOf { it.bpm }}–${samples.maxOf { it.bpm }} bpm",
+                text = "Watch data",
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 11.sp,
@@ -636,7 +761,47 @@ private fun WorkoutHrTraceChart(samples: List<HeartRateSample>) {
 }
 
 @Composable
-private fun TrainingEffectCard(physiology: WorkoutPhysiology?) {
+private fun WorkoutZoneCard(physiology: WorkoutPhysiology) {
+    Column(
+        modifier = Modifier.fillMaxWidth().cmfCard().padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "HEART-RATE ZONES",
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            letterSpacing = 0.66.sp,
+            color = CmfOnSurfaceVariant
+        )
+        Text(
+            if (physiology.zonesFromWatch) {
+                "Heart-rate zone durations reported directly by your watch."
+            } else {
+                "Zone times are calculated from recorded watch heart-rate readings; Warmup uses the watch summary when available."
+            },
+            fontFamily = InterFontFamily,
+            fontSize = 11.sp,
+            color = CmfOnSurfaceVariant
+        )
+        HrZone.entries.forEach { zone ->
+            val seconds = physiology.zoneSeconds[zone] ?: return@forEach
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(zone.label, fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface)
+                Text(
+                    WorkoutAnalytics.formatZoneDuration(seconds),
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = CmfOnSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchWorkoutDataCard(workout: SavedWorkout, dailyActiveScore: Int?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -645,9 +810,9 @@ private fun TrainingEffectCard(physiology: WorkoutPhysiology?) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Outlined.Bolt, contentDescription = null, tint = CmfPrimary, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.FitnessCenter, contentDescription = null, tint = CmfPrimary, modifier = Modifier.size(16.dp))
             Text(
-                text = "TRAINING IMPACT",
+                text = "WATCH-REPORTED WORKOUT DATA",
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
@@ -660,63 +825,67 @@ private fun TrainingEffectCard(physiology: WorkoutPhysiology?) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ImpactStatBox(
+            DetailMetricTile(
+                icon = Icons.Outlined.FitnessCenter,
+                tint = CmfPrimary,
                 label = "Training Load",
-                value = physiology?.trainingLoad?.toString() ?: "--",
+                value = workout.watchTrainingLoad?.toString() ?: "--",
                 modifier = Modifier.weight(1f)
             )
-            ImpactStatBox(
-                label = "Recovery Time",
-                value = physiology?.recoveryHours?.let { String.format(Locale.US, "%.1f hr", it) } ?: "--",
-                modifier = Modifier.weight(1f)
-            )
-            ImpactStatBox(
-                label = "Active Score",
-                value = physiology?.activeScore?.let { "+$it" } ?: "--",
-                highlight = (physiology?.activeScore ?: 0) > 0,
+            DetailMetricTile(
+                icon = Icons.Outlined.Watch,
+                tint = CmfTertiary,
+                label = "Warmup",
+                value = workout.watchWarmupMinutes?.let { "$it min" } ?: "--",
                 modifier = Modifier.weight(1f)
             )
         }
-    }
-}
-
-@Composable
-private fun ImpactStatBox(
-    label: String,
-    value: String,
-    highlight: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(DetailTileShape)
-            .background(CmfSurfaceLow)
-            .padding(horizontal = 12.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            DetailMetricTile(
+                icon = Icons.Outlined.FitnessCenter,
+                tint = CmfPrimary,
+                label = "Daily Active Score",
+                value = dailyActiveScore?.toString() ?: "--",
+                modifier = Modifier.weight(1f)
+            )
+            DetailMetricTile(
+                icon = Icons.Outlined.Watch,
+                tint = CmfTertiary,
+                label = "Recovery time",
+                value = workout.watchRecoveryMinutes?.let { String.format(Locale.US, "%.1f h", it / 60.0) }
+                    ?: "Not reported",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (workout.watchAerobicEffect != null || workout.watchAnaerobicEffect != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DetailMetricTile(
+                    icon = Icons.Outlined.FitnessCenter,
+                    tint = CmfPrimary,
+                    label = "Aerobic TE",
+                    value = workout.watchAerobicEffect?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
+                    modifier = Modifier.weight(1f)
+                )
+                DetailMetricTile(
+                    icon = Icons.Outlined.FitnessCenter,
+                    tint = CmfTertiary,
+                    label = "Anaerobic TE",
+                    value = workout.watchAnaerobicEffect?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
         Text(
-            text = label,
+            "Active Score reflects the watch's daily Vitality reading for the workout date; Recovery time, Aerobic/Anaerobic TE, and Training Load come from the watch workout summary when present.",
             fontFamily = InterFontFamily,
-            fontWeight = FontWeight.Medium,
             fontSize = 11.sp,
-            color = CmfOnSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            fontFamily = HeadlineFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
-            color = if (highlight) CmfPrimary else CmfOnSurface
+            color = CmfOnSurfaceVariant
         )
     }
-}
-
-private fun zoneColor(zone: HrZone): Color = when (zone) {
-    HrZone.LIMIT -> Color(0xFFD93025)
-    HrZone.ANAEROBIC -> Color(0xFFF57C00)
-    HrZone.AEROBIC -> Color(0xFFF9A825)
-    HrZone.FAT_BURNING -> Color(0xFF43A047)
-    HrZone.WARMUP -> Color(0xFF00897B)
 }

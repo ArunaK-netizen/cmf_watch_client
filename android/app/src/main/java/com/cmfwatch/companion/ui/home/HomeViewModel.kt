@@ -37,6 +37,13 @@ import kotlin.math.roundToInt
  */
 private const val REFRESH_DEBOUNCE_MS = 400L
 
+private data class WorkoutRefreshResult(
+    val workouts: List<com.cmfwatch.companion.storage.SavedWorkout>,
+    val gpsPoints: List<com.cmfwatch.companion.domain.models.WorkoutGpsPoint>,
+    val vitalityDays: List<com.cmfwatch.companion.ble.TelemetryDecoders.WatchVitalityReading>,
+    val fitnessOverview: com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview?
+)
+
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application
@@ -315,25 +322,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshWorkouts() {
-        val (all, gps, overview) = withContext(Dispatchers.Default) {
+        val refreshed = withContext(Dispatchers.Default) {
             val w = store.getSavedWorkouts()
             val g = store.getGpsPoints()
-            val hr = store.getHeartRateSamples()
             val vitality = store.getVitalityDays()
-            val ov = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.buildFitnessOverview(
+            val ov = com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics.buildWatchOnlyFitnessOverview(
                 workouts = w,
-                hrSamples = hr,
-                restingHeartRate = _uiState.value.restingHeartRate,
                 vitalityDays = vitality
             )
-            Triple(w, g, ov)
+            WorkoutRefreshResult(w, g, vitality, ov)
         }
         _uiState.update {
             it.copy(
-                workoutsAll = all,
-                workoutsToday = all.filter { w -> w.startTime.isToday() },
-                gpsPointsAll = gps,
-                fitnessOverview = overview
+                workoutsAll = refreshed.workouts,
+                workoutsToday = refreshed.workouts.filter { w -> w.startTime.isToday() },
+                gpsPointsAll = refreshed.gpsPoints,
+                watchVitalityDays = refreshed.vitalityDays,
+                fitnessOverview = refreshed.fitnessOverview
             )
         }
     }

@@ -42,10 +42,22 @@ data class SavedWorkout(
     /** Raw sport code from the watch (-1 when unknown, e.g. records saved by older builds). */
     val sportCode: Int = -1,
     val hasGps: Boolean = false,
-    /** Watch-reported Training Load from 54-byte 0x0057 offset 32..33, null when absent. */
+    /** Watch-reported Training Load from 54-byte 0x0057 (32..33) / 0x0160 (18..19), null when absent. */
     val watchTrainingLoad: Int? = null,
-    /** Watch-reported Warmup zone minutes from 54-byte 0x0057 offset 40..41, null when absent. */
-    val watchWarmupMinutes: Int? = null
+    /** Watch-reported Warmup zone minutes from 54-byte 0x0057 (40..41) / 0x0160 (26..27), null when absent. */
+    val watchWarmupMinutes: Int? = null,
+    /** Watch-reported average speed in km/h (0.001 km/h raw units), e.g. 0x0057 bytes 10..11 for cycling. */
+    val watchAvgSpeedKmh: Float? = null,
+    /** Watch-reported step count during running/walking/hiking workouts, null when absent. */
+    val watchSteps: Int? = null,
+    /** Watch-reported Aerobic Training Effect (0.0..5.0), null when absent. */
+    val watchAerobicEffect: Float? = null,
+    /** Watch-reported Anaerobic Training Effect (0.0..5.0), null when absent. */
+    val watchAnaerobicEffect: Float? = null,
+    /** Watch-reported recovery time in minutes (display hours = min / 60f), null when absent. */
+    val watchRecoveryMinutes: Int? = null,
+    /** Watch-reported 5 HR zone durations in minutes: [Warmup, FatBurn, Aerobic, Anaerobic, Limit]. */
+    val watchHrZoneMinutes: List<Int> = emptyList()
 )
 
 /**
@@ -225,7 +237,10 @@ class LocalTelemetryStore private constructor(context: Context) {
                 val idx = list.indexOfFirst { Duration.between(it.startTime, w.startTime).abs().seconds < 10 }
                 if (idx >= 0) {
                     val existing = list[idx]
-                    list[idx] = w.copy(hasGps = existing.hasGps || w.hasGps)
+                    list[idx] = w.copy(
+                        hasGps = existing.hasGps || w.hasGps,
+                        maxHr = if (w.maxHr > 0) w.maxHr else existing.maxHr
+                    )
                 } else {
                     list.add(w)
                 }
@@ -558,6 +573,14 @@ class LocalTelemetryStore private constructor(context: Context) {
                 .put("hasGps", w.hasGps)
             w.watchTrainingLoad?.let { obj.put("watchTrainingLoad", it) }
             w.watchWarmupMinutes?.let { obj.put("watchWarmupMinutes", it) }
+            w.watchAvgSpeedKmh?.let { obj.put("watchAvgSpeedKmh", it.toDouble()) }
+            w.watchSteps?.let { obj.put("watchSteps", it) }
+            w.watchAerobicEffect?.let { obj.put("watchAerobicEffect", it.toDouble()) }
+            w.watchAnaerobicEffect?.let { obj.put("watchAnaerobicEffect", it.toDouble()) }
+            w.watchRecoveryMinutes?.let { obj.put("watchRecoveryMinutes", it) }
+            if (w.watchHrZoneMinutes.isNotEmpty()) {
+                obj.put("watchHrZoneMinutes", JSONArray(w.watchHrZoneMinutes))
+            }
             arr.put(obj)
         }
         return arr.toString()
@@ -581,6 +604,12 @@ class LocalTelemetryStore private constructor(context: Context) {
         val durSec = o.optInt("durationSeconds", durMin * 60)
         // Records corrupted by an old 32-bit unpack bug have absurd durations; drop them rather than invent one.
         if (durSec <= 0 || durSec > 24 * 3600) return@mapNotNull null
+        val zoneArr = o.optJSONArray("watchHrZoneMinutes")
+        val zones = if (zoneArr != null) {
+            (0 until zoneArr.length()).map { idx -> zoneArr.optInt(idx, 0).coerceAtLeast(0) }
+        } else {
+            emptyList()
+        }
         SavedWorkout(
             type = o.optString("type", "Workout"),
             startTime = Instant.parse(o.getString("startTime")),
@@ -593,10 +622,22 @@ class LocalTelemetryStore private constructor(context: Context) {
             durationSeconds = durSec,
             sportCode = o.optInt("sportCode", -1),
             hasGps = o.optBoolean("hasGps", false),
-            watchTrainingLoad = if (o.has("watchTrainingLoad") && !o.isNull("watchTrainingLoad")) o.optInt("watchTrainingLoad") else null,
-            watchWarmupMinutes = if (o.has("watchWarmupMinutes") && !o.isNull("watchWarmupMinutes")) o.optInt("watchWarmupMinutes") else null
+            watchTrainingLoad = o.optNullableInt("watchTrainingLoad"),
+            watchWarmupMinutes = o.optNullableInt("watchWarmupMinutes") ?: zones.firstOrNull(),
+            watchAvgSpeedKmh = o.optNullableFloat("watchAvgSpeedKmh"),
+            watchSteps = o.optNullableInt("watchSteps"),
+            watchAerobicEffect = o.optNullableFloat("watchAerobicEffect"),
+            watchAnaerobicEffect = o.optNullableFloat("watchAnaerobicEffect"),
+            watchRecoveryMinutes = o.optNullableInt("watchRecoveryMinutes"),
+            watchHrZoneMinutes = zones
         )
     }.sortedBy { it.startTime }
+
+    private fun JSONObject.optNullableInt(key: String): Int? =
+        if (has(key) && !isNull(key)) optInt(key) else null
+
+    private fun JSONObject.optNullableFloat(key: String): Float? =
+        if (has(key) && !isNull(key)) optDouble(key).toFloat() else null
 
     private fun serializeSleep(list: List<SleepSession>): String {
         val arr = JSONArray()

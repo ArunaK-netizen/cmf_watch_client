@@ -38,6 +38,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -288,28 +292,36 @@ fun CmfAppHeader(
 
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .shadow(2.dp, CircleShape)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh)
-                .clickable(onClick = onAvatarClick),
+                .clickable(onClick = onAvatarClick)
+                .semantics {
+                    contentDescription = "Account & backup"
+                    role = Role.Button
+                },
             contentAlignment = Alignment.Center
         ) {
-            if (!accountInitials.isNullOrBlank()) {
-                Text(
-                    text = accountInitials,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = Color.White
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Person,
-                    contentDescription = "Account & backup",
-                    tint = CmfOnSurface,
-                    modifier = Modifier.size(18.dp)
-                )
+            Box(
+                Modifier.size(34.dp).shadow(2.dp, CircleShape).clip(CircleShape)
+                    .background(if (!accountInitials.isNullOrBlank()) CmfPrimaryContainer else CmfSurfaceHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!accountInitials.isNullOrBlank()) {
+                    Text(
+                        text = accountInitials,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = null,
+                        tint = CmfOnSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

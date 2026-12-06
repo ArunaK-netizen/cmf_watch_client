@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.ui.home.HomeViewModel
 import com.cmfwatch.companion.ui.navigation.AppActions
 import com.cmfwatch.companion.ui.navigation.AppNavigationShell
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     /** Recomputed on resume and after the permission dialog, so the UI always reflects reality. */
     private val hasPermissions = mutableStateOf(false)
+    private var pendingWorkoutStart: Pair<CmfSport, (Boolean) -> Unit>? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -48,6 +50,14 @@ class MainActivity : ComponentActivity() {
             // "Don't ask again": the only way forward is system settings.
             Toast.makeText(this, "Allow Nearby devices for this app in Settings › Apps.", Toast.LENGTH_LONG).show()
             openAppSettings()
+        }
+        pendingWorkoutStart?.let { (sport, callback) ->
+            pendingWorkoutStart = null
+            if (hasPermissions.value) {
+                viewModel.startWatchWorkout(sport, callback)
+            } else {
+                callback(false)
+            }
         }
     }
 
@@ -81,10 +91,12 @@ class MainActivity : ComponentActivity() {
             onSetStandHours = viewModel::setStandHours,
             onFlashWatchface = viewModel::flashWatchface,
             onStartWorkout = { sport, cb ->
-                if (sport.isGpsEnabled && !isGranted(Manifest.permission.ACCESS_FINE_LOCATION) && !isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                if (sport.isGpsEnabled && !hasLocationPermission()) {
+                    pendingWorkoutStart = sport to cb
                     requestPermissions()
+                } else {
+                    viewModel.startWatchWorkout(sport, cb)
                 }
-                viewModel.startWatchWorkout(sport, cb)
             },
             onPauseWorkout = { viewModel.pauseWatchWorkout() },
             onResumeWorkout = { viewModel.resumeWatchWorkout() },
@@ -147,6 +159,10 @@ class MainActivity : ComponentActivity() {
 
     private fun isGranted(permission: String) =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasLocationPermission() =
+        isGranted(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
 
     private fun refreshPermissionState() {
         hasPermissions.value = requiredPermissions().all(::isGranted)

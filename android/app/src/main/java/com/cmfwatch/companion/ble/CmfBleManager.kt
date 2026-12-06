@@ -394,6 +394,7 @@ class CmfBleManager private constructor(private val context: Context) {
     private val wfListEvents = Channel<ByteArray>(Channel.CONFLATED)
     private val widgetConfigEvents = Channel<com.cmfwatch.companion.features.WatchWidgetConfig>(Channel.CONFLATED)
     private val widgetSetAckEvents = Channel<Boolean>(Channel.CONFLATED)
+    private val linkageRetEvents = Channel<Triple<Int, Int, Int>>(Channel.UNLIMITED)
     @Volatile private var watchfaceTransferActive = false
     private var watchfaceIdListReceived = false
     private var currentCustomWatchfaceId: Int? = prefs.getInt(KEY_FACE_ID, -1).takeIf { it >= 0 }
@@ -900,6 +901,7 @@ class CmfBleManager private constructor(private val context: Context) {
         send(OP_BATTERY_GET, A5)
         runCatching { bluetoothGatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
         createSystemBondIfNeeded(device)
+        send(WatchCommands.SPORT_LINKAGE_SET, WatchCommands.sportLinkageQuery())
         _sessionReady.tryEmit(Unit)
         syncNow()
         scope.launch {
@@ -959,6 +961,17 @@ class CmfBleManager private constructor(private val context: Context) {
             )
         } else {
             ProtocolFramer.buildFrames(op.first, op.second, payload, key, negotiatedMtu)
+        }
+        if (op == WatchCommands.SPORT_LINKAGE_SET || op == WatchCommands.SPORT_LINKAGE_DATA_GET || op == WatchCommands.SPORTS) {
+            Log.i(
+                TAG,
+                "TX 0x%04X/0x%04X len=%d hex=%s".format(
+                    op.first,
+                    op.second,
+                    payload.size,
+                    payload.joinToString("") { "%02x".format(it) }
+                )
+            )
         }
         for (frame in frames) {
             if (!writeRaw(target, frame, preferNoResponse = preferNoResponse)) {
@@ -1328,13 +1341,17 @@ class CmfBleManager private constructor(private val context: Context) {
     }
 
     private fun handleWorkoutSummary(payload: ByteArray, isV3: Boolean) {
-        if (!isV3 && payload.size >= 54) {
-            val hasUnmappedTail = (34..39).any { payload[it] != 0.toByte() } || (42..53).any { payload[it] != 0.toByte() }
-            if (hasUnmappedTail) {
-                Log.i(TAG, "Workout 0x0057 extended tail non-zero len=${payload.size} tail=[${payload.copyOfRange(30, payload.size).joinToString(" ") { "%02X".format(it) }}]")
-            }
+        if (payload.isNotEmpty()) {
+            Log.i(
+                TAG,
+                "RX workout cmd=0x%04X len=%d hex=[%s]".format(
+                    if (isV3) 0x0160 else 0x0057,
+                    payload.size,
+                    payload.joinToString(" ") { "%02X".format(it) }
+                )
+            )
         }
-        val marker = TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH)
+        val marker = TelemetryDecoders.decodeWorkoutStartMarker(payload, maxAge = WORKOUT_MAX_LENGTH, isV3 = isV3)
         if (marker != null) {
             val cutoff = lastCompletedWorkoutEnd
             if (cutoff != null && !marker.startTime.isAfter(cutoff)) {
@@ -1522,6 +1539,7 @@ class CmfBleManager private constructor(private val context: Context) {
         val action = payload[2].toInt() and 0xFF
         val baseAction = action and 0x7F
         Log.i(TAG, "Watch 0xA076 linkage ret: who=$who sport=$sportCode action=$action hex=$hex")
+        linkageRetEvents.trySend(Triple(who, sportCode, action))
 
         if (who == 0) {
             val ack = when (baseAction) {
@@ -1832,37 +1850,103 @@ class CmfBleManager private constructor(private val context: Context) {
                 withContext(Dispatchers.Main) { onResult(false) }
                 return@launch
             }
-            val prepOk = send(
-                WatchCommands.SPORT_LINKAGE_SET,
-                WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.PREPARE)
-            )
-            delay(60)
-            val startOk = send(
-                WatchCommands.SPORT_LINKAGE_SET,
-                WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.START)
-            )
-            val ok = prepOk && startOk
-            if (ok) {
-                val now = Instant.now()
+            while (linkageRetEvents.tryReceive().isSuccess) Unit
+            val now = Instant.now()
+            _activeWorkoutSportCode.value = sport.id
+            _activeWorkoutType.value = sport.displayName
+            _workoutStartedAt.value = now
+            linkageAccumulatedActiveMs = 0L
+            linkageActiveSince = now
+            lastLinkageHrSavedAt = null
+            linkedWorkoutHrSamples.clear()
+            linkedWorkoutGpsPoints.clear()
+            _liveWorkoutCalories.value = 0
+            _liveWorkoutDistanceMeters.value = 0
+            _liveWorkoutSteps.value = 0
+            _isWorkoutPaused.value = false
+            linkageDataLogCount = 0
+
+            suspend fun awaitLinkageAck(timeoutMs: Long, matches: (Int) -> Boolean): Triple<Int, Int, Int>? =
+                withTimeoutOrNull(timeoutMs) {
+                    var result: Triple<Int, Int, Int>? = null
+                    while (result == null) {
+                        val ev = linkageRetEvents.receive()
+                        val base = ev.third and 0x7F
+                        if (ev.third == 0x80 || matches(base)) result = ev
+                    }
+                    result
+                }
+
+            suspend fun tryPrepareAndStart(): Boolean {
+                val prepOk = send(
+                    WatchCommands.SPORT_LINKAGE_SET,
+                    WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.PREPARE)
+                )
+                if (!prepOk) return false
+                // Wait briefly for 0xA076 PREPARE ack (`0x81`), then send START (`0x02`).
+                val prepAck = awaitLinkageAck(450L) { base ->
+                    base == WatchCommands.LinkageAction.PREPARE || base == WatchCommands.LinkageAction.START
+                }
+                if (prepAck?.third == 0x80) return false
+                val startOk = send(
+                    WatchCommands.SPORT_LINKAGE_SET,
+                    WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.START)
+                )
+                if (!startOk) return false
+                if (((prepAck?.third ?: 0) and 0x7F) == WatchCommands.LinkageAction.START) {
+                    return true
+                }
+                val startAck = awaitLinkageAck(1_600L) { base ->
+                    base == WatchCommands.LinkageAction.START ||
+                        base == WatchCommands.LinkageAction.PREPARE ||
+                        base == WatchCommands.LinkageAction.RESUME
+                }
+                return startAck != null && startAck.third != 0x80
+            }
+
+            // Query current watch linkage first (`0x9076 [0x00]`) just like Nothing X does; if the watch
+            // still holds an unclosed session, clear it before sending PREPARE -> START.
+            send(WatchCommands.SPORT_LINKAGE_SET, WatchCommands.sportLinkageQuery())
+            val stale = withTimeoutOrNull(350L) { linkageRetEvents.receive() }
+            if (stale != null && (stale.third and 0x7F) in 1..4) {
+                val prevSport = stale.second.takeIf { it > 0 } ?: sport.id
+                send(
+                    WatchCommands.SPORT_LINKAGE_SET,
+                    WatchCommands.sportLinkageControl(prevSport, WatchCommands.LinkageAction.STOP)
+                )
+                delay(200)
+                while (linkageRetEvents.tryReceive().isSuccess) Unit
                 _activeWorkoutSportCode.value = sport.id
                 _activeWorkoutType.value = sport.displayName
                 _workoutStartedAt.value = now
-                linkageAccumulatedActiveMs = 0L
-                linkageActiveSince = now
-                lastLinkageHrSavedAt = null
-                linkedWorkoutHrSamples.clear()
-                linkedWorkoutGpsPoints.clear()
-                _liveWorkoutCalories.value = 0
-                _liveWorkoutDistanceMeters.value = 0
-                _liveWorkoutSteps.value = 0
+            }
+
+            var confirmed = tryPrepareAndStart()
+            if (!confirmed) {
+                Log.w(TAG, "Watch did not confirm 0x9076 PREPARE/START for ${sport.displayName}; resetting linkage and retrying")
+                send(
+                    WatchCommands.SPORT_LINKAGE_SET,
+                    WatchCommands.sportLinkageControl(sport.id, WatchCommands.LinkageAction.STOP)
+                )
+                delay(250)
+                while (linkageRetEvents.tryReceive().isSuccess) Unit
+                _activeWorkoutSportCode.value = sport.id
+                _activeWorkoutType.value = sport.displayName
+                _workoutStartedAt.value = Instant.now()
+                confirmed = tryPrepareAndStart()
+            }
+
+            if (confirmed) {
                 _isWorkoutLinked.value = true
                 _isWorkoutPaused.value = false
-                newestWorkoutHr = now
-                linkageDataLogCount = 0
+                newestWorkoutHr = Instant.now()
                 _isWorkoutActive.value = true
                 if (sport.isGpsEnabled) triggerPhoneGpsPush()
+            } else {
+                Log.w(TAG, "Watch did not start ${sport.displayName} after linkage retry")
+                endWorkout("watch did not confirm linkage start")
             }
-            withContext(Dispatchers.Main) { onResult(ok) }
+            withContext(Dispatchers.Main) { onResult(confirmed) }
         }
     }
 

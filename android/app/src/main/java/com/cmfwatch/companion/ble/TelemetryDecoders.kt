@@ -286,21 +286,36 @@ object TelemetryDecoders {
 
     // ---------------------------------------------------------------------------------
     // Workouts — WORKOUT_SUMMARY (0x0057, 32- or 54-byte records) / V3 (0x0160, one record)
-    // Common header: 0 start u32, 4 duration_s u16, 6 sportCode u8, 26 end u32, 30 hasGps u8.
-    // 54-byte Watch Pro 2 format (verified on hardware 2026-12-03):
-    //   7 avgHr u8, 8..11 calories_kcal u32 LE, 12..15 distance_m u32 LE (distance sports).
-    // 32-byte legacy/Pro format:
+    //
+    // 54-byte Watch Pro 2 0x0057 format (verified against fw 1.0.0.73 + Nothing X):
+    //   0..3   u32 startTimestamp, 4..5 u16 durationSeconds, 6 u8 sportCode, 7 u8 avgHr
+    //   8..9   u16 calories_kcal, 10..13 u32 metricA (steps, or 10..11 u16 avgSpeed m/h for Outdoor Cycling),
+    //   14..17 u32 distance_m, 18..21 u32 metricB (18..19 u16 avgPace s/km or avgSpeed m/h for Hiking),
+    //   26..29 u32 endTimestamp, 30 u8 hasGps (1..2), 32..33 u16 trainingLoad,
+    //   34..35 u16 aerobicTE*100, 36..37 u16 anaerobicTE*100, 38..39 u16 recoveryMinutes,
+    //   40..49 5x u16 hrZoneMinutes (Warmup, FatBurn, Aerobic, Anaerobic, Limit).
+    //
+    // 32-byte legacy/Pro 0x0057 format:
     //   8..11 distance_m u32 LE, 12..15 calories_kcal u32 LE, 16 avgHr u8, 17 maxHr u8.
+    //
+    // 0x0160 WORKOUT_SUMMARY_V3 format (42+ bytes header + extCount x u32 at 43..):
+    //   0..3 start, 4..7 end, 8..11 duration_s u32, 12 sportCode, 13 avgHr, 14..15 kcal u16,
+    //   16 hasGps, 18..19 TL, 20..21 aerobic*100, 22..23 anaerobic*100, 24..25 recoveryMin,
+    //   26..35 5x u16 hrZoneMinutes, 42 extCount u8, 43.. ext[] u32 (cycling: avgSpeed, distance).
     // ---------------------------------------------------------------------------------
 
+    private val RUNNING_STEP_SPORT_CODES = setOf(1, 2, 3, 25, 26, 27)
+    private val RUNNING_V3_SPORT_CODES = setOf(1, 2, 3, 25, 26, 27, 39)
+
     fun decodeWorkoutSummaryBatch(payload: ByteArray, isV3: Boolean = false, now: Instant = Instant.now()): List<SavedWorkout> {
+        if (isV3) {
+            return listOfNotNull(decodeWorkoutV3Record(payload, now))
+        }
         val recordSize = when {
-            isV3 -> payload.size
             payload.size >= 54 && payload.size % 54 == 0 -> 54
             payload.size >= 32 && payload.size % 32 == 0 -> 32
             else -> return emptyList()
         }
-        if (recordSize < 31) return emptyList()
 
         val list = mutableListOf<SavedWorkout>()
         repeat(payload.size / recordSize) { i ->
@@ -312,7 +327,7 @@ object TelemetryDecoders {
     private fun decodeWorkoutRecord(record: ByteArray, now: Instant): SavedWorkout? {
         val buffer = le(record)
         val start = validTimestamp(buffer.u32(), now) ?: return null
-        val durationField = buffer.u16()
+        val durationField = buffer.u16().toLong()
         val sportCode = buffer.u8()
         val sport = CmfSport.fromId(sportCode)
         val byte7 = buffer.u8()
@@ -322,43 +337,173 @@ object TelemetryDecoders {
         val rawCalories: Long
         val rawAvgHr: Int
         val rawMaxHr: Int
+        var rawAvgSpeedMmh: Long? = null
+        var rawSteps: Long? = null
+        var rawAvgPaceSec: Int? = null
+
         if (isExtended54) {
-            rawCalories = buffer.u32()   // 8..11
-            rawDistanceM = buffer.u32()  // 12..15
-            rawAvgHr = byte7             // 7
-            buffer.u8()                  // 16
-            rawMaxHr = buffer.u8()       // 17
+            rawCalories = buffer.u16().toLong()
+            val slotA = buffer.u32()
+            rawDistanceM = buffer.u32()
+            val slotB = buffer.u32()
+            rawAvgHr = byte7
+            rawMaxHr = 0
+            when {
+                sportCode == CmfSport.OUTDOOR_CYCLE.id -> rawAvgSpeedMmh = slotA and 0xFFFFL
+                sportCode == CmfSport.MOUNTAIN_HIKE.id -> {
+                    rawSteps = slotA
+                    rawAvgSpeedMmh = slotB and 0xFFFFL
+                }
+                sportCode in RUNNING_STEP_SPORT_CODES -> {
+                    rawSteps = slotA
+                    rawAvgPaceSec = (slotB and 0xFFFFL).toInt()
+                }
+            }
         } else {
-            rawDistanceM = buffer.u32()  // 8..11
-            rawCalories = buffer.u32()   // 12..15
-            rawAvgHr = buffer.u8()       // 16
-            rawMaxHr = buffer.u8()       // 17
+            rawDistanceM = buffer.u32()
+            rawCalories = buffer.u32()
+            rawAvgHr = buffer.u8()
+            rawMaxHr = buffer.u8()
         }
+
         buffer.position(26)
         val end = validTimestamp(buffer.u32(), now)
-        val hasGps = (buffer.get().toInt() and 0xFF) == 1
-        val rawTrainingLoad: Int?
-        val rawWarmupMin: Int?
+        val hasGps = buffer.u8() in 1..2
+
+        var rawTrainingLoad: Int? = null
+        var rawAerobicX100: Int? = null
+        var rawAnaerobicX100: Int? = null
+        var rawRecoveryMin: Int? = null
+        var rawZones: List<Int> = emptyList()
         if (isExtended54) {
             buffer.position(32)
             rawTrainingLoad = buffer.u16()
-            buffer.position(40)
-            rawWarmupMin = buffer.u16()
-        } else {
-            rawTrainingLoad = null
-            rawWarmupMin = null
+            rawAerobicX100 = buffer.u16()
+            rawAnaerobicX100 = buffer.u16()
+            rawRecoveryMin = buffer.u16()
+            rawZones = List(5) { buffer.u16() }
         }
 
+        return buildSavedWorkout(
+            start = start,
+            end = end,
+            durationFieldSec = durationField,
+            sportCode = sportCode,
+            sport = sport,
+            rawDistanceM = rawDistanceM,
+            rawCalories = rawCalories,
+            rawAvgHr = rawAvgHr,
+            rawMaxHr = rawMaxHr,
+            rawAvgSpeedMmh = rawAvgSpeedMmh,
+            rawSteps = rawSteps,
+            rawAvgPaceSec = rawAvgPaceSec,
+            hasGps = hasGps,
+            rawTrainingLoad = rawTrainingLoad,
+            rawAerobicX100 = rawAerobicX100,
+            rawAnaerobicX100 = rawAnaerobicX100,
+            rawRecoveryMin = rawRecoveryMin,
+            rawZones = rawZones
+        )
+    }
+
+    private fun decodeWorkoutV3Record(record: ByteArray, now: Instant): SavedWorkout? {
+        if (record.size < 42) return null
+        val buffer = le(record)
+        val start = validTimestamp(buffer.u32(), now) ?: return null
+        val end = validTimestamp(buffer.u32(), now)
+        val durationField = buffer.u32()
+        val sportCode = buffer.u8()
+        val sport = CmfSport.fromId(sportCode)
+        val rawAvgHr = buffer.u8()
+        val rawCalories = buffer.u16().toLong()
+        val hasGps = buffer.u8() in 1..2
+        buffer.u8() // flag byte at offset 17
+        val rawTrainingLoad = buffer.u16()
+        val rawAerobicX100 = buffer.u16()
+        val rawAnaerobicX100 = buffer.u16()
+        val rawRecoveryMin = buffer.u16()
+        val rawZones = List(5) { buffer.u16() }
+
+        val extCount = if (record.size >= 43) (record[42].toInt() and 0xFF) else 0
+        val availableExt = ((record.size - 43).coerceAtLeast(0)) / 4
+        val ext = if (extCount > 0 && availableExt > 0) {
+            buffer.position(43)
+            List(minOf(extCount, availableExt)) { buffer.u32() }
+        } else {
+            emptyList()
+        }
+
+        var rawDistanceM = 0L
+        var rawAvgSpeedMmh: Long? = null
+        var rawSteps: Long? = null
+        var rawAvgPaceSec: Int? = null
+        when {
+            sportCode == CmfSport.OUTDOOR_CYCLE.id -> {
+                rawAvgSpeedMmh = ext.getOrNull(0)
+                rawDistanceM = ext.getOrNull(1) ?: 0L
+            }
+            sportCode in RUNNING_V3_SPORT_CODES -> {
+                rawSteps = ext.getOrNull(0)
+                rawDistanceM = ext.getOrNull(1) ?: 0L
+                rawAvgPaceSec = ext.getOrNull(2)?.toInt()
+            }
+            sport.tracksDistance -> {
+                rawDistanceM = ext.getOrNull(1) ?: 0L
+            }
+        }
+
+        return buildSavedWorkout(
+            start = start,
+            end = end,
+            durationFieldSec = durationField,
+            sportCode = sportCode,
+            sport = sport,
+            rawDistanceM = rawDistanceM,
+            rawCalories = rawCalories,
+            rawAvgHr = rawAvgHr,
+            rawMaxHr = 0,
+            rawAvgSpeedMmh = rawAvgSpeedMmh,
+            rawSteps = rawSteps,
+            rawAvgPaceSec = rawAvgPaceSec,
+            hasGps = hasGps,
+            rawTrainingLoad = rawTrainingLoad,
+            rawAerobicX100 = rawAerobicX100,
+            rawAnaerobicX100 = rawAnaerobicX100,
+            rawRecoveryMin = rawRecoveryMin,
+            rawZones = rawZones
+        )
+    }
+
+    private fun buildSavedWorkout(
+        start: Instant,
+        end: Instant?,
+        durationFieldSec: Long,
+        sportCode: Int,
+        sport: CmfSport,
+        rawDistanceM: Long,
+        rawCalories: Long,
+        rawAvgHr: Int,
+        rawMaxHr: Int,
+        rawAvgSpeedMmh: Long?,
+        rawSteps: Long?,
+        rawAvgPaceSec: Int?,
+        hasGps: Boolean,
+        rawTrainingLoad: Int?,
+        rawAerobicX100: Int?,
+        rawAnaerobicX100: Int?,
+        rawRecoveryMin: Int?,
+        rawZones: List<Int>
+    ): SavedWorkout? {
         val wallSeconds = end?.takeIf { it.isAfter(start) }?.let { Duration.between(start, it).seconds }
         val durationSec = when {
-            durationField > 0 -> durationField.toLong()
+            durationFieldSec > 0 -> durationFieldSec
             wallSeconds != null -> wallSeconds
             else -> 0L
         }
         // A zero-duration record is the watch's "workout started" marker, not a completed workout.
         if (durationSec <= 0 || durationSec > 24 * 3600) return null
 
-        val maxPlausibleMeters = durationSec * 15 // 54 km/h ceiling covers cycling
+        val maxPlausibleMeters = durationSec * 25 // 90 km/h ceiling covers fast downhill cycling
         val distanceM = if (sport.tracksDistance) {
             rawDistanceM.takeIf { it in 1..maxPlausibleMeters } ?: 0L
         } else {
@@ -369,9 +514,26 @@ object TelemetryDecoders {
         val avgHr = rawAvgHr.takeIf { it in 30..230 } ?: 0
         val maxHr = rawMaxHr.takeIf { avgHr > 0 && it in avgHr..240 } ?: 0
         val distKm = distanceM / 1000f
-        val avgPace = if (sport.tracksDistance && distKm >= 0.1f) (durationSec / distKm).toInt() else 0
+        val watchAvgSpeedKmh = rawAvgSpeedMmh?.takeIf { it in 100L..120_000L }?.let { it / 1000f }
+        val avgPace = when {
+            rawAvgPaceSec != null && rawAvgPaceSec in 30..3600 -> rawAvgPaceSec
+            watchAvgSpeedKmh != null && watchAvgSpeedKmh > 0f -> (3600.0 / watchAvgSpeedKmh).toInt().takeIf { it in 30..3600 } ?: 0
+            sport.tracksDistance && distKm >= 0.1f -> (durationSec / distKm).toInt()
+            else -> 0
+        }
+        val watchSteps = rawSteps?.takeIf { it in 1..200_000L }?.toInt()
         val watchTrainingLoad = rawTrainingLoad?.takeIf { it in 0..2000 }
-        val watchWarmupMin = rawWarmupMin?.takeIf { it >= 0 && it * 60L <= durationSec + 60L }
+        val watchAerobicEffect = rawAerobicX100?.takeIf { it in 0..500 }?.let { it / 100f }
+        val watchAnaerobicEffect = rawAnaerobicX100?.takeIf { it in 0..500 }?.let { it / 100f }
+        val watchRecoveryMinutes = rawRecoveryMin?.takeIf { it in 0..6000 }
+        val maxZoneMin = (durationSec + 60L) / 60L + 1L
+        val watchHrZoneMinutes = if (rawZones.size == 5 && rawZones.all { it >= 0 && it <= maxZoneMin }) {
+            rawZones
+        } else {
+            emptyList()
+        }
+        val watchWarmupMin = watchHrZoneMinutes.firstOrNull()
+            ?: rawZones.firstOrNull()?.takeIf { it >= 0 && it * 60L <= durationSec + 60L }
 
         return SavedWorkout(
             type = sport.displayName,
@@ -386,7 +548,13 @@ object TelemetryDecoders {
             sportCode = sportCode,
             hasGps = hasGps,
             watchTrainingLoad = watchTrainingLoad,
-            watchWarmupMinutes = watchWarmupMin
+            watchWarmupMinutes = watchWarmupMin,
+            watchAvgSpeedKmh = watchAvgSpeedKmh,
+            watchSteps = watchSteps,
+            watchAerobicEffect = watchAerobicEffect,
+            watchAnaerobicEffect = watchAnaerobicEffect,
+            watchRecoveryMinutes = watchRecoveryMinutes,
+            watchHrZoneMinutes = watchHrZoneMinutes
         )
     }
 
@@ -403,14 +571,24 @@ object TelemetryDecoders {
     fun decodeWorkoutStartMarker(
         payload: ByteArray,
         now: Instant = Instant.now(),
-        maxAge: Duration = Duration.ofHours(6)
+        maxAge: Duration = Duration.ofHours(6),
+        isV3: Boolean = false
     ): WorkoutStartMarker? {
         if (payload.size < 31) return null
         val buffer = le(payload)
         val start = validTimestamp(buffer.u32(), now) ?: return null
-        val duration = buffer.u16()
-        val sportCode = buffer.u8()
-        if (duration != 0) return null
+        val duration: Long
+        val sportCode: Int
+        if (isV3) {
+            if (payload.size < 13) return null
+            buffer.u32() // end
+            duration = buffer.u32()
+            sportCode = buffer.u8()
+        } else {
+            duration = buffer.u16().toLong()
+            sportCode = buffer.u8()
+        }
+        if (duration != 0L) return null
         if (start.isBefore(now.minus(maxAge))) return null
         return WorkoutStartMarker(CmfSport.fromId(sportCode), start)
     }

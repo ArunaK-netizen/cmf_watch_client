@@ -14,6 +14,10 @@
   <a href="https://github.com/ArunaK-netizen/cmf_watch_client/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22"><img alt="Open feature requests" src="https://img.shields.io/github/issues-search/ArunaK-netizen/cmf_watch_client?query=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22&style=for-the-badge&logo=github&logoColor=white&label=Feature%20requests" /></a>
 </p>
 
+<p align="center">
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=cmf-companion"><img height="54" alt="Get it on Orion Store" src="https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png" /></a>
+</p>
+
 ---
 
 ## Navigation
@@ -67,7 +71,7 @@ Compatibility can differ between firmware versions. Please include the watch mod
 
 ## Installation
 
-Download the APK from the project's [official GitHub Releases](https://github.com/ArunaK-netizen/cmf_watch_client/releases) page and install it on Android 8.0 or later. If Android asks, allow the browser or file manager you used to download the APK to install apps.
+Download the APK from the project's [official GitHub Releases](https://github.com/ArunaK-netizen/cmf_watch_client/releases) page or via [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=cmf-companion), and install it on Android 8.0 or later. If Android asks, allow the browser, store app, or file manager you used to install apps.
 
 ### If Play Protect blocks installation
 

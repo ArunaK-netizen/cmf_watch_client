@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.features.FmcCatalog
 import com.cmfwatch.companion.features.FmcFace
 import com.cmfwatch.companion.storage.WatchFaceFavoritesStore
@@ -89,13 +91,13 @@ import java.util.Locale
 
 private enum class FaceSource { COMMUNITY, FILE }
 
-internal enum class FaceSortOrder(val label: String) {
-    MOST_DOWNLOADED("Most downloads"),
-    LEAST_DOWNLOADED("Fewest downloads"),
-    NEWEST("Newest"),
-    OLDEST("Oldest"),
-    MOST_LIKED("Most liked"),
-    NAME_AZ("Name A-Z")
+internal enum class FaceSortOrder(val label: String, val labelRes: Int) {
+    MOST_DOWNLOADED("Most downloads", R.string.faces_sort_most_dl),
+    LEAST_DOWNLOADED("Fewest downloads", R.string.faces_sort_least_dl),
+    NEWEST("Newest", R.string.faces_sort_newest),
+    OLDEST("Oldest", R.string.faces_sort_oldest),
+    MOST_LIKED("Most liked", R.string.faces_sort_most_liked),
+    NAME_AZ("Name A-Z", R.string.faces_sort_name)
 }
 
 internal fun sortWatchFaces(faces: List<FmcFace>, order: FaceSortOrder): List<FmcFace> {
@@ -170,13 +172,20 @@ fun WatchFaceGalleryScreen(
         sortWatchFaces(filtered, if (showingFavorites) FaceSortOrder.MOST_DOWNLOADED else sortOrder)
     }
 
-    CmfDetailScaffold(title = "Watch faces", eyebrow = "Device", backLabel = "Device", onBack = onBack) {
+    CmfDetailScaffold(
+        title = stringResource(R.string.device_watch_faces),
+        eyebrow = stringResource(R.string.nav_device),
+        backLabel = stringResource(R.string.nav_device),
+        onBack = onBack
+    ) {
         item { OnYourWatch(canInstall) }
         item {
+            val communityLbl = stringResource(R.string.faces_source_community)
+            val fileLbl = stringResource(R.string.faces_source_file)
             CmfSegmented(
                 options = FaceSource.entries,
                 selected = source,
-                label = { if (it == FaceSource.COMMUNITY) "Community" else "From a file" },
+                label = { if (it == FaceSource.COMMUNITY) communityLbl else fileLbl },
                 onSelect = { source = it }
             )
         }
@@ -186,14 +195,14 @@ fun WatchFaceGalleryScreen(
                 Column(Modifier.fillMaxWidth().cmfCard().padding(20.dp)) {
                     Icon(Icons.Outlined.FileOpen, null, tint = CmfPrimary, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Install a .bin file", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
+                    Text(stringResource(R.string.faces_install_bin), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Pick a watch face package made for the Watch Pro 2, for example one you exported from the FMC editor. It replaces the current custom face.",
+                        stringResource(R.string.faces_install_bin_sub),
                         fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant
                     )
                     Spacer(Modifier.height(16.dp))
-                    PillButton("Choose file", enabled = true, onClick = { showFileDialog = true })
+                    PillButton(stringResource(R.string.faces_choose_file), enabled = true, onClick = { showFileDialog = true })
                 }
             }
             return@CmfDetailScaffold
@@ -203,10 +212,12 @@ fun WatchFaceGalleryScreen(
             SearchField(query) { query = it; shown = PAGE }
         }
         item {
+            val allLabel = stringResource(R.string.faces_all)
+            val favLabel = "${stringResource(R.string.faces_favorites)} (${favorites.size})"
             CmfSegmented(
                 options = listOf(false, true),
                 selected = showingFavorites,
-                label = { if (it) "Favorites (${favorites.size})" else "All faces" },
+                label = { if (it) favLabel else allLabel },
                 onSelect = { showingFavorites = it; shown = PAGE }
             )
         }
@@ -217,7 +228,7 @@ fun WatchFaceGalleryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sort by", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                    Text(stringResource(R.string.faces_sort_by), fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
                     Box {
                         Row(
                             modifier = Modifier.clip(CmfPillShape).background(CmfSurfaceContainer)
@@ -226,13 +237,13 @@ fun WatchFaceGalleryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(sortOrder.label, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurface)
+                            Text(stringResource(sortOrder.labelRes), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfOnSurface)
                             Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                             FaceSortOrder.entries.forEach { order ->
                                 DropdownMenuItem(
-                                    text = { Text(order.label, fontFamily = InterFontFamily) },
+                                    text = { Text(stringResource(order.labelRes), fontFamily = InterFontFamily) },
                                     onClick = {
                                         sortOrder = order
                                         showSortMenu = false
@@ -261,7 +272,7 @@ fun WatchFaceGalleryScreen(
             }
             visible.isEmpty() -> item {
                 Text(
-                    if (showingFavorites && query.isBlank()) "No favourite faces yet. Tap the heart on a face to save it here."
+                    if (showingFavorites && query.isBlank()) stringResource(R.string.faces_favorites_empty)
                     else "No faces match \"$query\".",
                     fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(8.dp)
                 )
@@ -331,7 +342,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
         Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text("Search faces or creators", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+            if (value.isEmpty()) Text(stringResource(R.string.faces_search_hint), fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
             BasicTextField(
                 value = value,
                 onValueChange = onChange,
@@ -582,12 +593,12 @@ private fun OnYourWatch(connected: Boolean) {
 
     Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("On your watch", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
+            Text(stringResource(R.string.faces_on_watch), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface, modifier = Modifier.weight(1f))
             faces?.let { list ->
                 val used = maxOf(list.size, reportedCount ?: 0)
                 val free = (capacity - used).coerceAtLeast(0)
                 Text(
-                    if (free == 0) "Full · $used faces" else "$used faces · $free free",
+                    if (free == 0) stringResource(R.string.faces_full, used) else stringResource(R.string.faces_slots, used, free),
                     fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
                     color = if (free == 0) CmfError else CmfOnSurfaceVariant
                 )
@@ -596,10 +607,10 @@ private fun OnYourWatch(connected: Boolean) {
         Spacer(Modifier.height(4.dp))
         when {
             faces == null -> Text(
-                if (connected) "Waiting for the watch to list its faces…" else "Connect your watch to see its faces.",
+                stringResource(if (connected) R.string.faces_waiting_watch else R.string.faces_connect_watch),
                 fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp)
             )
-            faces!!.isEmpty() -> Text("No faces reported.", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            faces!!.isEmpty() -> Text(stringResource(R.string.faces_none_reported), fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
             else -> faces!!.forEachIndexed { i, face ->
                 if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.35f)))
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -612,7 +623,7 @@ private fun OnYourWatch(connected: Boolean) {
                     } else {
                         val enabled = connected && !busy
                         Text(
-                            "Remove",
+                            stringResource(R.string.faces_remove),
                             fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                             color = if (enabled) CmfError else CmfOnSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.clip(CmfPillShape).clickable(enabled = enabled) { confirm = face }.padding(horizontal = 10.dp, vertical = 6.dp)

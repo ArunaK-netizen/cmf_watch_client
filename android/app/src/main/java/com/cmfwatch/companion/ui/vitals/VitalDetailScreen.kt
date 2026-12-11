@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyKind
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
@@ -134,6 +136,7 @@ fun VitalDetailScreen(
     backLabel: String,
     onBack: () -> Unit,
     onOpenWatchSettings: () -> Unit,
+    onOpenEmergencySos: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -169,7 +172,11 @@ fun VitalDetailScreen(
     val dayFmt = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
 
     CmfDetailScaffold(
-        title = vital.title,
+        title = when (vital) {
+            Vital.HEART_RATE -> stringResource(R.string.vital_heart_rate)
+            Vital.SPO2 -> stringResource(R.string.vital_blood_oxygen)
+            Vital.STRESS -> stringResource(R.string.vital_stress)
+        },
         eyebrow = backLabel,
         backLabel = backLabel,
         onBack = onBack,
@@ -181,10 +188,13 @@ fun VitalDetailScreen(
         }
     ) {
         item {
+            val dayLbl = stringResource(R.string.vitals_range_day)
+            val weekLbl = stringResource(R.string.vitals_range_week)
+            val monthLbl = stringResource(R.string.vitals_range_month)
             CmfSegmented(
                 options = Period.entries,
                 selected = period,
-                label = { when (it) { Period.DAY -> "Day"; Period.WEEK -> "Week"; Period.MONTH -> "Month" } },
+                label = { when (it) { Period.DAY -> dayLbl; Period.WEEK -> weekLbl; Period.MONTH -> monthLbl } },
                 onSelect = { period = it }
             )
         }
@@ -193,12 +203,12 @@ fun VitalDetailScreen(
         item {
             Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ArrowButton(Icons.Filled.ChevronLeft, "Earlier", enabled = true) { offset-- }
+                    ArrowButton(Icons.Filled.ChevronLeft, stringResource(R.string.common_earlier), enabled = true) { offset-- }
                     Text(
                         window.title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                         color = CmfOnSurface, textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
                     )
-                    ArrowButton(Icons.Filled.ChevronRight, "Later", enabled = offset < 0) { offset++ }
+                    ArrowButton(Icons.Filled.ChevronRight, stringResource(R.string.common_later), enabled = offset < 0) { offset++ }
                 }
                 Spacer(Modifier.height(14.dp))
 
@@ -206,15 +216,15 @@ fun VitalDetailScreen(
                 val big: String?
                 val unit: String
                 when {
-                    focus.isEmpty() -> { caption = "No readings"; big = null; unit = "" }
+                    focus.isEmpty() -> { caption = stringResource(R.string.vital_no_readings); big = null; unit = "" }
                     selected != null -> {
                         caption = if (window.period == Period.DAY) {
                             "${Window.hourLabel(selected!!, is24h)} – ${Window.hourLabel((selected!! + 1) % 24, is24h)}"
                         } else window.days[selected!!].format(dayFmt)
                         big = rangeText(focus); unit = vital.unit
                     }
-                    vital == Vital.HEART_RATE -> { caption = "Range"; big = rangeText(focus); unit = vital.unit }
-                    else -> { caption = "Average"; big = focus.map { it.value }.average().toInt().toString(); unit = vital.unit.ifEmpty { stressLevel(focus.map { it.value }.average().toInt()) } }
+                    vital == Vital.HEART_RATE -> { caption = stringResource(R.string.vital_range); big = rangeText(focus); unit = vital.unit }
+                    else -> { caption = stringResource(R.string.vital_average); big = focus.map { it.value }.average().toInt().toString(); unit = vital.unit.ifEmpty { stressLevel(focus.map { it.value }.average().toInt()) } }
                 }
                 Text(caption.uppercase(Locale.getDefault()), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = 0.6.sp, color = CmfOnSurfaceVariant)
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -226,9 +236,9 @@ fun VitalDetailScreen(
                 }
                 Text(
                     when {
-                        selected != null -> "${focus.size} reading${if (focus.size == 1) "" else "s"} · tap the bar again to clear"
+                        selected != null -> stringResource(R.string.vital_tap_clear, focus.size)
                         inWindow.isEmpty() -> emptyHint(vital)
-                        else -> "${inWindow.size} reading${if (inWindow.size == 1) "" else "s"} · tap a bar for details"
+                        else -> stringResource(R.string.vital_tap_details, inWindow.size)
                     },
                     fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant
                 )
@@ -279,7 +289,7 @@ fun VitalDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "HEART ABNORMALITY DETECTION",
+                        text = stringResource(R.string.heart_anomaly_upper),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -287,7 +297,7 @@ fun VitalDetailScreen(
                         color = CmfOnSurfaceVariant
                     )
                     CmfStatusPill(
-                        text = "BETA",
+                        text = stringResource(R.string.badge_beta),
                         container = CmfPrimaryContainer.copy(alpha = 0.14f),
                         content = CmfPrimary
                     )
@@ -315,9 +325,9 @@ fun VitalDetailScreen(
                     )
                 }
                 val (statusLabel, statusTint) = when (report.status) {
-                    HeartAnomalyStatus.COLLECTING_BASELINE -> "Collecting baseline" to CmfOnSurfaceVariant
-                    HeartAnomalyStatus.NORMAL -> "Normal" to CmfTertiaryContainer
-                    HeartAnomalyStatus.ATTENTION -> "Attention suggested" to CmfError
+                    HeartAnomalyStatus.COLLECTING_BASELINE -> stringResource(R.string.heart_anomaly_status_collecting_long) to CmfOnSurfaceVariant
+                    HeartAnomalyStatus.NORMAL -> stringResource(R.string.heart_anomaly_status_normal) to CmfTertiaryContainer
+                    HeartAnomalyStatus.ATTENTION -> stringResource(R.string.heart_anomaly_status_attention) to CmfError
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 14.dp),
@@ -348,11 +358,11 @@ fun VitalDetailScreen(
                             content = statusTint
                         )
                     }
-                    StatRow("Resting baseline (30d quiet)", report.baselineBpm?.let { "$it bpm" } ?: "Collecting...")
+                    StatRow(stringResource(R.string.heart_anomaly_baseline_row), report.baselineBpm?.let { "$it bpm" } ?: stringResource(R.string.heart_anomaly_collecting_dots))
                     Divider()
-                    StatRow("Quiet-state checks (7d)", "${report.quietChecksCount}")
+                    StatRow(stringResource(R.string.heart_anomaly_checks_row), "${report.quietChecksCount}")
                     Divider()
-                    StatRow("Screening bounds", "Low <= ${report.effectiveLowBpm} · High >= ${report.effectiveHighBpm} bpm")
+                    StatRow(stringResource(R.string.heart_anomaly_bounds_row), stringResource(R.string.heart_anomaly_bounds_val, report.effectiveLowBpm, report.effectiveHighBpm))
 
                     if (report.recentEvents.isNotEmpty()) {
                         Divider()
@@ -381,11 +391,23 @@ fun VitalDetailScreen(
                     }
 
                     Text(
-                        text = "Informational wellness screening only: analyzes periodic optical BPM during inactive periods. CMF Watch Pro 2 hardware does not provide ECG or beat-to-beat IBI telemetry for AFib diagnosis.",
+                        text = stringResource(R.string.heart_anomaly_disclaimer),
                         fontFamily = InterFontFamily,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = CmfOnSurfaceVariant
+                    )
+                    Divider()
+                    Text(
+                        text = stringResource(R.string.heart_anomaly_sos_link),
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = CmfPrimary,
+                        modifier = Modifier
+                            .clip(CmfPillShape)
+                            .clickable(onClick = onOpenEmergencySos)
+                            .padding(vertical = 4.dp)
                     )
                 }
             }
@@ -393,53 +415,55 @@ fun VitalDetailScreen(
 
         // Goals, alerts & monitoring right on this vital's screen
         item {
-            CmfSectionLabel("Goal & alerts")
+            CmfSectionLabel(stringResource(R.string.vital_goal_alerts))
         }
         item {
             val alerts = watchSettings.heartAlerts ?: HeartAlerts()
             Column(Modifier.fillMaxWidth().cmfCard().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                val offLabel = stringResource(R.string.common_off)
+                val watchDefaultLabel = stringResource(R.string.vital_watch_default)
                 when (vital) {
                     Vital.HEART_RATE -> {
                         VitalSettingChoiceRow(
-                            title = "High heart rate alert",
-                            valueText = watchSettings.heartAlerts?.highBpm?.let { if (it == 0) "Off" else "$it bpm" } ?: "Watch default",
+                            title = stringResource(R.string.vital_high_hr_alert),
+                            valueText = watchSettings.heartAlerts?.highBpm?.let { if (it == 0) offLabel else "$it bpm" } ?: watchDefaultLabel,
                             onClick = { pickingGoalType = "hr_high" }
                         )
                         Divider()
                         VitalSettingChoiceRow(
-                            title = "Low heart rate alert",
-                            valueText = watchSettings.heartAlerts?.lowBpm?.let { if (it == 0) "Off" else "$it bpm" } ?: "Watch default",
+                            title = stringResource(R.string.vital_low_hr_alert),
+                            valueText = watchSettings.heartAlerts?.lowBpm?.let { if (it == 0) offLabel else "$it bpm" } ?: watchDefaultLabel,
                             onClick = { pickingGoalType = "hr_low" }
                         )
                         Divider()
                         VitalSettingToggleRow(
-                            title = "Continuous heart rate",
+                            title = stringResource(R.string.vital_continuous_hr),
                             checked = watchSettings.continuousHeartRate ?: false,
                             onChange = { controller.setContinuousHeartRate(it, sendToast) }
                         )
                     }
                     Vital.SPO2 -> {
                         VitalSettingChoiceRow(
-                            title = "Low SpO₂ alert target",
-                            valueText = watchSettings.heartAlerts?.lowSpo2?.let { if (it == 0) "Off" else "< $it%" } ?: "Watch default",
+                            title = stringResource(R.string.vital_low_spo2_alert),
+                            valueText = watchSettings.heartAlerts?.lowSpo2?.let { if (it == 0) offLabel else "< $it%" } ?: watchDefaultLabel,
                             onClick = { pickingGoalType = "spo2_low" }
                         )
                         Divider()
                         VitalSettingToggleRow(
-                            title = "All-day SpO₂ monitoring",
+                            title = stringResource(R.string.vital_all_day_spo2),
                             checked = watchSettings.allDaySpo2 ?: false,
                             onChange = { controller.setAllDaySpo2(it, sendToast) }
                         )
                     }
                     Vital.STRESS -> {
                         VitalSettingChoiceRow(
-                            title = "Daily stress ceiling",
+                            title = stringResource(R.string.vital_stress_ceiling),
                             valueText = "< ${goals.stressGoalMax} (${stressLevel(goals.stressGoalMax - 1)})",
                             onClick = { pickingGoalType = "stress_max" }
                         )
                         Divider()
                         VitalSettingToggleRow(
-                            title = "Stress monitoring",
+                            title = stringResource(R.string.vital_stress_monitoring),
                             checked = watchSettings.stressMonitoring ?: false,
                             onChange = { controller.setStressMonitoring(it, sendToast) }
                         )
@@ -450,7 +474,7 @@ fun VitalDetailScreen(
 
         // Keep the reading history useful without pushing the primary settings far down the screen.
         if (focus.isNotEmpty()) {
-            item { CmfSectionLabel("Readings") }
+            item { CmfSectionLabel(stringResource(R.string.vital_readings)) }
             item {
                 val sorted = focus.sortedByDescending { it.time }
                 val shown = sorted.take(if (showAllReadings) MAX_READINGS else PREVIEW_READINGS)
@@ -472,7 +496,7 @@ fun VitalDetailScreen(
                     if (sorted.size > PREVIEW_READINGS) {
                         Divider()
                         Text(
-                            text = if (showAllReadings) "Show fewer readings" else "Show all readings (${minOf(sorted.size, MAX_READINGS)})",
+                            text = if (showAllReadings) stringResource(R.string.vital_show_fewer) else stringResource(R.string.vital_show_all, minOf(sorted.size, MAX_READINGS)),
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.sp,
@@ -481,7 +505,7 @@ fun VitalDetailScreen(
                         )
                     }
                     if (sorted.size > MAX_READINGS && showAllReadings) {
-                        Text("Showing the newest $MAX_READINGS of ${sorted.size}", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
+                        Text(stringResource(R.string.vital_showing_newest, MAX_READINGS, sorted.size), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
                     }
                 }
             }
@@ -490,12 +514,17 @@ fun VitalDetailScreen(
         // About + quick link to full device watch settings
         item {
             Column(Modifier.fillMaxWidth().cmfCard().padding(18.dp)) {
-                Text("About ${vital.title.lowercase(Locale.getDefault())}", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
+                val aboutHeading = when (vital) {
+                    Vital.HEART_RATE -> stringResource(R.string.vital_about_hr)
+                    Vital.SPO2 -> stringResource(R.string.vital_about_spo2)
+                    Vital.STRESS -> stringResource(R.string.vital_about_stress)
+                }
+                Text(aboutHeading, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
                 Spacer(Modifier.height(6.dp))
                 Text(about(vital), fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "All watch settings  ›",
+                    stringResource(R.string.vital_all_watch_settings),
                     fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfPrimary,
                     modifier = Modifier.clip(CmfPillShape).clickable(onClick = onOpenWatchSettings).padding(vertical = 6.dp)
                 )
@@ -504,15 +533,16 @@ fun VitalDetailScreen(
     }
 
     val currentAlerts = watchSettings.heartAlerts ?: HeartAlerts()
+    val offText = stringResource(R.string.common_off)
     when (pickingGoalType) {
         "hr_high" -> CmfOptionPickerPopup(
-            title = "High heart rate alert",
+            title = stringResource(R.string.vital_high_hr_alert),
             subtitle = "Alert when resting HR stays above this",
             icon = Icons.Outlined.NotificationsActive,
             iconTint = CmfError,
             options = listOf(0) + (100..180 step 10).toList(),
             selected = watchSettings.heartAlerts?.highBpm,
-            label = { if (it == 0) "Off" else "$it bpm" },
+            label = { if (it == 0) offText else "$it bpm" },
             onConfirm = { picked ->
                 pickingGoalType = null
                 controller.setHeartAlerts(currentAlerts.copy(highBpm = picked), sendToast)
@@ -520,13 +550,13 @@ fun VitalDetailScreen(
             onDismiss = { pickingGoalType = null }
         )
         "hr_low" -> CmfOptionPickerPopup(
-            title = "Low heart rate alert",
+            title = stringResource(R.string.vital_low_hr_alert),
             subtitle = "Alert when resting HR drops below this",
             icon = Icons.Outlined.NotificationsActive,
             iconTint = CmfPrimaryContainer,
             options = listOf(0, 40, 45, 50, 55),
             selected = watchSettings.heartAlerts?.lowBpm,
-            label = { if (it == 0) "Off" else "$it bpm" },
+            label = { if (it == 0) offText else "$it bpm" },
             onConfirm = { picked ->
                 pickingGoalType = null
                 controller.setHeartAlerts(currentAlerts.copy(lowBpm = picked), sendToast)
@@ -534,13 +564,13 @@ fun VitalDetailScreen(
             onDismiss = { pickingGoalType = null }
         )
         "spo2_low" -> CmfOptionPickerPopup(
-            title = "Low SpO₂ alert target",
+            title = stringResource(R.string.vital_low_spo2_alert),
             subtitle = "Alert when measured SpO₂ falls below this",
             icon = Icons.Outlined.TrackChanges,
             iconTint = CmfSecondaryContainer,
             options = listOf(0, 80, 85, 88, 90, 92, 95),
             selected = watchSettings.heartAlerts?.lowSpo2,
-            label = { if (it == 0) "Off" else "$it%" },
+            label = { if (it == 0) offText else "$it%" },
             onConfirm = { picked ->
                 pickingGoalType = null
                 controller.setHeartAlerts(currentAlerts.copy(lowSpo2 = picked), sendToast)
@@ -548,7 +578,7 @@ fun VitalDetailScreen(
             onDismiss = { pickingGoalType = null }
         )
         "stress_max" -> CmfOptionPickerPopup(
-            title = "Daily stress ceiling",
+            title = stringResource(R.string.vital_stress_ceiling),
             subtitle = "Target upper stress score to stay below",
             icon = Icons.Outlined.TrackChanges,
             iconTint = CmfTertiary,

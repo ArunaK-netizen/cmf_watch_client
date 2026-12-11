@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
@@ -45,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
@@ -286,7 +289,7 @@ fun CmfAppHeader(
                 CmfPulseDot(color = if (connected) CmfTertiaryContainer else CmfOnSurfaceVariant.copy(alpha = 0.4f))
                 Spacer(modifier = Modifier.width(6.dp))
                 val status = buildString {
-                    append(if (connected) "Connected" else "Offline")
+                    append(stringResource(if (connected) R.string.status_connected else R.string.status_offline))
                     if (battery != null) append(" · $battery%")
                 }
                 Text(
@@ -303,13 +306,14 @@ fun CmfAppHeader(
 
         Spacer(modifier = Modifier.width(8.dp))
 
+        val accountDesc = stringResource(R.string.account_title)
         Box(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onAvatarClick)
                 .semantics {
-                    contentDescription = "Account & backup"
+                    contentDescription = accountDesc
                     role = Role.Button
                 },
             contentAlignment = Alignment.Center

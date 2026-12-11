@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Delete
@@ -89,6 +90,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -100,7 +102,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.ble.WatchCommands
+import com.cmfwatch.companion.features.EmergencySosStore
 import com.cmfwatch.companion.features.HeartAlerts
 import com.cmfwatch.companion.features.MediaBridge
 import com.cmfwatch.companion.features.Reminder
@@ -167,7 +171,8 @@ enum class SettingsPage {
     WEATHER,
     WORLD_CLOCK,
     REMINDERS,
-    WOMENS_HEALTH
+    WOMENS_HEALTH,
+    EMERGENCY_SOS
 }
 
 @Composable
@@ -195,6 +200,7 @@ fun WatchSettingsScreen(
         SettingsPage.WORLD_CLOCK -> WorldClockSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.REMINDERS -> TaskReminderSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
         SettingsPage.WOMENS_HEALTH -> WomensHealthSettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
+        SettingsPage.EMERGENCY_SOS -> EmergencySosSettings(backLabel = "Watch settings", onBack = { onNavigate(SettingsPage.MAIN) }, modifier = modifier)
     }
 }
 
@@ -235,7 +241,7 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
     val goals = remember(context, goalVersion) { UserGoalStore(context).getGoals() }
     var showGoalDialog by remember { mutableStateOf(false) }
 
-    SettingsList(title = "Watch settings", backLabel = "Device", onBack = onBack, modifier = modifier) {
+    SettingsList(title = stringResource(R.string.settings_title), backLabel = stringResource(R.string.nav_device), onBack = onBack, modifier = modifier) {
         item { ConnectionNote(connected) }
 
         item {
@@ -342,24 +348,48 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
             }
         }
 
-        item { GroupTitle("Health monitoring") }
+        item { GroupTitle(stringResource(R.string.settings_group_health)) }
         item {
+            val sosConfig by remember { EmergencySosStore.getInstance(context) }.config.collectAsState()
             Group {
-                ToggleRow("Continuous heart rate", "Measures heart rate automatically through the day", settings.continuousHeartRate) {
+                NavRow(
+                    icon = Icons.Outlined.HealthAndSafety,
+                    title = stringResource(R.string.sos_row_title),
+                    subtitle = when {
+                        !sosConfig.enabled -> stringResource(R.string.sos_row_off)
+                        sosConfig.contacts.isEmpty() -> stringResource(R.string.sos_row_no_contacts)
+                        else -> stringResource(R.string.sos_row_active, sosConfig.contacts.size, sosConfig.countdownSeconds)
+                    },
+                    onClick = { onNavigate(SettingsPage.EMERGENCY_SOS) }
+                )
+                Divider()
+                ToggleRow(
+                    stringResource(R.string.settings_continuous_hr),
+                    stringResource(R.string.settings_continuous_hr_sub),
+                    settings.continuousHeartRate
+                ) {
                     controller.setContinuousHeartRate(it, toast)
                 }
                 Divider()
-                ToggleRow("All-day SpO₂", "Measures blood oxygen periodically; uses more battery", settings.allDaySpo2) {
+                ToggleRow(
+                    stringResource(R.string.settings_all_day_spo2),
+                    stringResource(R.string.settings_all_day_spo2_sub),
+                    settings.allDaySpo2
+                ) {
                     controller.setAllDaySpo2(it, toast)
                 }
                 Divider()
-                ToggleRow("Stress monitoring", "Estimates stress from heart-rate data", settings.stressMonitoring) {
+                ToggleRow(
+                    stringResource(R.string.vital_stress_monitoring),
+                    stringResource(R.string.settings_stress_sub),
+                    settings.stressMonitoring
+                ) {
                     controller.setStressMonitoring(it, toast)
                 }
             }
         }
 
-        item { GroupTitle("Alerts & Do Not Disturb") }
+        item { GroupTitle(stringResource(R.string.settings_group_alerts)) }
         item {
             val alerts = settings.heartAlerts ?: HeartAlerts()
             Group {
@@ -409,7 +439,7 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
             }
         }
 
-        item { GroupTitle("Reminders") }
+        item { GroupTitle(stringResource(R.string.settings_group_reminders)) }
         item {
             Group {
                 NavRow(
@@ -439,7 +469,7 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
             }
         }
 
-        item { GroupTitle("Display & units") }
+        item { GroupTitle(stringResource(R.string.settings_group_display)) }
         item {
             Group {
                 ToggleRow("Raise to wake", "Turn the screen on when you lift your wrist", settings.wristRaise) {

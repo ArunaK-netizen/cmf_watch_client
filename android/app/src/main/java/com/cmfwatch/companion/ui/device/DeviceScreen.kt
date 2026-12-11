@@ -1,5 +1,6 @@
 package com.cmfwatch.companion.ui.device
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,10 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
@@ -37,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,17 +51,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.storage.AppLanguage
+import com.cmfwatch.companion.storage.AppLocaleManager
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfConfirmPopup
+import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
 import com.cmfwatch.companion.ui.components.cmfCard
+import com.cmfwatch.companion.widgets.CmfWidgetsUpdater
 import com.cmfwatch.companion.ui.components.isCmfConnected
 import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfError
@@ -80,24 +90,40 @@ private val PillShape = RoundedCornerShape(50)
 /** Connection status as one short line plus a colour, derived only from real state. */
 data class ConnectionStatus(val label: String, val color: Color, val busy: Boolean)
 
-fun DashboardSummary.connectionStatus(): ConnectionStatus = when {
-    !bluetoothEnabled -> ConnectionStatus("Bluetooth is off", CmfOnSurfaceVariant, false)
-    connectionState == DeviceConnectionState.SYNCING -> ConnectionStatus("Syncing", CmfTertiaryContainer, true)
-    connectionState == DeviceConnectionState.CONNECTED_PAIRED -> ConnectionStatus("Connected", CmfTertiaryContainer, false)
-    connectionState.isConnecting() -> ConnectionStatus("Connecting…", CmfPrimaryContainer, true)
-    isReconnecting -> ConnectionStatus("Reconnecting…", CmfPrimaryContainer, true)
-    connectionState == DeviceConnectionState.ERROR -> ConnectionStatus("Couldn't connect", CmfError, false)
-    else -> ConnectionStatus("Disconnected", CmfOnSurfaceVariant, false)
+fun DashboardSummary.connectionStatus(context: android.content.Context? = null): ConnectionStatus {
+    fun s(resId: Int, fallback: String): String = context?.getString(resId) ?: fallback
+    return when {
+        !bluetoothEnabled -> ConnectionStatus(s(R.string.status_bluetooth_off, "Bluetooth is off"), CmfOnSurfaceVariant, false)
+        connectionState == DeviceConnectionState.SYNCING -> ConnectionStatus(s(R.string.status_syncing, "Syncing"), CmfTertiaryContainer, true)
+        connectionState == DeviceConnectionState.CONNECTED_PAIRED -> ConnectionStatus(s(R.string.status_connected, "Connected"), CmfTertiaryContainer, false)
+        connectionState.isConnecting() -> ConnectionStatus(s(R.string.status_connecting, "Connecting…"), CmfPrimaryContainer, true)
+        isReconnecting -> ConnectionStatus(s(R.string.status_reconnecting, "Reconnecting…"), CmfPrimaryContainer, true)
+        connectionState == DeviceConnectionState.ERROR -> ConnectionStatus(s(R.string.status_couldnt_connect, "Couldn't connect"), CmfError, false)
+        else -> ConnectionStatus(s(R.string.status_disconnected, "Disconnected"), CmfOnSurfaceVariant, false)
+    }
 }
 
-fun formatLastSynced(at: Instant?, now: Instant = Instant.now()): String {
-    if (at == null) return "Not synced yet"
+fun formatLastSynced(
+    at: Instant?,
+    context: android.content.Context? = null,
+    now: Instant = Instant.now()
+): String {
+    if (at == null) return context?.getString(R.string.sync_not_yet) ?: "Not synced yet"
     val d = Duration.between(at, now)
     return when {
-        d.toMinutes() < 1 -> "Just now"
-        d.toMinutes() < 60 -> "${d.toMinutes()}m ago"
-        d.toHours() < 24 -> "${d.toHours()}h ago"
-        else -> "${d.toDays()}d ago"
+        d.toMinutes() < 1 -> context?.getString(R.string.sync_just_now) ?: "Just now"
+        d.toMinutes() < 60 -> {
+            val m = d.toMinutes().toInt()
+            context?.getString(R.string.sync_mins_ago, m) ?: "${m}m ago"
+        }
+        d.toHours() < 24 -> {
+            val h = d.toHours().toInt()
+            context?.getString(R.string.sync_hours_ago, h) ?: "${h}h ago"
+        }
+        else -> {
+            val days = d.toDays().toInt()
+            context?.getString(R.string.sync_days_ago, days) ?: "${days}d ago"
+        }
     }
 }
 
@@ -117,14 +143,17 @@ fun DeviceScreen(
     onFlashWatchface: (ByteArray, (Float) -> Unit, (Boolean) -> Unit) -> Unit,
     onOpenWatchSettings: () -> Unit,
     onOpenWatchFaces: () -> Unit,
+    onOpenAiCoachSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showUnpairDialog by remember { mutableStateOf(false) }
     var showWatchFaces by remember { mutableStateOf(false) }
+    var showLanguagePicker by remember { mutableStateOf(false) }
     var findingWatch by remember { mutableStateOf(false) }
+    val currentLanguage = remember(context) { AppLocaleManager.currentLanguage(context) }
 
-    val status = summary.connectionStatus()
+    val status = summary.connectionStatus(context)
     val ready = summary.connectionState.isReady()
     val name = summary.deviceName ?: "CMF Watch Pro 2"
 
@@ -224,7 +253,7 @@ fun DeviceScreen(
                     ) {
                         CompactStat(
                             icon = if (summary.isDeviceCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
-                            label = "Battery",
+                            label = stringResource(R.string.device_battery),
                             value = when {
                                 summary.deviceBatteryLevel == null -> "--"
                                 summary.isDeviceCharging -> "${summary.deviceBatteryLevel}% ⚡"
@@ -236,15 +265,15 @@ fun DeviceScreen(
                         Box(Modifier.width(1.dp).height(26.dp).background(CmfOutlineVariant.copy(alpha = 0.45f)))
                         CompactStat(
                             icon = Icons.Outlined.Sync,
-                            label = "Sync",
-                            value = formatLastSynced(summary.lastSyncedAt),
+                            label = stringResource(R.string.device_sync),
+                            value = formatLastSynced(summary.lastSyncedAt, context),
                             accent = if (ready) CmfTertiaryContainer else CmfOnSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                         Box(Modifier.width(1.dp).height(26.dp).background(CmfOutlineVariant.copy(alpha = 0.45f)))
                         CompactStat(
                             icon = Icons.Outlined.Info,
-                            label = "Firmware",
+                            label = stringResource(R.string.device_firmware),
                             value = summary.firmwareVersion ?: "--",
                             accent = CmfPrimary,
                             modifier = Modifier.weight(1f)
@@ -256,19 +285,19 @@ fun DeviceScreen(
             // Primary actions
             item {
                 when {
-                    !summary.bluetoothEnabled -> ActionButton("Turn on Bluetooth", Icons.Outlined.BluetoothDisabled, primary = true, onClick = onEnableBluetooth)
+                    !summary.bluetoothEnabled -> ActionButton(stringResource(R.string.device_turn_on_bt), Icons.Outlined.BluetoothDisabled, primary = true, onClick = onEnableBluetooth)
                     !ready && !summary.connectionState.isConnecting() && !summary.isReconnecting ->
-                        ActionButton("Reconnect", Icons.Outlined.Refresh, primary = true, onClick = onReconnect)
+                        ActionButton(stringResource(R.string.device_reconnect), Icons.Outlined.Refresh, primary = true, onClick = onReconnect)
                     else -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ActionButton(
-                            text = if (summary.connectionState == DeviceConnectionState.SYNCING) "Syncing…" else "Sync now",
+                            text = if (summary.connectionState == DeviceConnectionState.SYNCING) stringResource(R.string.device_syncing) else stringResource(R.string.device_sync_now),
                             icon = Icons.Outlined.Sync,
                             primary = true,
                             enabled = summary.connectionState == DeviceConnectionState.CONNECTED_PAIRED,
                             onClick = onSyncNow
                         )
                         ActionButton(
-                            text = if (findingWatch) "Ringing…" else "Find watch",
+                            text = if (findingWatch) stringResource(R.string.device_ringing) else stringResource(R.string.device_find_watch),
                             icon = Icons.Outlined.Sensors,
                             enabled = ready && !findingWatch,
                             onClick = {
@@ -277,7 +306,7 @@ fun DeviceScreen(
                                     findingWatch = false
                                     Toast.makeText(
                                         context,
-                                        if (sent) "Sent — your watch should vibrate." else "Couldn't reach your watch.",
+                                        context.getString(if (sent) R.string.device_find_sent else R.string.device_find_failed),
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -290,8 +319,8 @@ fun DeviceScreen(
             item {
                 SettingRow(
                     icon = Icons.Outlined.Tune,
-                    title = "Watch settings",
-                    subtitle = "Weather, world clock, cycle tracking, alerts, alarms",
+                    title = stringResource(R.string.device_watch_settings),
+                    subtitle = stringResource(R.string.device_watch_settings_sub),
                     onClick = onOpenWatchSettings
                 )
             }
@@ -299,17 +328,42 @@ fun DeviceScreen(
             item {
                 SettingRow(
                     icon = Icons.Outlined.Palette,
-                    title = "Watch faces",
-                    subtitle = "Browse community faces or install a .bin file",
+                    title = stringResource(R.string.device_watch_faces),
+                    subtitle = stringResource(R.string.device_watch_faces_sub),
                     onClick = onOpenWatchFaces
+                )
+            }
+
+            item {
+                val langLabel = when (currentLanguage) {
+                    AppLanguage.SYSTEM -> stringResource(R.string.lang_system)
+                    AppLanguage.ENGLISH -> stringResource(R.string.lang_english)
+                    AppLanguage.FRENCH -> stringResource(R.string.lang_french)
+                }
+                SettingRow(
+                    icon = Icons.Outlined.Language,
+                    title = stringResource(R.string.lang_title),
+                    subtitle = langLabel,
+                    onClick = { showLanguagePicker = true }
+                )
+            }
+
+            item {
+                val aiStore = remember { com.cmfwatch.companion.coach.AiCoachStore.getInstance(context) }
+                val aiConfig by aiStore.config.collectAsState()
+                SettingRow(
+                    icon = Icons.Outlined.AutoAwesome,
+                    title = stringResource(R.string.coach_settings_title),
+                    subtitle = com.cmfwatch.companion.ui.settings.providerName(context, aiConfig.provider),
+                    onClick = onOpenAiCoachSettings
                 )
             }
 
             item {
                 SettingRow(
                     icon = Icons.Outlined.SystemUpdate,
-                    title = "Check for app updates",
-                    subtitle = if (currentVersionLabel.isNotBlank()) "Installed $currentVersionLabel · GitHub Releases" else "GitHub Releases",
+                    title = stringResource(R.string.device_check_updates),
+                    subtitle = if (currentVersionLabel.isNotBlank()) stringResource(R.string.device_updates_installed_sub, currentVersionLabel) else stringResource(R.string.device_updates_sub),
                     onClick = onCheckUpdates
                 )
             }
@@ -320,13 +374,38 @@ fun DeviceScreen(
                     modifier = Modifier.fillMaxWidth().cmfCard()
                 ) {
                     if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
-                        PlainRow("Disconnect for now", "The app reconnects when you tap Reconnect", CmfOnSurface, onDisconnectDevice)
+                        PlainRow(stringResource(R.string.device_disconnect), stringResource(R.string.device_disconnect_sub), CmfOnSurface, onDisconnectDevice)
                         Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.4f)))
                     }
-                    PlainRow("Unpair watch", "Removes the watch and its data from this app", CmfError) { showUnpairDialog = true }
+                    PlainRow(stringResource(R.string.device_unpair), stringResource(R.string.device_unpair_sub), CmfError) { showUnpairDialog = true }
                 }
             }
         }
+    }
+
+    if (showLanguagePicker) {
+        CmfOptionPickerPopup(
+            title = stringResource(R.string.lang_title),
+            subtitle = stringResource(R.string.lang_picker_subtitle),
+            icon = Icons.Outlined.Language,
+            iconTint = CmfPrimary,
+            options = AppLanguage.entries,
+            selected = currentLanguage,
+            label = { lang ->
+                when (lang) {
+                    AppLanguage.SYSTEM -> context.getString(R.string.lang_system)
+                    AppLanguage.ENGLISH -> context.getString(R.string.lang_english)
+                    AppLanguage.FRENCH -> context.getString(R.string.lang_french)
+                }
+            },
+            onConfirm = { selectedLang ->
+                showLanguagePicker = false
+                AppLocaleManager.setLanguage(context, selectedLang)
+                CmfWidgetsUpdater.scheduleRefresh(context, delayMs = 0L)
+                (context as? Activity)?.recreate()
+            },
+            onDismiss = { showLanguagePicker = false }
+        )
     }
 
     if (showWatchFaces) {
@@ -339,11 +418,11 @@ fun DeviceScreen(
 
     if (showUnpairDialog) {
         CmfConfirmPopup(
-            title = "Unpair $name?",
-            body = "This removes the pairing from this phone and clears synced watch data stored in this app.",
-            warningNote = "Data already on your watch is not affected. Reset the watch in its system settings if pairing to another phone.",
+            title = stringResource(R.string.device_unpair_title, name),
+            body = stringResource(R.string.device_unpair_body),
+            warningNote = stringResource(R.string.device_unpair_warning),
             icon = Icons.Outlined.LinkOff,
-            confirmText = "Unpair",
+            confirmText = stringResource(R.string.device_unpair_confirm),
             destructive = true,
             onConfirm = {
                 showUnpairDialog = false

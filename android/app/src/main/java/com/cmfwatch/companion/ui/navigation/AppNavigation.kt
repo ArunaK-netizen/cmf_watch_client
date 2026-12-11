@@ -33,10 +33,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,11 +60,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.backup.GoogleDriveBackupManager
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.features.HeartSosManager
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
@@ -74,6 +79,8 @@ import com.cmfwatch.companion.ui.activity.WorkoutMetricDetailScreen
 import com.cmfwatch.companion.ui.activity.WorkoutMetricPage
 import com.cmfwatch.companion.ui.components.AccountBackupPopup
 import com.cmfwatch.companion.ui.components.AppUpdatePopup
+import com.cmfwatch.companion.ui.components.CmfDialogActions
+import com.cmfwatch.companion.ui.components.CmfPopupDialog
 import com.cmfwatch.companion.ui.device.DeviceScreen
 import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
@@ -95,15 +102,20 @@ import com.cmfwatch.companion.ui.theme.InterFontFamily
 import com.cmfwatch.companion.ui.vitals.Vital
 import com.cmfwatch.companion.ui.vitals.VitalDetailScreen
 import com.cmfwatch.companion.update.AppUpdateManager
+import com.cmfwatch.companion.widgets.CmfWidgetTargets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 
-enum class NavDestination(val label: String, val icon: ImageVector) {
-    TODAY("Today", Icons.Outlined.DonutLarge),
-    VITALS("Vitals", Icons.Outlined.MonitorHeart),
-    WORKOUTS("Workouts", Icons.Outlined.DirectionsRun),
-    DEVICE("Device", Icons.Outlined.Watch)
+enum class NavDestination(val labelRes: Int, val icon: ImageVector) {
+    TODAY(R.string.nav_today, Icons.Outlined.DonutLarge),
+    VITALS(R.string.nav_vitals, Icons.Outlined.MonitorHeart),
+    WORKOUTS(R.string.nav_workouts, Icons.Outlined.DirectionsRun),
+    COACH(R.string.nav_coach, Icons.Outlined.AutoAwesome),
+    DEVICE(R.string.nav_device, Icons.Outlined.Watch);
+
+    @Composable
+    fun localizedLabel(): String = stringResource(labelRes)
 }
 
 /** All user actions the shell can trigger; implemented by MainActivity / HomeViewModel. */
@@ -134,11 +146,14 @@ fun AppNavigationShell(
     summary: DashboardSummary,
     hasPermissions: Boolean,
     actions: AppActions,
+    widgetLaunchTarget: String? = null,
+    onConsumeWidgetLaunchTarget: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var currentDestination by rememberSaveable { mutableStateOf(NavDestination.TODAY) }
     var vitalDetail by rememberSaveable { mutableStateOf<Vital?>(null) }
     var isViewingSleepDetail by rememberSaveable { mutableStateOf(false) }
+    var isViewingAiCoachSettings by rememberSaveable { mutableStateOf(false) }
     var workoutMetricPage by rememberSaveable { mutableStateOf<WorkoutMetricPage?>(null) }
     var selectedWorkoutStartMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -162,6 +177,48 @@ fun AppNavigationShell(
         updater.checkOnStartupIfNeeded()
     }
 
+    LaunchedEffect(widgetLaunchTarget) {
+        val target = widgetLaunchTarget ?: return@LaunchedEffect
+        settingsPage = null
+        watchFacesOpen = false
+        selectedWorkoutStartMs = null
+        workoutMetricPage = null
+        isViewingAiCoachSettings = false
+        when (target) {
+            CmfWidgetTargets.TODAY -> {
+                currentDestination = NavDestination.TODAY
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.DEVICE -> {
+                currentDestination = NavDestination.DEVICE
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.WORKOUTS -> {
+                currentDestination = NavDestination.WORKOUTS
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.SLEEP -> {
+                currentDestination = NavDestination.VITALS
+                vitalDetail = null
+                isViewingSleepDetail = true
+            }
+            CmfWidgetTargets.HEART_RATE -> {
+                currentDestination = NavDestination.VITALS
+                isViewingSleepDetail = false
+                vitalDetail = Vital.HEART_RATE
+            }
+            CmfWidgetTargets.SPO2 -> {
+                currentDestination = NavDestination.VITALS
+                isViewingSleepDetail = false
+                vitalDetail = Vital.SPO2
+            }
+        }
+        onConsumeWidgetLaunchTarget()
+    }
+
     LaunchedEffect(summary.isPairedWithWatch) {
         if (!summary.isPairedWithWatch) {
             pairingFlowOpen = true
@@ -177,7 +234,7 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || isViewingAiCoachSettings || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
             settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
             watchFacesOpen -> watchFacesOpen = false
@@ -189,6 +246,7 @@ fun AppNavigationShell(
             workoutMetricPage != null -> workoutMetricPage = null
             vitalDetail != null -> vitalDetail = null
             isViewingSleepDetail -> isViewingSleepDetail = false
+            isViewingAiCoachSettings -> isViewingAiCoachSettings = false
             else -> currentDestination = NavDestination.TODAY
         }
     }
@@ -238,11 +296,12 @@ fun AppNavigationShell(
             watchFacesOpen && summary.isPairedWithWatch -> "faces"
             selectedWorkout != null -> "workoutDetail:${selectedWorkout.startTime.toEpochMilli()}"
             workoutMetricPage != null -> "workoutMetric:${workoutMetricPage!!.name}"
+            isViewingAiCoachSettings -> "aiCoachSettings"
             isViewingSleepDetail -> "sleep"
             vitalDetail != null -> "vital:${vitalDetail!!.name}"
             else -> "tab:${currentDestination.name}"
         }
-        val parentLabel = currentDestination.label
+        val parentLabel = currentDestination.localizedLabel()
 
         AnimatedContent(
             targetState = screen,
@@ -313,9 +372,14 @@ fun AppNavigationShell(
                 target.startsWith("workoutMetric:") -> WorkoutMetricDetailScreen(
                     page = WorkoutMetricPage.valueOf(target.removePrefix("workoutMetric:")),
                     summary = summary,
-                    backLabel = NavDestination.WORKOUTS.label,
+                    backLabel = NavDestination.WORKOUTS.localizedLabel(),
                     onBack = { workoutMetricPage = null },
                     onWorkoutClick = { w -> selectedWorkoutStartMs = w.startTime.toEpochMilli() }
+                )
+                target == "aiCoachSettings" -> com.cmfwatch.companion.ui.settings.AiCoachSettingsScreen(
+                    summary = summary,
+                    backLabel = parentLabel,
+                    onBack = { isViewingAiCoachSettings = false }
                 )
                 target == "sleep" -> SleepDetailScreen(
                     sessions = summary.sleepSessionsAll,
@@ -332,6 +396,11 @@ fun AppNavigationShell(
                         vitalDetail = null
                         currentDestination = NavDestination.DEVICE
                         settingsPage = SettingsPage.MAIN
+                    },
+                    onOpenEmergencySos = {
+                        vitalDetail = null
+                        currentDestination = NavDestination.DEVICE
+                        settingsPage = SettingsPage.EMERGENCY_SOS
                     }
                 )
                 else -> TabContent(
@@ -353,6 +422,7 @@ fun AppNavigationShell(
                         settingsPage = SettingsPage.WOMENS_HEALTH
                     },
                     onOpenWatchFaces = { watchFacesOpen = true },
+                    onOpenAiCoachSettings = { isViewingAiCoachSettings = true },
                     onOpenAccount = { showAccountPopup = true },
                     onCheckUpdates = { scope.launch { updater.checkManually() } },
                     onPair = {
@@ -374,6 +444,7 @@ fun AppNavigationShell(
                     selectedWorkoutStartMs = null
                     workoutMetricPage = null
                     isViewingSleepDetail = false
+                    isViewingAiCoachSettings = false
                     currentDestination = it
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -393,6 +464,25 @@ fun AppNavigationShell(
             state = updateState,
             updater = updater
         )
+
+        val sosCountdown by HeartSosManager.countdown.collectAsState()
+        sosCountdown?.let { c ->
+            CmfPopupDialog(
+                title = stringResource(if (c.isTest) R.string.sos_popup_test_title else R.string.sos_popup_title),
+                subtitle = stringResource(R.string.sos_alerting_in, c.event.bpm, c.secondsRemaining),
+                icon = Icons.Outlined.HealthAndSafety,
+                iconTint = CmfError,
+                onDismissRequest = {},
+                footer = {
+                    CmfDialogActions(
+                        confirmText = stringResource(R.string.common_im_ok_cancel),
+                        dismissText = stringResource(R.string.common_send_now),
+                        onDismiss = { HeartSosManager.sendNow(context) },
+                        onConfirm = { HeartSosManager.cancelCountdown(context) }
+                    )
+                }
+            ) {}
+        }
     }
 }
 
@@ -423,6 +513,7 @@ private fun TabContent(
     onOpenWatchSettings: () -> Unit,
     onOpenWomensHealth: () -> Unit,
     onOpenWatchFaces: () -> Unit,
+    onOpenAiCoachSettings: () -> Unit,
     onOpenAccount: () -> Unit,
     onCheckUpdates: () -> Unit,
     onPair: () -> Unit
@@ -483,6 +574,12 @@ private fun TabContent(
                     onOpenVolume = { onOpenWorkoutMetric(WorkoutMetricPage.VOLUME) },
                     onOpenHistory = { onOpenWorkoutMetric(WorkoutMetricPage.HISTORY) }
                 )
+                NavDestination.COACH -> com.cmfwatch.companion.ui.coach.AiCoachScreen(
+                    summary = summary,
+                    onOpenSettings = onOpenAiCoachSettings,
+                    onStartWorkout = actions.onStartWorkout,
+                    onOpenLiveWorkout = onOpenLiveWorkout
+                )
                 NavDestination.DEVICE -> if (summary.isPairedWithWatch) {
                     DeviceScreen(
                         summary = summary,
@@ -498,7 +595,8 @@ private fun TabContent(
                         onFindWatch = actions.onFindWatch,
                         onFlashWatchface = actions.onFlashWatchface,
                         onOpenWatchSettings = onOpenWatchSettings,
-                        onOpenWatchFaces = onOpenWatchFaces
+                        onOpenWatchFaces = onOpenWatchFaces,
+                        onOpenAiCoachSettings = onOpenAiCoachSettings
                     )
                 } else {
                     NoWatchPlaceholder(onPair = onPair)
@@ -584,12 +682,12 @@ private fun NoWatchPlaceholder(onPair: () -> Unit) {
     ) {
         Icon(Icons.Outlined.Watch, null, tint = CmfPrimaryContainer, modifier = Modifier.size(48.dp))
         Spacer(Modifier.height(12.dp))
-        Text("No watch paired", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = CmfOnSurface)
+        Text(stringResource(R.string.no_watch_paired), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = CmfOnSurface)
         Spacer(Modifier.height(6.dp))
-        Text("Pair your CMF Watch to start syncing.", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+        Text(stringResource(R.string.no_watch_paired_desc), fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
         Spacer(Modifier.height(20.dp))
         Text(
-            "Pair watch",
+            stringResource(R.string.pair_watch_btn),
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 15.sp,
@@ -646,16 +744,17 @@ fun CmfBottomNav(
                             interactionSource = interaction,
                             indication = null
                         ) { onDestinationSelected(destination) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
                 ) {
+                    val navLabel = destination.localizedLabel()
                     Icon(
                         imageVector = destination.icon,
-                        contentDescription = destination.label,
+                        contentDescription = navLabel,
                         tint = tint,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = destination.label,
+                        text = navLabel,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,

@@ -19,7 +19,7 @@ Users may choose to sign in and back up or restore settings, goals, and synced t
 
 ## Network use
 
-Network access supports community watch-face browsing, weather, optional Google Drive backup, and checking GitHub Releases for app updates. Core Bluetooth watch communication and locally stored history do not require a project backend.
+Network access supports community watch-face browsing, OpenStreetMap/Carto street map tiles for GPS workout maps, weather, optional client-side encrypted Google Drive backup, and checking GitHub Releases for app updates. Core Bluetooth watch communication and locally stored history do not require a project backend.
 
 ## Security reports
 

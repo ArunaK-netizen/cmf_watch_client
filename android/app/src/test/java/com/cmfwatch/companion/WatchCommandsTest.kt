@@ -266,6 +266,16 @@ class WatchCommandsTest {
         )
         assertEquals(24, gps.size)
         assertEquals("69248100" + "2e3ffd9b" + "07bb4f13" + "00000096" + "00000398" + "000000b4", hex(gps))
+
+        assertEquals(WatchCommands.LinkageReplyKind.IDLE_OR_STOPPED, WatchCommands.LinkageAction.classifyReply(0x80))
+        assertEquals(WatchCommands.LinkageReplyKind.IDLE_OR_STOPPED, WatchCommands.LinkageAction.classifyReply(0x85))
+        assertEquals(WatchCommands.LinkageReplyKind.IDLE_OR_STOPPED, WatchCommands.LinkageAction.classifyReply(WatchCommands.LinkageAction.STOP))
+        assertEquals(WatchCommands.LinkageReplyKind.PREPARED, WatchCommands.LinkageAction.classifyReply(0x81))
+        assertEquals(WatchCommands.LinkageReplyKind.PREPARED, WatchCommands.LinkageAction.classifyReply(WatchCommands.LinkageAction.PREPARE))
+        assertEquals(WatchCommands.LinkageReplyKind.RUNNING, WatchCommands.LinkageAction.classifyReply(0x82))
+        assertEquals(WatchCommands.LinkageReplyKind.RUNNING, WatchCommands.LinkageAction.classifyReply(0x84))
+        assertEquals(WatchCommands.LinkageReplyKind.PAUSED, WatchCommands.LinkageAction.classifyReply(0x83))
+        assertEquals(WatchCommands.LinkageReplyKind.OTHER, WatchCommands.LinkageAction.classifyReply(0x00))
     }
 
     @Test

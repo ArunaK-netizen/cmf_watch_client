@@ -54,6 +54,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<DashboardSummary> = _uiState.asStateFlow()
 
+    // Initialized before `init` so synchronous StateFlow collectors during startup never see null.
+    private enum class Refresh { HEART_RATE, ACTIVITY, SLEEP, WORKOUTS, VITALS }
+    private val pendingRefresh = mutableSetOf<Refresh>()
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    private var refreshRunning = false
+
     // Timestamps of the newest point readings, so a late-arriving older batch can't overwrite them.
 
     init {
@@ -79,7 +85,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------------------------
 
     private fun observeConnection() {
-        viewModelScope.launch { ble.connectionState.collect { s -> _uiState.update { it.copy(connectionState = s) } } }
+        viewModelScope.launch {
+            ble.connectionState.collect { s ->
+                _uiState.update { it.copy(connectionState = s) }
+                com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(app)
+            }
+        }
         viewModelScope.launch { ble.connectionMessage.collect { m -> _uiState.update { it.copy(connectionMessage = m) } } }
         viewModelScope.launch { ble.isReconnecting.collect { r -> _uiState.update { it.copy(isReconnecting = r) } } }
         viewModelScope.launch { ble.isScanning.collect { s -> _uiState.update { it.copy(isScanning = s) } } }
@@ -189,7 +200,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Live workout on the watch.
-        viewModelScope.launch { ble.isWorkoutActive.collect { a -> _uiState.update { it.copy(isWorkoutActive = a) } } }
+        viewModelScope.launch {
+            ble.isWorkoutActive.collect { a ->
+                _uiState.update { it.copy(isWorkoutActive = a) }
+                com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(app)
+            }
+        }
         viewModelScope.launch { ble.isWorkoutLinked.collect { l -> _uiState.update { it.copy(isWorkoutLinked = l) } } }
         viewModelScope.launch { ble.isWorkoutPaused.collect { p -> _uiState.update { it.copy(isWorkoutPaused = p) } } }
         viewModelScope.launch { ble.activeWorkoutType.collect { t -> _uiState.update { it.copy(activeWorkoutType = t) } } }
@@ -202,12 +218,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     // A sync delivers dozens of batches within a second. Re-reading history and republishing the
     // whole dashboard for each one makes every screen recompute its charts on the main thread, so
     // refreshes are coalesced and run once the burst settles.
-    private enum class Refresh { HEART_RATE, ACTIVITY, SLEEP, WORKOUTS, VITALS }
-    private val pendingRefresh = mutableSetOf<Refresh>()
-    private var refreshJob: kotlinx.coroutines.Job? = null
-
-    private var refreshRunning = false
-
     // Runs on the main thread (viewModelScope), so the set and flags need no locking.
     private fun scheduleRefresh(kind: Refresh) {
         pendingRefresh += kind
@@ -267,6 +277,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistSnapshot()
+        withContext(Dispatchers.Default) {
+            com.cmfwatch.companion.features.HeartSosManager.evaluateLatestSync(app)
+        }
     }
 
     private suspend fun refreshActivity() {
@@ -357,7 +370,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun persistSnapshot() {
         val s = _uiState.value
-        viewModelScope.launch(Dispatchers.IO) { snapshotStore.save(s) }
+        viewModelScope.launch(Dispatchers.IO) {
+            snapshotStore.save(s)
+            com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(app)
+        }
     }
 
     private fun Instant.isToday(): Boolean {

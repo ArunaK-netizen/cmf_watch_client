@@ -52,10 +52,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.backup.BackupSyncPolicy
 import com.cmfwatch.companion.backup.DriveActionState
 import com.cmfwatch.companion.backup.DriveAuthOutcome
@@ -173,8 +175,8 @@ fun AccountBackupPopup(
     val busy = actionState is DriveActionState.Busy
 
     CmfPopupDialog(
-        title = if (account == null) "Account & Backup" else account!!.displayName,
-        subtitle = account?.email ?: "Save your watch history & settings to your own Google Drive",
+        title = if (account == null) stringResource(R.string.account_title) else account!!.displayName,
+        subtitle = account?.email ?: stringResource(R.string.account_sub),
         icon = if (account != null) Icons.Outlined.CloudDone else Icons.Outlined.Person,
         iconTint = if (account != null) CmfTertiaryContainer else CmfPrimaryContainer,
         showCloseButton = true,
@@ -220,7 +222,7 @@ fun AccountBackupPopup(
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Sign in with Google", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
+                Text(stringResource(R.string.account_sign_in_google), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
             }
         } else {
             val acc = account!!
@@ -301,7 +303,7 @@ fun AccountBackupPopup(
             ) {
                 ActionChip(
                     icon = Icons.Outlined.CloudUpload,
-                    label = "Back up",
+                    label = stringResource(R.string.account_backup),
                     primary = true,
                     enabled = !busy && activity != null,
                     modifier = Modifier.weight(1f)
@@ -316,7 +318,7 @@ fun AccountBackupPopup(
                 }
                 ActionChip(
                     icon = Icons.Outlined.CloudDownload,
-                    label = "Restore",
+                    label = stringResource(R.string.account_restore),
                     primary = false,
                     enabled = !busy && activity != null,
                     modifier = Modifier.weight(1f)
@@ -476,14 +478,14 @@ fun AccountBackupPopup(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionChip(
                 icon = Icons.Outlined.FileUpload,
-                label = "Export JSON",
+                label = stringResource(R.string.account_export_json),
                 primary = false,
                 enabled = !busy,
                 modifier = Modifier.weight(1f)
             ) { exportJsonLauncher.launch("cmf_companion_backup.json") }
             ActionChip(
                 icon = Icons.Outlined.FileDownload,
-                label = "Import JSON",
+                label = stringResource(R.string.account_import_json),
                 primary = false,
                 enabled = !busy,
                 modifier = Modifier.weight(1f)
@@ -507,8 +509,8 @@ fun AccountBackupPopup(
             Icon(Icons.Outlined.SystemUpdate, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("Check for app updates", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfOnSurface)
-                Text("Installed $currentVersionLabel", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.device_check_updates), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfOnSurface)
+                Text(stringResource(R.string.account_installed_fmt, currentVersionLabel), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             }
         }
 
@@ -525,7 +527,7 @@ fun AccountBackupPopup(
             ) {
                 Icon(Icons.Outlined.Logout, null, tint = CmfError, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Sign out", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfError)
+                Text(stringResource(R.string.account_sign_out), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = CmfError)
             }
         }
     }

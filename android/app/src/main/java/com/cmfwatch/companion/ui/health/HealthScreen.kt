@@ -52,9 +52,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyReport
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
@@ -106,7 +108,12 @@ private val SoftCardShadow = Color(0x33111315)
 private val InnerShape = RoundedCornerShape(16.dp)
 private val PillShape = RoundedCornerShape(50)
 
-enum class VitalsRange(val label: String) { DAY("Day"), WEEK("Week"), MONTH("Month"), YEAR("Year") }
+enum class VitalsRange(val label: String, val labelRes: Int) {
+    DAY("Day", R.string.vitals_range_day),
+    WEEK("Week", R.string.vitals_range_week),
+    MONTH("Month", R.string.vitals_range_month),
+    YEAR("Year", R.string.vitals_range_year)
+}
 
 private data class HrBar(
     val label: String,
@@ -218,7 +225,7 @@ fun HealthScreen(
                 ) {
                     Column {
                         Text(
-                            text = "METRICS & TRENDS",
+                            text = stringResource(R.string.vitals_eyebrow),
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp,
@@ -226,7 +233,7 @@ fun HealthScreen(
                             color = CmfOnSurfaceVariant
                         )
                         Text(
-                            text = "Vitals",
+                            text = stringResource(R.string.vitals_title),
                             fontFamily = HeadlineFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 28.sp,
@@ -251,7 +258,7 @@ fun HealthScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Goals",
+                                text = stringResource(R.string.vitals_goals),
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
@@ -268,7 +275,7 @@ fun HealthScreen(
                             CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt),
+                                text = com.cmfwatch.companion.ui.device.formatLastSynced(summary.lastSyncedAt, context),
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 12.sp,
@@ -289,22 +296,16 @@ fun HealthScreen(
                     delta = delta,
                     resting = summary.restingHeartRate,
                     restingPeriodLabel = when (range) {
-                        VitalsRange.DAY -> "today"
-                        VitalsRange.WEEK -> "this week"
-                        VitalsRange.MONTH -> "this month"
-                        VitalsRange.YEAR -> "this year"
+                        VitalsRange.DAY -> stringResource(R.string.vitals_period_today)
+                        VitalsRange.WEEK -> stringResource(R.string.vitals_period_week)
+                        VitalsRange.MONTH -> stringResource(R.string.vitals_period_month)
+                        VitalsRange.YEAR -> stringResource(R.string.vitals_period_year)
                     },
                     peak = peak,
                     floor = floor,
                     bars = bars,
                     workouts = summary.workoutsToday,
-                    onClick = onHeartRateClick
-                )
-            }
-
-            item {
-                HeartAbnormalityCard(
-                    report = heartAnomalyReport,
+                    hasAttention = heartAnomalyReport.status == HeartAnomalyStatus.ATTENTION,
                     onClick = onHeartRateClick
                 )
             }
@@ -325,7 +326,7 @@ fun HealthScreen(
                     sleepScore = sleepScore,
                     sleepGoalMinutes = sleepGoal,
                     dateTag = sleepDateTag,
-                    emptyLabel = if (range == VitalsRange.DAY) "No sleep recorded today" else "No sleep data",
+                    emptyLabel = if (range == VitalsRange.DAY) stringResource(R.string.vitals_no_sleep_today) else stringResource(R.string.vitals_no_sleep_data),
                     onEditGoal = { showGoalDialog = true },
                     onClick = onSleepClick
                 )
@@ -358,8 +359,8 @@ fun HealthScreen(
                 ) {
                     Icon(Icons.Outlined.CalendarMonth, null, tint = CmfPrimary, modifier = Modifier.size(22.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Women's health", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = CmfOnSurface)
-                        Text("Cycle predictions & watch reminders", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                        Text(stringResource(R.string.vitals_womens_health), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = CmfOnSurface)
+                        Text(stringResource(R.string.vitals_womens_health_sub), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
                     }
                 }
             }
@@ -413,7 +414,7 @@ private fun RangeSelector(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = option.label,
+                    text = stringResource(option.labelRes),
                     fontFamily = InterFontFamily,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                     fontSize = 12.sp,
@@ -434,6 +435,7 @@ private fun HeartTelemetryCard(
     floor: HeartRateSample?,
     bars: List<HrBar>,
     workouts: List<SavedWorkout>,
+    hasAttention: Boolean = false,
     onClick: () -> Unit
 ) {
     Column(
@@ -446,22 +448,28 @@ private fun HeartTelemetryCard(
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.MonitorHeart,
                         contentDescription = null,
                         tint = CmfPrimaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "HEART RATE",
+                        text = stringResource(R.string.home_heart_rate),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         letterSpacing = 0.66.sp,
                         color = CmfOnSurfaceVariant
                     )
+                    if (hasAttention) {
+                        CmfStatusPill(
+                            text = stringResource(R.string.vitals_hr_review_pill),
+                            container = CmfError.copy(alpha = 0.14f),
+                            content = CmfError
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -510,7 +518,7 @@ private fun HeartTelemetryCard(
                 }
                 Row {
                     Text(
-                        text = "Resting average: ",
+                        text = stringResource(R.string.vitals_resting_avg),
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         color = CmfOnSurfaceVariant
@@ -549,7 +557,7 @@ private fun HeartTelemetryCard(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "DYNAMIC ZONE ANALYSIS",
+                    text = stringResource(R.string.vitals_dynamic_zones),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -557,7 +565,7 @@ private fun HeartTelemetryCard(
                     color = CmfOnSurfaceVariant
                 )
                 Text(
-                    text = peak?.let { "Peak: ${it.bpm} BPM" } ?: "Peak: --",
+                    text = peak?.let { stringResource(R.string.vitals_peak_bpm, it.bpm) } ?: stringResource(R.string.vitals_peak_empty),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -613,18 +621,18 @@ private fun HeartTelemetryCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ExtremaTile(
                 modifier = Modifier.weight(1f),
-                label = "Daily Floor",
+                label = stringResource(R.string.vitals_daily_floor),
                 value = floor?.bpm?.toString() ?: "--",
-                caption = floor?.let { formatHrCaption(it, workouts, isFloor = true) } ?: "No low sample",
+                caption = floor?.let { formatHrCaption(it, workouts, isFloor = true) } ?: stringResource(R.string.vitals_no_low_sample),
                 icon = Icons.Outlined.Bedtime,
                 iconBg = CmfSecondaryFixed,
                 iconTint = CmfSecondary
             )
             ExtremaTile(
                 modifier = Modifier.weight(1f),
-                label = "Cardio Peak",
+                label = stringResource(R.string.vitals_cardio_peak),
                 value = peak?.bpm?.toString() ?: "--",
-                caption = peak?.let { formatHrCaption(it, workouts, isFloor = false) } ?: "No peak sample",
+                caption = peak?.let { formatHrCaption(it, workouts, isFloor = false) } ?: stringResource(R.string.vitals_no_peak_sample),
                 icon = Icons.Outlined.Bolt,
                 iconBg = CmfPrimaryFixed,
                 iconTint = CmfPrimary
@@ -726,7 +734,7 @@ private fun SleepArchitectureCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "SLEEP ARCHITECTURE",
+                        text = stringResource(R.string.vitals_sleep_arch),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
@@ -762,7 +770,7 @@ private fun SleepArchitectureCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (session == null) emptyLabel else "Total Duration",
+                        text = if (session == null) emptyLabel else stringResource(R.string.vitals_total_duration),
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         color = CmfOnSurfaceVariant,
@@ -787,7 +795,8 @@ private fun SleepArchitectureCard(
                 Spacer(modifier = Modifier.width(4.dp))
                 val goalShort = formatSleepGoalLabel(sleepGoalMinutes)
                 Text(
-                    text = sleepScore?.let { "$it% of $goalShort" } ?: "Goal: $goalShort",
+                    text = sleepScore?.let { stringResource(R.string.vitals_goal_pct, it, goalShort) }
+                        ?: stringResource(R.string.vitals_goal_label, goalShort),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -832,14 +841,14 @@ private fun SleepArchitectureCard(
                 }
             }
             Row(modifier = Modifier.fillMaxWidth()) {
-                StageLegend("Deep", CmfSecondaryContainer, deepText)
-                StageLegend("Core", CmfSecondary, coreText)
-                StageLegend("REM", CmfSecondaryFixedDim, remText)
-                StageLegend("Awake", CmfOutlineVariant, awakeText)
+                StageLegend(stringResource(R.string.widget_sleep_deep), CmfSecondaryContainer, deepText)
+                StageLegend(stringResource(R.string.widget_sleep_core), CmfSecondary, coreText)
+                StageLegend(stringResource(R.string.widget_sleep_rem), CmfSecondaryFixedDim, remText)
+                StageLegend(stringResource(R.string.widget_sleep_awake), CmfOutlineVariant, awakeText)
             }
             if (!hasEpochs && sleepMinutes != null && sleepMinutes > 0) {
                 Text(
-                    text = "Detailed stages (Deep/Core/REM) record when wearing watch through full overnight sleep.",
+                    text = stringResource(R.string.vitals_sleep_stages_hint),
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant,
@@ -949,7 +958,7 @@ private fun Spo2Card(spo2: Int?, modifier: Modifier = Modifier, onClick: () -> U
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "SPO2 LEVEL",
+                    text = stringResource(R.string.vitals_spo2_level),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -1004,9 +1013,9 @@ private fun Spo2Card(spo2: Int?, modifier: Modifier = Modifier, onClick: () -> U
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = when {
-                    spo2 == null -> "Waiting for SpO2 sample"
-                    spo2 >= 95 -> "Normal (95% - 100%)"
-                    else -> "Below baseline (<95%)"
+                    spo2 == null -> stringResource(R.string.vitals_spo2_waiting)
+                    spo2 >= 95 -> stringResource(R.string.vitals_spo2_normal_range)
+                    else -> stringResource(R.string.vitals_spo2_below)
                 },
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
@@ -1030,7 +1039,7 @@ private fun StressVitalCard(score: Int?, modifier: Modifier = Modifier, onClick:
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "STRESS",
+                    text = stringResource(R.string.home_stress),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp,
@@ -1072,8 +1081,15 @@ private fun StressVitalCard(score: Int?, modifier: Modifier = Modifier, onClick:
                 )
             }
         }
+        val stressText = when {
+            score == null -> stringResource(R.string.vitals_stress_waiting)
+            score < 30 -> stringResource(R.string.vitals_stress_relaxed)
+            score < 60 -> stringResource(R.string.vitals_stress_normal)
+            score < 80 -> stringResource(R.string.vitals_stress_moderate)
+            else -> stringResource(R.string.vitals_stress_high)
+        }
         Text(
-            text = score?.let { com.cmfwatch.companion.ui.vitals.stressLevel(it) } ?: "Waiting for a reading",
+            text = stressText,
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 11.sp,
@@ -1112,7 +1128,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Health summary",
+                        text = stringResource(R.string.vitals_health_summary),
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -1127,7 +1143,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "Export a styled PDF report of your vitals & sleep",
+                    text = stringResource(R.string.vitals_health_summary_sub),
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = CmfOnSurfaceVariant
@@ -1268,77 +1284,4 @@ private fun formatMins(total: Int): String {
     val hours = total / 60
     val minutes = total % 60
     return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
-}
-
-@Composable
-private fun HeartAbnormalityCard(
-    report: HeartAnomalyReport,
-    onClick: () -> Unit
-) {
-    val (statusLabel, statusTint) = when (report.status) {
-        HeartAnomalyStatus.COLLECTING_BASELINE -> "Collecting" to CmfOnSurfaceVariant
-        HeartAnomalyStatus.NORMAL -> "Normal" to CmfTertiaryContainer
-        HeartAnomalyStatus.ATTENTION -> "Review" to CmfError
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .cmfCard()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(CmfPrimaryContainer.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.MonitorHeart,
-                contentDescription = null,
-                tint = CmfPrimary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Heart Abnormality Detection",
-                    fontFamily = HeadlineFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = CmfOnSurface
-                )
-                CmfStatusPill(
-                    text = "BETA",
-                    container = CmfPrimaryContainer.copy(alpha = 0.14f),
-                    content = CmfPrimary
-                )
-            }
-            Text(
-                text = report.summaryLine,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp,
-                color = CmfOnSurface
-            )
-            Text(
-                text = "High/low resting BPM & trend screening · No ECG/AFib on watch hardware",
-                fontFamily = InterFontFamily,
-                fontSize = 11.sp,
-                color = CmfOnSurfaceVariant
-            )
-        }
-        CmfStatusPill(
-            text = statusLabel,
-            container = statusTint.copy(alpha = 0.14f),
-            content = statusTint
-        )
-    }
 }

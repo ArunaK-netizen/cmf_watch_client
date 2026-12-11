@@ -65,7 +65,25 @@ class CmfBleService : Service() {
             scope.launch {
                 combine(ble.connectionState, ble.isReconnecting) { s, r -> s to r }
                     .distinctUntilChanged()
-                    .collect { (state, reconnecting) -> notify(buildNotification(state, reconnecting)) }
+                    .collect { (state, reconnecting) ->
+                        notify(buildNotification(state, reconnecting))
+                        com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(applicationContext)
+                    }
+            }
+            scope.launch {
+                ble.batteryState.collect {
+                    com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(applicationContext)
+                }
+            }
+            scope.launch {
+                ble.syncCompleted.collect {
+                    com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(applicationContext)
+                }
+            }
+            scope.launch {
+                ble.isWorkoutActive.collect {
+                    com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(applicationContext)
+                }
             }
         }
         if (intent?.action == ACTION_CONNECT) {

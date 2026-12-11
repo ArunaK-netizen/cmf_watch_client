@@ -32,11 +32,13 @@
 ## Features
 
 - **Direct BLE pairing & connection**: Pair via watch QR code or nearby-device scan and stay connected directly over Bluetooth LE without third-party cloud relays.
-- **Health, vitals & screening**: Sync daily steps, heart rate, resting heart rate, sleep stages, SpO₂, stress, and women's health tracking, plus **Heart Abnormality Detection (`BETA`)** for non-diagnostic resting BPM and personal baseline screening.
+- **Health, vitals & emergency screening**: Sync daily steps, heart rate, resting heart rate, sleep stages, SpO₂, stress, and women's health tracking, plus **Heart Abnormality Detection (`BETA`)** for non-diagnostic resting BPM/baseline screening and optional **Emergency SOS** alerts with contact-picker selection, safe countdown SMS test, and automatic dispatch to emergency contacts.
 - **Workouts (`BETA`), GPS & sharing**: Start/control workouts from your phone with 1 Hz GPS route streaming, live HR/pace/calorie/distance telemetry, OpenStreetMap street-tile route maps, Active Score & Training Load tracking, **Strava-style PNG share cards**, and **PDF health/workout reports**.
+- **BYOK AI Health Coach & planner**: Dedicated Coach tab with ChatGPT-style Markdown chat, multi-thread history, bring-your-own-key multi-provider settings, and a visual week/month workout calendar linked to `Start Workout` triggers that auto-check off completed sessions against synced workouts.
+- **Nothing OS Android home widgets**: Six responsive Android home-screen widgets (Steps ring, Watch battery, Heart Rate, Sleep stages, SpO₂, and Start Workout) with live telemetry updates and deep links into app screens.
 - **Watch customization & controls**: Configure and preview 97 official Watch Pro 2 widget styles on circular watch previews, DND schedules, quick replies, weather, world clocks, reminders, camera remote, media controls, alarms, and phone/watch finder alerts (with notification silence/reconnect actions).
 - **Watch Faces**: Browse, search, sort, and favorite community watch faces, or install local custom watch-face files.
-- **Encrypted Google Drive backup & auto-updates**: Optionally back up settings and synced telemetry with client-side encryption to Google Drive's private app-data space, and automatically detect app updates from GitHub Releases with formatted release notes.
+- **Localization, encrypted backup & auto-updates**: Switch UI language directly in-app (including English and French), optionally back up settings and synced telemetry with client-side encryption to Google Drive's private app-data space, and automatically detect app updates from GitHub Releases with formatted release notes.
 
 Watch capabilities vary by model and firmware. See the [implementation status](docs/app/IMPLEMENTATION_STATUS.md) for what has been tested on-device versus implemented from documented protocol formats.
 
@@ -60,6 +62,10 @@ Compatibility can differ between firmware versions. Please include the watch mod
 <p align="center">
   <img width="31%" alt="Device screen" src="assets/Device%20Screen.png" />
   <img width="31%" alt="Watch Faces screen" src="assets/Watch%20Faces.png" />
+</p>
+<p align="center">
+  <img width="31%" alt="AI Coach screen" src="assets/AI%20Coach%20Screen.png" />
+  <img width="31%" alt="Nothing OS Android home widgets" src="assets/Home%20Widgets.png" />
 </p>
 
 > *Note: Sample metrics and text in these preview mockups are illustrative placeholders and may not reflect realistic workout or health readings, though the layout and design match the actual in-app UI.*
@@ -111,7 +117,7 @@ The screenshots below show one Android settings layout; menu names and locations
 
 ## Privacy
 
-Health and device data are stored locally by default. Google Drive backup is optional, client-side encrypted, and uses the user's private app-data area. The app also uses the internet for community watch faces, OpenStreetMap/Carto street map tiles for GPS workouts, weather, optional backup, and release update checks. See [Privacy & Security](docs/app/PRIVACY.md).
+Health and device data are stored locally by default. Google Drive backup is optional, client-side encrypted, and uses the user's private app-data area. The app also uses the internet for community watch faces, OpenStreetMap/Carto street map tiles for GPS workouts, weather, optional backup, release update checks, and user-configured BYOK AI Coach requests when enabled. Emergency SOS uses selected contacts and SMS dispatch only when explicitly configured by the user. See [Privacy & Security](docs/app/PRIVACY.md).
 
 ## Related project
 

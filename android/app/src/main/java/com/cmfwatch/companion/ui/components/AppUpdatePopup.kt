@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
@@ -75,8 +77,8 @@ fun AppUpdatePopup(
 
         AppUpdateState.Checking -> {
             CmfPopupDialog(
-                title = "Checking for updates",
-                subtitle = "Connecting to GitHub Releases…",
+                title = stringResource(R.string.update_checking_title),
+                subtitle = stringResource(R.string.update_checking_sub),
                 icon = Icons.Outlined.SystemUpdate,
                 onDismissRequest = { updater.dismissDialog() }
             ) {
@@ -87,24 +89,24 @@ fun AppUpdatePopup(
                 ) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = CmfPrimaryContainer)
                     Spacer(Modifier.width(12.dp))
-                    Text("Looking for newer builds…", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+                    Text(stringResource(R.string.update_looking), fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
                 }
             }
         }
 
         is AppUpdateState.UpToDate -> {
             CmfPopupDialog(
-                title = "You're up to date",
-                subtitle = "Running ${state.currentVersion}",
+                title = stringResource(R.string.update_up_to_date_title),
+                subtitle = stringResource(R.string.update_running_fmt, state.currentVersion),
                 icon = Icons.Outlined.CheckCircle,
                 iconTint = CmfTertiaryContainer,
                 onDismissRequest = { updater.dismissDialog() },
                 footer = {
-                    CmfDialogActions(confirmText = "Done", onConfirm = { updater.dismissDialog() })
+                    CmfDialogActions(confirmText = stringResource(R.string.common_done), onConfirm = { updater.dismissDialog() })
                 }
             ) {
                 Text(
-                    "You already have the latest release of CMF Companion installed.",
+                    stringResource(R.string.update_latest_body),
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = CmfOnSurfaceVariant
@@ -118,21 +120,21 @@ fun AppUpdatePopup(
             val blocks = remember(rel.notes) { ReleaseMarkdown.parseBlocks(rel.notes) }
             val notesScroll = rememberScrollState()
             CmfPopupDialog(
-                title = "Update available",
+                title = stringResource(R.string.update_available_title),
                 subtitle = "${rel.tagName} · ${String.format(Locale.US, "%.1f MB", mb)}",
                 icon = Icons.Outlined.SystemUpdate,
                 onDismissRequest = { updater.dismissDialog() },
                 footer = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CmfDialogActions(
-                            confirmText = "Install",
+                            confirmText = stringResource(R.string.common_install),
                             onConfirm = { scope.launch { updater.downloadAndInstall(rel) } },
-                            dismissText = "Later",
+                            dismissText = stringResource(R.string.common_later),
                             onDismiss = { updater.dismissDialog() }
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                             Text(
-                                text = "Skip this version",
+                                text = stringResource(R.string.update_skip),
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 12.sp,
@@ -218,7 +220,7 @@ fun AppUpdatePopup(
 
         is AppUpdateState.Downloading -> {
             CmfPopupDialog(
-                title = "Downloading update",
+                title = stringResource(R.string.update_downloading),
                 subtitle = state.release.tagName,
                 icon = Icons.Outlined.SystemUpdate,
                 dismissOnClickOutside = false,
@@ -248,16 +250,16 @@ fun AppUpdatePopup(
 
         is AppUpdateState.ReadyToInstall -> {
             CmfPopupDialog(
-                title = "Ready to install",
+                title = stringResource(R.string.update_ready),
                 subtitle = state.release.tagName,
                 icon = Icons.Outlined.CheckCircle,
                 iconTint = CmfTertiaryContainer,
                 onDismissRequest = { updater.dismissDialog() },
                 footer = {
                     CmfDialogActions(
-                        confirmText = "Install APK",
+                        confirmText = stringResource(R.string.common_install),
                         onConfirm = { updater.triggerInstall(state.apkFile) },
-                        dismissText = "Close",
+                        dismissText = stringResource(R.string.common_close),
                         onDismiss = { updater.dismissDialog() }
                     )
                 }
@@ -278,16 +280,16 @@ fun AppUpdatePopup(
 
         is AppUpdateState.Failed -> {
             CmfPopupDialog(
-                title = "Update check failed",
+                title = stringResource(R.string.update_failed),
                 icon = Icons.Outlined.SystemUpdate,
                 iconTint = CmfError,
                 onDismissRequest = { updater.dismissDialog() },
                 footer = {
                     if (state.release != null) {
                         CmfDialogActions(
-                            confirmText = "Retry",
+                            confirmText = stringResource(R.string.common_retry),
                             onConfirm = { scope.launch { updater.downloadAndInstall(state.release) } },
-                            dismissText = "Close",
+                            dismissText = stringResource(R.string.common_close),
                             onDismiss = { updater.dismissDialog() }
                         )
                     } else {

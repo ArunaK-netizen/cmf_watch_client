@@ -49,10 +49,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
@@ -280,6 +282,7 @@ fun HomeScreen(
 
 @Composable
 private fun DateGreetingRow(lastSyncedAt: Instant?, onSyncNow: () -> Unit) {
+    val context = LocalContext.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,7 +300,7 @@ private fun DateGreetingRow(lastSyncedAt: Instant?, onSyncNow: () -> Unit) {
                 color = CmfOnSurfaceVariant
             )
             Text(
-                text = "Today",
+                text = stringResource(R.string.common_today),
                 fontFamily = HeadlineFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 28.sp,
@@ -317,7 +320,7 @@ private fun DateGreetingRow(lastSyncedAt: Instant?, onSyncNow: () -> Unit) {
             CmfPulseDot(color = CmfTertiaryContainer, size = 8.dp)
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = formatSynced(lastSyncedAt),
+                text = formatSynced(lastSyncedAt, context),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
@@ -369,7 +372,7 @@ private fun ActivityRingsCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Activity Rings",
+                    text = stringResource(R.string.home_activity_rings),
                     fontFamily = HeadlineFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 18.sp,
@@ -426,7 +429,7 @@ private fun ActivityRingsCard(
                     )
                 }
                 Text(
-                    text = "COMPLETED",
+                    text = stringResource(R.string.home_completed),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 10.sp,
@@ -442,23 +445,23 @@ private fun ActivityRingsCard(
         ) {
             RingMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "MOVE",
+                label = stringResource(R.string.home_move),
                 value = "$moveVal",
-                subtitle = "/ $moveGoal kcal",
+                subtitle = stringResource(R.string.home_unit_kcal_fmt, moveGoal),
                 dot = CmfPrimaryContainer
             )
             RingMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "EXERCISE",
+                label = stringResource(R.string.home_exercise),
                 value = "$exerciseVal",
-                subtitle = "/ $exerciseGoal min",
+                subtitle = stringResource(R.string.home_unit_min_fmt, exerciseGoal),
                 dot = CmfTertiaryContainer
             )
             RingMetricChip(
                 modifier = Modifier.weight(1f),
-                label = "STAND",
+                label = stringResource(R.string.home_stand),
                 value = "$standVal",
-                subtitle = "/ $standGoal hrs",
+                subtitle = stringResource(R.string.home_unit_hrs_fmt, standGoal),
                 dot = CmfSecondaryContainer
             )
         }
@@ -506,7 +509,7 @@ private fun DailyStepsStrip(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "STEPS TODAY",
+                        text = stringResource(R.string.home_steps_today),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
@@ -542,7 +545,7 @@ private fun DailyStepsStrip(
                     color = CmfOnSurface
                 )
                 Text(
-                    text = distanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: "Distance --",
+                    text = distanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: stringResource(R.string.home_distance_empty),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,
@@ -688,6 +691,7 @@ private fun VitalsGlanceSection(
     onStressClick: () -> Unit,
     onSleepClick: () -> Unit
 ) {
+    val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier
@@ -697,14 +701,14 @@ private fun VitalsGlanceSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Vitals Glance",
+                text = stringResource(R.string.home_vitals_glance),
                 fontFamily = HeadlineFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 color = CmfOnSurface
             )
             Text(
-                text = com.cmfwatch.companion.ui.device.formatLastSynced(lastSyncedAt),
+                text = com.cmfwatch.companion.ui.device.formatLastSynced(lastSyncedAt, context),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
@@ -765,7 +769,7 @@ private fun HeartRateCard(
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = "HEART RATE",
+                text = stringResource(R.string.home_heart_rate),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
@@ -800,7 +804,7 @@ private fun HeartRateCard(
                 )
             }
             Text(
-                text = if (min != null && max != null) "$min - $max range" else "Waiting for samples",
+                text = if (min != null && max != null) stringResource(R.string.home_hr_range, min, max) else stringResource(R.string.home_hr_waiting),
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
@@ -823,7 +827,7 @@ private fun SleepCard(
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = "SLEEP",
+                text = stringResource(R.string.home_sleep),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
@@ -859,10 +863,10 @@ private fun SleepCard(
             }
             Text(
                 text = when {
-                    score == null -> "No sleep data"
-                    score >= 80 -> "Optimal rest"
-                    score >= 60 -> "Fair recovery"
-                    else -> "Needs rest"
+                    score == null -> stringResource(R.string.home_sleep_no_data)
+                    score >= 80 -> stringResource(R.string.home_sleep_optimal)
+                    score >= 60 -> stringResource(R.string.home_sleep_fair)
+                    else -> stringResource(R.string.home_sleep_needs_rest)
                 },
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
@@ -905,7 +909,7 @@ private fun BloodOxygenCard(spo2: Int?, modifier: Modifier = Modifier, onClick: 
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = "BLOOD OXYGEN",
+                text = stringResource(R.string.home_blood_oxygen),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
@@ -941,9 +945,9 @@ private fun BloodOxygenCard(spo2: Int?, modifier: Modifier = Modifier, onClick: 
             }
             Text(
                 text = when {
-                    spo2 == null -> "No reading yet"
-                    spo2 >= 95 -> "Baseline normal"
-                    else -> "Below baseline"
+                    spo2 == null -> stringResource(R.string.home_no_reading_yet)
+                    spo2 >= 95 -> stringResource(R.string.home_spo2_normal)
+                    else -> stringResource(R.string.home_spo2_low)
                 },
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
@@ -959,7 +963,7 @@ private fun StressCard(score: Int?, modifier: Modifier = Modifier, onClick: () -
     VitalCardScaffold(modifier = modifier, onClick = onClick) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = "STRESS",
+                text = stringResource(R.string.home_stress),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
@@ -995,10 +999,10 @@ private fun StressCard(score: Int?, modifier: Modifier = Modifier, onClick: () -
             }
             Text(
                 text = when {
-                    score == null -> "No reading yet"
-                    score <= 30 -> "Relaxed state"
-                    score <= 60 -> "Moderate load"
-                    else -> "High strain"
+                    score == null -> stringResource(R.string.home_no_reading_yet)
+                    score <= 30 -> stringResource(R.string.home_stress_relaxed)
+                    score <= 60 -> stringResource(R.string.home_stress_moderate)
+                    else -> stringResource(R.string.home_stress_high)
                 },
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
@@ -1091,14 +1095,14 @@ private fun LatestWorkoutSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Latest Workout",
+                    text = stringResource(R.string.home_latest_workout),
                     fontFamily = HeadlineFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = CmfOnSurface
                 )
                 CmfStatusPill(
-                    text = "BETA",
+                    text = stringResource(R.string.badge_beta),
                     container = CmfPrimaryContainer.copy(alpha = 0.14f),
                     content = CmfPrimary
                 )
@@ -1108,7 +1112,7 @@ private fun LatestWorkoutSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "View all",
+                    text = stringResource(R.string.home_view_all),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
@@ -1125,7 +1129,7 @@ private fun LatestWorkoutSection(
 
         val zone = remember { ZoneId.systemDefault() }
         val today = LocalDate.now(zone)
-        val title = workout?.type?.ifBlank { "Workout" } ?: "No workout yet"
+        val title = workout?.type?.ifBlank { "Workout" } ?: stringResource(R.string.home_no_workout_yet)
         val timeLabel = workout?.startTime?.atZone(zone)?.let { z ->
             val timeStr = z.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
                 .uppercase(Locale.getDefault())
@@ -1327,7 +1331,7 @@ private fun DailyMilestoneBanner(remainingKcal: Int) {
         Spacer(modifier = Modifier.width(12.dp))
         Column {
             Text(
-                text = "DAILY MILESTONE",
+                text = stringResource(R.string.home_milestone),
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.sp,
@@ -1336,9 +1340,9 @@ private fun DailyMilestoneBanner(remainingKcal: Int) {
             )
             Text(
                 text = if (remainingKcal > 0) {
-                    "Only $remainingKcal kcal left to close all three rings today!"
+                    stringResource(R.string.home_milestone_left, remainingKcal)
                 } else {
-                    "All three rings are closed. Outstanding work today!"
+                    stringResource(R.string.home_milestone_done)
                 },
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
@@ -1349,13 +1353,19 @@ private fun DailyMilestoneBanner(remainingKcal: Int) {
     }
 }
 
-private fun formatSynced(instant: Instant?): String {
-    if (instant == null) return "Not synced"
+private fun formatSynced(instant: Instant?, context: android.content.Context? = null): String {
+    if (instant == null) return context?.getString(R.string.sync_short_none) ?: "Not synced"
     val mins = Duration.between(instant, Instant.now()).toMinutes()
     return when {
-        mins < 1 -> "Synced just now"
-        mins < 60 -> "Synced ${mins}m ago"
-        else -> "Synced ${mins / 60}h ago"
+        mins < 1 -> context?.getString(R.string.sync_short_now) ?: "Synced just now"
+        mins < 60 -> {
+            val m = mins.toInt()
+            context?.getString(R.string.sync_short_mins, m) ?: "Synced ${m}m ago"
+        }
+        else -> {
+            val h = (mins / 60).toInt()
+            context?.getString(R.string.sync_short_hours, h) ?: "Synced ${h}h ago"
+        }
     }
 }
 
@@ -1399,7 +1409,7 @@ private fun ActiveWorkoutBanner(
                 CmfPulseDot(color = Color.White, size = 8.dp)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "WORKOUT IN PROGRESS",
+                    text = stringResource(R.string.home_workout_in_progress),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
@@ -1415,7 +1425,7 @@ private fun ActiveWorkoutBanner(
                 color = Color.White
             )
             Text(
-                text = "Tap to view live session details",
+                text = stringResource(R.string.home_workout_tap_live),
                 fontFamily = InterFontFamily,
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.8f)

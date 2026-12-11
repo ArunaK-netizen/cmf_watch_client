@@ -57,10 +57,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.SleepSession
@@ -187,17 +190,20 @@ fun SleepDetailScreen(
     }
     val trend = remember(trendWindow) { SleepAnalytics.trend(trendWindow, zone) }
 
-    val windowTitle = remember(period, offset, dayDate, weekStart, weekEnd, monthYm, today) {
+    val todayStr = stringResource(R.string.common_today)
+    val yesterdayStr = stringResource(R.string.common_yesterday)
+    val thisWeekStr = stringResource(R.string.common_this_week)
+    val windowTitle = remember(period, offset, dayDate, weekStart, weekEnd, monthYm, today, todayStr, yesterdayStr, thisWeekStr) {
         val shortFmt = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
         val fullDayFmt = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())
         when (period) {
             SleepPeriod.DAY -> when (dayDate) {
-                today -> "Today · ${dayDate.format(shortFmt)}"
-                today.minusDays(1) -> "Yesterday · ${dayDate.format(shortFmt)}"
+                today -> "$todayStr · ${dayDate.format(shortFmt)}"
+                today.minusDays(1) -> "$yesterdayStr · ${dayDate.format(shortFmt)}"
                 else -> dayDate.format(fullDayFmt)
             }
             SleepPeriod.WEEK -> if (offset == 0) {
-                "This week · ${weekStart.format(shortFmt)} – ${weekEnd.format(shortFmt)}"
+                "$thisWeekStr · ${weekStart.format(shortFmt)} – ${weekEnd.format(shortFmt)}"
             } else {
                 "${weekStart.format(shortFmt)} – ${weekEnd.format(shortFmt)}"
             }
@@ -206,17 +212,20 @@ fun SleepDetailScreen(
     }
 
     CmfDetailScaffold(
-        title = "Sleep",
+        title = stringResource(R.string.sleep_title),
         eyebrow = backLabel,
         backLabel = backLabel,
         onBack = onBackClick,
         modifier = modifier
     ) {
         item {
+            val dayLbl = stringResource(R.string.vitals_range_day)
+            val weekLbl = stringResource(R.string.vitals_range_week)
+            val monthLbl = stringResource(R.string.vitals_range_month)
             CmfSegmented(
                 options = SleepPeriod.entries,
                 selected = period,
-                label = { when (it) { SleepPeriod.DAY -> "Day"; SleepPeriod.WEEK -> "Week"; SleepPeriod.MONTH -> "Month" } },
+                label = { when (it) { SleepPeriod.DAY -> dayLbl; SleepPeriod.WEEK -> weekLbl; SleepPeriod.MONTH -> monthLbl } },
                 onSelect = { period = it }
             )
         }
@@ -251,7 +260,7 @@ fun SleepDetailScreen(
                     else -> "No sleep recorded in this period. Tap ◀ to browse earlier dates."
                 }
                 EmptySleepCard(
-                    title = if (nights.isEmpty()) "No sleep synced yet" else "No sleep recorded",
+                    title = stringResource(if (nights.isEmpty()) R.string.sleep_none_synced else R.string.sleep_none_period),
                     subtitle = hint
                 )
             }
@@ -283,8 +292,8 @@ fun SleepDetailScreen(
     if (editingSleepGoal) {
         val options = listOf(240, 300, 360, 390, 420, 450, 480, 510, 540, 570, 600, 660, 720)
         CmfOptionPickerPopup(
-            title = "Sleep goal",
-            subtitle = "Daily sleep duration target used in Vitals and watch",
+            title = stringResource(R.string.sleep_goal_title),
+            subtitle = stringResource(R.string.sleep_goal_sub),
             icon = Icons.Outlined.Bedtime,
             iconTint = CmfSecondary,
             options = options,
@@ -495,9 +504,9 @@ private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinu
         )
         Spacer(modifier = Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(label = "In bed", value = formatMinutes(summary.timeInBedMinutes))
-            StatTile(label = "Efficiency", value = summary.efficiencyPercent?.let { "$it%" } ?: "--")
-            StatTile(label = "Awake", value = formatMinutes(summary.stages?.awakeMinutes))
+            StatTile(label = stringResource(R.string.sleep_in_bed), value = formatMinutes(summary.timeInBedMinutes))
+            StatTile(label = stringResource(R.string.sleep_efficiency), value = summary.efficiencyPercent?.let { "$it%" } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_awake), value = formatMinutes(summary.stages?.awakeMinutes))
         }
     }
 }
@@ -666,8 +675,8 @@ private fun SleepingHeartRateCard(night: SleepSession, summary: SleepAnalytics.N
             CardEyebrow("SLEEPING HEART RATE")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(label = "Average", value = summary.avgSleepingHr?.let { "$it bpm" } ?: "--")
-            StatTile(label = "Lowest", value = summary.lowestSleepingHr?.let { "$it bpm" } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_average), value = summary.avgSleepingHr?.let { "$it bpm" } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_lowest), value = summary.lowestSleepingHr?.let { "$it bpm" } ?: "--")
         }
         val samples = summary.sleepingHrSamples
         if (samples.size < 2) {
@@ -797,9 +806,9 @@ private fun TrendCard(
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(label = "Average", value = formatMinutes(trend.avgAsleepMinutes))
-            StatTile(label = "Bedtime ±", value = trend.bedtimeVariabilityMinutes?.let { formatMinutes(it) } ?: "--")
-            StatTile(label = "Wake ±", value = trend.wakeVariabilityMinutes?.let { formatMinutes(it) } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_average), value = formatMinutes(trend.avgAsleepMinutes))
+            StatTile(label = stringResource(R.string.sleep_bedtime_var), value = trend.bedtimeVariabilityMinutes?.let { formatMinutes(it) } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_wake_var), value = trend.wakeVariabilityMinutes?.let { formatMinutes(it) } ?: "--")
         }
         if (trend.bedtimeVariabilityMinutes == null) {
             Text(

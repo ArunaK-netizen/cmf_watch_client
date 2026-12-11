@@ -77,8 +77,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.CmfSport
@@ -204,7 +207,11 @@ fun ActivityScreen(
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CmfPageHeader(title = "Workouts", eyebrow = "FITNESS & TRAINING", badge = "BETA")
+                    CmfPageHeader(
+                        title = stringResource(R.string.workouts_title),
+                        eyebrow = stringResource(R.string.workouts_eyebrow),
+                        badge = stringResource(R.string.badge_beta)
+                    )
 
                     val connected = summary.connectionState.isCmfConnected()
                     if (summary.isWorkoutActive) {
@@ -242,20 +249,20 @@ fun ActivityScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CmfSectionLabel("Today's activity")
+                    CmfSectionLabel(stringResource(R.string.workouts_todays_activity))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         DashboardMetricTile(
-                            title = "Steps",
+                            title = stringResource(R.string.workouts_steps),
                             value = summary.todaySteps?.let { NumberFormat.getIntegerInstance().format(it) } ?: "--",
-                            subtitle = "of ${NumberFormat.getIntegerInstance().format(goals.stepGoal)} goal",
+                            subtitle = stringResource(R.string.workouts_day_goal_fmt, NumberFormat.getIntegerInstance().format(goals.stepGoal)),
                             goalProgress = summary.todaySteps?.toFloat()?.div(goals.stepGoal.coerceAtLeast(1).toFloat()),
                             modifier = Modifier.weight(1f),
                             onClick = onOpenSteps
                         )
                         DashboardMetricTile(
-                            title = "Distance",
+                            title = stringResource(R.string.workout_distance_label),
                             value = summary.todayDistanceKm?.let { String.format(Locale.US, "%.1f km", it) } ?: "--",
-                            subtitle = "of ${String.format(Locale.US, "%.1f km", goals.distanceGoalKm)} goal",
+                            subtitle = stringResource(R.string.workouts_day_goal_fmt, String.format(Locale.US, "%.1f km", goals.distanceGoalKm)),
                             goalProgress = summary.todayDistanceKm?.div(goals.distanceGoalKm.coerceAtLeast(0.1f)),
                             modifier = Modifier.weight(1f),
                             onClick = onOpenDistance
@@ -417,25 +424,25 @@ private fun WeeklyTrainingGlance(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Text("THIS WEEK", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = .66.sp, color = CmfOnSurfaceVariant)
-                Text("Training volume", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
+                Text(stringResource(R.string.workouts_this_week), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, letterSpacing = .66.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.workouts_training_volume), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
             }
-            Icon(Icons.Outlined.ChevronRight, contentDescription = "View weekly training", tint = CmfOnSurfaceVariant)
+            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = CmfOnSurfaceVariant)
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("DISTANCE", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, letterSpacing = .5.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.workouts_distance), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, letterSpacing = .5.sp, color = CmfOnSurfaceVariant)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(String.format(Locale.US, "%.1f", weeklyKm), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
                     Spacer(Modifier.width(4.dp))
                     Text("km", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
                 }
-                Text("of ${String.format(Locale.US, "%.0f", weeklyGoalKm)} km weekly goal", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.workouts_weekly_goal_fmt, String.format(Locale.US, "%.0f", weeklyGoalKm)), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text("$goalPct%", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = CmfPrimary)
-                Text("of goal", fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.workouts_of_goal), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             }
         }
         Box(Modifier.fillMaxWidth().height(7.dp).clip(PillShape).background(CmfSurfaceContainer)) {
@@ -444,9 +451,9 @@ private fun WeeklyTrainingGlance(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            GlanceValue(sessions.toString(), "Sessions")
-            GlanceValue("${activeMinutes}m", "Active")
-            GlanceValue("${energy} kcal", "Energy")
+            GlanceValue(sessions.toString(), stringResource(R.string.workouts_sessions))
+            GlanceValue("${activeMinutes}m", stringResource(R.string.workouts_active))
+            GlanceValue("${energy} kcal", stringResource(R.string.workouts_energy))
         }
         MiniWeekBars(bars)
     }
@@ -493,10 +500,10 @@ private fun HistoryLinkRow(count: Int, onClick: () -> Unit) {
         Icon(Icons.Outlined.History, null, tint = CmfPrimary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text("Workout history", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
-            Text("$count recorded sessions", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+            Text(stringResource(R.string.workouts_history), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
+            Text(stringResource(R.string.workouts_recorded_sessions, count), fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
         }
-        Icon(Icons.Outlined.ChevronRight, contentDescription = "Open workout history", tint = CmfOnSurfaceVariant)
+        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = CmfOnSurfaceVariant)
     }
 }
 
@@ -514,13 +521,13 @@ private fun SportPickerDialog(
         }
     }
     CmfPopupDialog(
-        title = "Choose workout",
-        subtitle = "GPS sports use your phone location automatically",
+        title = stringResource(R.string.workouts_choose),
+        subtitle = stringResource(R.string.workouts_choose_sub),
         icon = Icons.AutoMirrored.Outlined.DirectionsRun,
         onDismissRequest = onDismiss,
         footer = {
             CmfDialogActions(
-                confirmText = "Done",
+                confirmText = stringResource(R.string.common_done),
                 onConfirm = onDismiss
             )
         }
@@ -529,7 +536,7 @@ private fun SportPickerDialog(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search sports", fontSize = 13.sp) },
+                placeholder = { Text(stringResource(R.string.workouts_search_sports), fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Outlined.Search, null, tint = CmfOnSurfaceVariant) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
@@ -858,9 +865,9 @@ private fun WeeklyVolumeCard(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatChip(modifier = Modifier.weight(1f), label = "Avg Pace", value = avgPace, note = if (sessions > 0) "from $sessions sessions" else "No sessions", noteColor = CmfTertiary)
-            StatChip(modifier = Modifier.weight(1f), label = "Active Time", value = formatHours(activeMinutes), note = "$sessions sessions")
-            StatChip(modifier = Modifier.weight(1f), label = "Energy", value = if (energy > 0) String.format(Locale.US, "%,d", energy) else "--", note = "kcal burned")
+            StatChip(modifier = Modifier.weight(1f), label = stringResource(R.string.workouts_avg_pace_short), value = avgPace, note = if (sessions > 0) stringResource(R.string.workouts_from_sessions, sessions) else stringResource(R.string.workouts_no_sessions), noteColor = CmfTertiary)
+            StatChip(modifier = Modifier.weight(1f), label = stringResource(R.string.workouts_active_time), value = formatHours(activeMinutes), note = stringResource(R.string.workouts_recorded_sessions, sessions))
+            StatChip(modifier = Modifier.weight(1f), label = stringResource(R.string.workouts_energy), value = if (energy > 0) String.format(Locale.US, "%,d", energy) else "--", note = stringResource(R.string.workouts_kcal_burned))
         }
     }
 }
@@ -1060,9 +1067,9 @@ fun ActiveScoreAndLoadCard(
                     )
                     Text(
                         when {
-                            todayPoint?.hasWatchTrainingLoad == true -> "+${overview.todayTrainingLoad} today"
-                            hasTrainingLoad -> "No load today"
-                            else -> "No watch load"
+                            todayPoint?.hasWatchTrainingLoad == true -> stringResource(R.string.workouts_today_fmt, overview.todayTrainingLoad)
+                            hasTrainingLoad -> stringResource(R.string.workouts_no_load_today)
+                            else -> stringResource(R.string.workouts_no_watch_load)
                         },
                         fontFamily = InterFontFamily,
                         fontSize = 10.sp,
@@ -1091,7 +1098,7 @@ fun ActiveScoreAndLoadCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "ACTIVE SCORE (7D)",
+                        text = stringResource(R.string.workouts_active_score_7d),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 10.sp,
@@ -1133,7 +1140,7 @@ fun ActiveScoreAndLoadCard(
                         }
                     }
                     Text(
-                        text = if (hasActiveScore) "+${overview.todayActiveScore} today" else "No watch score",
+                        text = if (hasActiveScore) stringResource(R.string.workouts_today_fmt, overview.todayActiveScore) else stringResource(R.string.workouts_no_watch_score),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
@@ -1150,7 +1157,7 @@ fun ActiveScoreAndLoadCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "TRAINING LOAD (7D)",
+                        text = stringResource(R.string.workouts_training_load_7d),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 10.sp,
@@ -1168,7 +1175,7 @@ fun ActiveScoreAndLoadCard(
                         Spacer(Modifier.width(6.dp))
                         if (!watchDataOnly || hasTrainingLoad) {
                             Text(
-                                text = "+${overview.todayTrainingLoad} today",
+                                text = stringResource(R.string.workouts_today_fmt, overview.todayTrainingLoad),
                                 fontFamily = InterFontFamily,
                                 fontSize = 11.sp,
                                 color = CmfSecondary,
@@ -1179,7 +1186,7 @@ fun ActiveScoreAndLoadCard(
                     if (hasTrainingLoad) MiniLoadBars(series = overview.dailySeries, barHeightDp = 20)
                     if (!watchDataOnly) {
                         Text(
-                            text = "Recovery: $recoveryLabel",
+                            text = stringResource(R.string.workouts_recovery_fmt, recoveryLabel),
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Medium,
                             fontSize = 11.sp,
@@ -1225,7 +1232,7 @@ fun ActiveScoreAndLoadCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "+${overview.todayActiveScore} today",
+                        text = stringResource(R.string.workouts_today_fmt, overview.todayActiveScore),
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp,
@@ -1259,19 +1266,19 @@ fun ActiveScoreAndLoadCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "Low",
+                    label = stringResource(R.string.workouts_zone_low),
                     value = "+${overview.lowPoints}",
                     note = "${overview.lowMinutes} min"
                 )
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "Moderate",
+                    label = stringResource(R.string.workouts_zone_moderate),
                     value = "+${overview.moderatePoints}",
                     note = "${overview.moderateMinutes} min"
                 )
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "High",
+                    label = stringResource(R.string.workouts_zone_high),
                     value = "+${overview.highPoints}",
                     note = "${overview.highMinutes} min",
                     noteColor = if (overview.highPoints > 0) CmfPrimary else CmfOnSurfaceVariant
@@ -1283,19 +1290,19 @@ fun ActiveScoreAndLoadCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "7-Day Load",
+                    label = stringResource(R.string.workouts_7d_load),
                     value = overview.sevenDayTrainingLoad.toString(),
                     note = overview.weeklyBaselineLoad?.let { "Avg $it / wk" } ?: "Last 7 days"
                 )
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "Today Load",
+                    label = stringResource(R.string.workouts_today_load),
                     value = overview.todayTrainingLoad.toString(),
                     note = "${overview.dailySeries.last().workoutCount} session${if (overview.dailySeries.last().workoutCount == 1) "" else "s"}"
                 )
                 StatChip(
                     modifier = Modifier.weight(1f),
-                    label = "Recovery",
+                    label = stringResource(R.string.workouts_recovery),
                     value = recoveryLabel,
                     note = if (recoveryLabel == "Ready") "Recovered" else "Est. remaining",
                     noteColor = if (recoveryLabel == "Ready") CmfSecondary else CmfOnSurfaceVariant
@@ -1311,7 +1318,7 @@ fun ActiveScoreAndLoadCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "DAILY TRAINING LOAD",
+                    text = stringResource(R.string.workouts_daily_load),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 10.sp,
@@ -1481,7 +1488,7 @@ private fun LatestSessionCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("View workout", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
+                Text(stringResource(R.string.workouts_view_workout), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
                 Icon(Icons.Outlined.ChevronRight, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
             }
         }
@@ -1630,13 +1637,13 @@ fun GoalSettingsDialog(
     )
 
     CmfPopupDialog(
-        title = "Training goals",
-        subtitle = "Daily targets shown in your Activity Rings & watch",
+        title = stringResource(R.string.goals_dialog_title),
+        subtitle = stringResource(R.string.goals_dialog_sub),
         icon = Icons.Outlined.EmojiEvents,
         onDismissRequest = onDismiss,
         footer = {
             CmfDialogActions(
-                confirmText = "Save goals",
+                confirmText = stringResource(R.string.common_save),
                 onConfirm = {
                     val sleepMin = sleepHoursInput.toFloatOrNull()
                         ?.let { kotlin.math.round(it * 60f).toInt().coerceIn(240, 1440) }
@@ -1653,7 +1660,7 @@ fun GoalSettingsDialog(
                         )
                     )
                 },
-                dismissText = "Cancel",
+                dismissText = stringResource(R.string.common_cancel),
                 onDismiss = onDismiss
             )
         }
@@ -1663,7 +1670,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = stepInput,
                     onValueChange = { stepInput = it },
-                    label = { Text("Daily steps", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_daily_steps), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1673,7 +1680,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = calInput,
                     onValueChange = { calInput = it },
-                    label = { Text("Calories (kcal)", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_calories_kcal), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1685,7 +1692,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = exerciseInput,
                     onValueChange = { exerciseInput = it },
-                    label = { Text("Exercise (min)", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_exercise_min), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1695,7 +1702,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = standInput,
                     onValueChange = { standInput = it },
-                    label = { Text("Stand (hrs)", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_stand_hrs), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1707,7 +1714,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = distInput,
                     onValueChange = { distInput = it },
-                    label = { Text("Daily (km)", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_daily_km), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1717,7 +1724,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = weeklyInput,
                     onValueChange = { weeklyInput = it },
-                    label = { Text("Weekly (km)", fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_weekly_km), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1728,7 +1735,7 @@ fun GoalSettingsDialog(
             OutlinedTextField(
                 value = sleepHoursInput,
                 onValueChange = { sleepHoursInput = it },
-                label = { Text("Sleep goal (hours)", fontSize = 12.sp) },
+                label = { Text(stringResource(R.string.goals_sleep_hours), fontSize = 12.sp) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -2231,7 +2238,7 @@ private fun LiveWorkoutCard(
                 caloriesKcal?.let { kcal ->
                     MetricCell(
                         modifier = Modifier.weight(1f),
-                        label = "Burned",
+                        label = stringResource(R.string.workouts_burned),
                         value = kcal.toString(),
                         unit = "kcal",
                         valueColor = CmfPrimary
@@ -2244,14 +2251,14 @@ private fun LiveWorkoutCard(
                     val distUnit = if (distanceMeters >= 1000) "km" else "m"
                     MetricCell(
                         modifier = Modifier.weight(1f),
-                        label = "Distance",
+                        label = stringResource(R.string.workout_distance_label),
                         value = distVal,
                         unit = distUnit
                     )
                 } else if ((steps ?: 0) > 0) {
                     MetricCell(
                         modifier = Modifier.weight(1f),
-                        label = "Steps",
+                        label = stringResource(R.string.workouts_steps),
                         value = steps.toString(),
                         unit = ""
                     )

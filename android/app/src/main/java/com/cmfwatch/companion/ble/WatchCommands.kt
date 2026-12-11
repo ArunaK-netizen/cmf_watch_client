@@ -659,12 +659,31 @@ object WatchCommands {
     // Phone-triggered Workout Linkage (0xFFFF / 0x9076)
     // --------------------------------------------------------------------------------------
 
+    enum class LinkageReplyKind {
+        IDLE_OR_STOPPED,
+        PREPARED,
+        RUNNING,
+        PAUSED,
+        OTHER
+    }
+
     object LinkageAction {
         const val PREPARE = 1
         const val START = 2
         const val PAUSE = 3
         const val RESUME = 4
         const val STOP = 5
+
+        fun classifyReply(action: Int): LinkageReplyKind {
+            val base = action and 0x7F
+            return when {
+                action == 0x80 || base == STOP -> LinkageReplyKind.IDLE_OR_STOPPED
+                base == PREPARE -> LinkageReplyKind.PREPARED
+                base == START || base == RESUME -> LinkageReplyKind.RUNNING
+                base == PAUSE -> LinkageReplyKind.PAUSED
+                else -> LinkageReplyKind.OTHER
+            }
+        }
     }
 
     /** Queries the active movement-linkage state (`[0x00]`). */

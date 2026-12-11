@@ -57,12 +57,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.cmfwatch.companion.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
@@ -261,14 +263,14 @@ fun WorkoutDetailScreen(
                     DetailMetricTile(
                         icon = Icons.Outlined.LocalFireDepartment,
                         tint = Color(0xFFFF6D00),
-                        label = "Calories",
+                        label = stringResource(R.string.workout_calories),
                         value = workout.caloriesKcal.takeIf { it > 0 }?.let { "$it kcal" } ?: "--",
                         modifier = Modifier.weight(1f)
                     )
                     DetailMetricTile(
                         icon = Icons.Filled.Favorite,
                         tint = CmfError,
-                        label = "Avg Heart Rate",
+                        label = stringResource(R.string.workout_avg_hr),
                         value = resolvedHr.avgHr?.let { "$it bpm" } ?: "--",
                         modifier = Modifier.weight(1f)
                     )
@@ -281,7 +283,7 @@ fun WorkoutDetailScreen(
                     DetailMetricTile(
                         icon = Icons.Filled.Favorite,
                         tint = CmfError.copy(alpha = 0.8f),
-                        label = "Max Heart Rate",
+                        label = stringResource(R.string.workout_max_hr),
                         value = resolvedHr.maxHr?.let { "$it bpm" } ?: "--",
                         modifier = if (tracksDistance) Modifier.weight(1f) else Modifier.fillMaxWidth()
                     )
@@ -289,7 +291,7 @@ fun WorkoutDetailScreen(
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
-                            label = "Distance",
+                            label = stringResource(R.string.workout_distance_label),
                             value = if (workout.distanceKm > 0f) {
                                 "${String.format(Locale.US, "%.2f", workout.distanceKm)} km"
                             } else "--",
@@ -311,21 +313,21 @@ fun WorkoutDetailScreen(
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
-                            label = "Avg Speed",
+                            label = stringResource(R.string.workout_avg_speed),
                             value = averageSpeedKmh?.let { String.format(Locale.US, "%.2f km/h", it) } ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
-                            label = "Avg Pace",
+                            label = stringResource(R.string.workout_avg_pace),
                             value = averagePaceSecPerKm?.let(::formatPace) ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
-                            label = "Max Pace",
+                            label = stringResource(R.string.workout_max_pace),
                             value = fastestGpsPaceSecPerKm?.let(::formatPace) ?: "--",
                             modifier = Modifier.weight(1f)
                         )
@@ -828,14 +830,14 @@ private fun WatchWorkoutDataCard(workout: SavedWorkout, dailyActiveScore: Int?) 
             DetailMetricTile(
                 icon = Icons.Outlined.FitnessCenter,
                 tint = CmfPrimary,
-                label = "Training Load",
+                label = stringResource(R.string.workout_training_load),
                 value = workout.watchTrainingLoad?.toString() ?: "--",
                 modifier = Modifier.weight(1f)
             )
             DetailMetricTile(
                 icon = Icons.Outlined.Watch,
                 tint = CmfTertiary,
-                label = "Warmup",
+                label = stringResource(R.string.workout_warmup),
                 value = workout.watchWarmupMinutes?.let { "$it min" } ?: "--",
                 modifier = Modifier.weight(1f)
             )
@@ -847,14 +849,14 @@ private fun WatchWorkoutDataCard(workout: SavedWorkout, dailyActiveScore: Int?) 
             DetailMetricTile(
                 icon = Icons.Outlined.FitnessCenter,
                 tint = CmfPrimary,
-                label = "Daily Active Score",
+                label = stringResource(R.string.workout_daily_active_score),
                 value = dailyActiveScore?.toString() ?: "--",
                 modifier = Modifier.weight(1f)
             )
             DetailMetricTile(
                 icon = Icons.Outlined.Watch,
                 tint = CmfTertiary,
-                label = "Recovery time",
+                label = stringResource(R.string.workout_recovery_time),
                 value = workout.watchRecoveryMinutes?.let { String.format(Locale.US, "%.1f h", it / 60.0) }
                     ?: "Not reported",
                 modifier = Modifier.weight(1f)
@@ -868,14 +870,14 @@ private fun WatchWorkoutDataCard(workout: SavedWorkout, dailyActiveScore: Int?) 
                 DetailMetricTile(
                     icon = Icons.Outlined.FitnessCenter,
                     tint = CmfPrimary,
-                    label = "Aerobic TE",
+                    label = stringResource(R.string.workout_aerobic_te),
                     value = workout.watchAerobicEffect?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
                     modifier = Modifier.weight(1f)
                 )
                 DetailMetricTile(
                     icon = Icons.Outlined.FitnessCenter,
                     tint = CmfTertiary,
-                    label = "Anaerobic TE",
+                    label = stringResource(R.string.workout_anaerobic_te),
                     value = workout.watchAnaerobicEffect?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
                     modifier = Modifier.weight(1f)
                 )

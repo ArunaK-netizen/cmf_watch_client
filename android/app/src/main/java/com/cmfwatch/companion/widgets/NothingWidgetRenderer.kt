@@ -10,7 +10,10 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import com.cmfwatch.companion.R
+import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import java.text.NumberFormat
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -140,7 +143,8 @@ object NothingWidgetRenderer {
 
         // Centered Steps count + "/ 6,000 STEPS"
         val stepsText = if (data.steps == null) "--" else WidgetFormatter.formatSteps(data.steps)
-        val goalText = WidgetFormatter.formatStepGoal(data.stepGoal)
+        val formattedGoal = NumberFormat.getIntegerInstance().format(data.stepGoal.coerceAtLeast(1000))
+        val goalText = context.getString(R.string.widget_steps_goal, formattedGoal)
 
         val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = TEXT_DARK_PRIMARY
@@ -199,7 +203,12 @@ object NothingWidgetRenderer {
         )
 
         // Top-right connection dot + label
-        val statusText = WidgetFormatter.connectionLabel(data.connectionState, data.isReconnecting)
+        val statusText = when {
+            data.connectionState.name == "SYNCING" -> context.getString(R.string.widget_conn_syncing)
+            data.connectionState.isReady() -> context.getString(R.string.widget_conn_connected)
+            data.isReconnecting || data.connectionState.isConnecting() -> context.getString(R.string.widget_conn_connecting)
+            else -> context.getString(R.string.widget_conn_offline)
+        }
         val statusColor = when {
             data.connectionState.isReady() || data.connectionState.name == "SYNCING" -> STATUS_GREEN
             data.isReconnecting || data.connectionState.name.contains("CONNECT") -> CMF_ORANGE
@@ -277,11 +286,12 @@ object NothingWidgetRenderer {
             letterSpacing = 0.08f
         }
 
+        val bpmLabel = context.getString(R.string.widget_bpm_label)
         if (mode == WidgetLayoutMode.WIDE_4X2) {
             val dividerX = w * 0.39f
             // Left stats column
             c.drawCircle(pad + 3f * dp, pad + 7f * dp, 3f * dp, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = CMF_ORANGE })
-            c.drawText("BPM", pad + 9f * dp, pad + 10.5f * dp, labelPaint)
+            c.drawText(bpmLabel, pad + 9f * dp, pad + 10.5f * dp, labelPaint)
 
             val bpmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT_DARK_PRIMARY
@@ -334,7 +344,7 @@ object NothingWidgetRenderer {
         } else {
             // 2x2 Square Spline Variant
             c.drawCircle(pad + 3f * dp, pad + 7f * dp, 3f * dp, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = CMF_ORANGE })
-            c.drawText("BPM", pad + 9f * dp, pad + 10.5f * dp, labelPaint)
+            c.drawText(bpmLabel, pad + 9f * dp, pad + 10.5f * dp, labelPaint)
 
             val rangePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT_DARK_SUBTLE
@@ -424,10 +434,11 @@ object NothingWidgetRenderer {
             textSize = 9.2f * dp
             letterSpacing = 0.08f
         }
-        c.drawText("SLEEP", pad, pad + 11f * dp, labelPaint)
+        c.drawText(context.getString(R.string.widget_sleep_label), pad, pad + 11f * dp, labelPaint)
 
         // Black "SCORE XX" capsule pill
-        val scoreText = data.sleepScore?.let { "SCORE $it" } ?: "SCORE --"
+        val scoreText = data.sleepScore?.let { context.getString(R.string.widget_sleep_score, it) }
+            ?: context.getString(R.string.widget_sleep_score_empty)
         val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             typeface = boldFace()
@@ -495,10 +506,10 @@ object NothingWidgetRenderer {
 
         // Bottom stage legend
         val legendItems = listOf(
-            SLEEP_DEEP to "Deep",
-            SLEEP_CORE to "Core",
-            SLEEP_REM to "REM",
-            SLEEP_AWAKE to "Awake"
+            SLEEP_DEEP to context.getString(R.string.widget_sleep_deep),
+            SLEEP_CORE to context.getString(R.string.widget_sleep_core),
+            SLEEP_REM to context.getString(R.string.widget_sleep_rem),
+            SLEEP_AWAKE to context.getString(R.string.widget_sleep_awake)
         )
         val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = TEXT_LIGHT_MUTED
@@ -542,9 +553,10 @@ object NothingWidgetRenderer {
             letterSpacing = 0.08f
         }
 
+        val spo2Label = context.getString(R.string.widget_spo2_label)
         if (mode == WidgetLayoutMode.COMPACT_2X1) {
             val midY = h / 2f
-            c.drawText("SPO2", pad + 2f * dp, midY + labelPaint.textSize * 0.35f, labelPaint)
+            c.drawText(spo2Label, pad + 2f * dp, midY + labelPaint.textSize * 0.35f, labelPaint)
             val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT_DARK_PRIMARY
                 typeface = boldFace()
@@ -555,10 +567,15 @@ object NothingWidgetRenderer {
             c.drawText(pctText, w - pad - 2f * dp, midY + valPaint.textSize * 0.35f, valPaint)
         } else {
             // 2x2 Detailed
-            c.drawText("SPO2", pad, pad + 10.5f * dp, labelPaint)
+            c.drawText(spo2Label, pad, pad + 10.5f * dp, labelPaint)
 
-            val status = WidgetFormatter.spo2StatusLabel(data.latestSpo2)
-            val statusColor = when (status) {
+            val rawStatus = WidgetFormatter.spo2StatusLabel(data.latestSpo2)
+            val status = when (rawStatus) {
+                "NORMAL" -> context.getString(R.string.widget_spo2_normal)
+                "LOW" -> context.getString(R.string.widget_spo2_low)
+                else -> "--"
+            }
+            val statusColor = when (rawStatus) {
                 "NORMAL" -> STATUS_GREEN
                 "LOW" -> CMF_ORANGE
                 else -> TEXT_DARK_SUBTLE
@@ -621,7 +638,7 @@ object NothingWidgetRenderer {
         if (mode == WidgetLayoutMode.COMPACT_2X1) {
             val cy = h / 2f
             drawRunnerIcon(c, pad + 9f * dp, cy, 8.5f * dp, TEXT_LIGHT_PRIMARY, dp)
-            val title = if (isActive) "Workout Active" else "Start Workout"
+            val title = context.getString(if (isActive) R.string.widget_workout_active_inline else R.string.widget_workout_start_inline)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT_LIGHT_PRIMARY
                 typeface = boldFace()
@@ -640,8 +657,8 @@ object NothingWidgetRenderer {
                 textSize = (min(w, h) * 0.125f).coerceIn(15f * dp, 20f * dp)
                 letterSpacing = -0.02f
             }
-            val line1 = if (isActive) "Workout" else "Start"
-            val line2 = if (isActive) "Active" else "Workout"
+            val line1 = context.getString(if (isActive) R.string.widget_workout_active_line1 else R.string.widget_workout_start_line1)
+            val line2 = context.getString(if (isActive) R.string.widget_workout_active_line2 else R.string.widget_workout_start_line2)
             val lineGap = textPaint.textSize * 1.15f
             c.drawText(line1, pad, h - pad - lineGap, textPaint)
             c.drawText(line2, pad, h - pad, textPaint)

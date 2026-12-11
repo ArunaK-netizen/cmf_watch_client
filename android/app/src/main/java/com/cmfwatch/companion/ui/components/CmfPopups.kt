@@ -42,12 +42,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.cmfwatch.companion.R
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
 import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
@@ -485,7 +487,7 @@ fun CmfDatePickerPopup(
                     }
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
-                Text("Select date", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
+                Text(stringResource(R.string.common_select_date), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Color.White)
             }
         },
         dismissButton = {
@@ -497,7 +499,7 @@ fun CmfDatePickerPopup(
                     .clickable(onClick = onDismiss)
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
-                Text("Cancel", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                Text(stringResource(R.string.common_cancel), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
             }
         }
     ) {

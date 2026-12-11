@@ -34,10 +34,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Self-update from GitHub Releases APK -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Optional Emergency SOS SMS when severe resting HR abnormality alert is enabled by the user -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- Not needed: strip the one ML Kit merges in. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <!-- The QR pairing path uses the camera through Play services; pairing also works without it -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
@@ -46,7 +49,8 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="CMF Companion"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
@@ -71,6 +75,10 @@
 
         <receiver
             android:name=".features.FindPhoneStopReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".features.HeartSosReceiver"
             android:exported="false" />
 
         <receiver

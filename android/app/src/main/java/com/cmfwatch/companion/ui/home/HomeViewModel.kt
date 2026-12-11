@@ -54,6 +54,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<DashboardSummary> = _uiState.asStateFlow()
 
+    // Initialized before `init` so synchronous StateFlow collectors during startup never see null.
+    private enum class Refresh { HEART_RATE, ACTIVITY, SLEEP, WORKOUTS, VITALS }
+    private val pendingRefresh = mutableSetOf<Refresh>()
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    private var refreshRunning = false
+
     // Timestamps of the newest point readings, so a late-arriving older batch can't overwrite them.
 
     init {
@@ -212,12 +218,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     // A sync delivers dozens of batches within a second. Re-reading history and republishing the
     // whole dashboard for each one makes every screen recompute its charts on the main thread, so
     // refreshes are coalesced and run once the burst settles.
-    private enum class Refresh { HEART_RATE, ACTIVITY, SLEEP, WORKOUTS, VITALS }
-    private val pendingRefresh = mutableSetOf<Refresh>()
-    private var refreshJob: kotlinx.coroutines.Job? = null
-
-    private var refreshRunning = false
-
     // Runs on the main thread (viewModelScope), so the set and flags need no locking.
     private fun scheduleRefresh(kind: Refresh) {
         pendingRefresh += kind
@@ -277,6 +277,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         persistSnapshot()
+        withContext(Dispatchers.Default) {
+            com.cmfwatch.companion.features.HeartSosManager.evaluateLatestSync(app)
+        }
     }
 
     private suspend fun refreshActivity() {

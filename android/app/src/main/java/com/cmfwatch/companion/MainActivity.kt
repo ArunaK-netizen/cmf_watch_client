@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.cmfwatch.companion.domain.models.CmfSport
+import com.cmfwatch.companion.storage.AppLocaleManager
 import com.cmfwatch.companion.ui.home.HomeViewModel
 import com.cmfwatch.companion.ui.navigation.AppActions
 import com.cmfwatch.companion.ui.navigation.AppNavigationShell
@@ -68,6 +69,10 @@ class MainActivity : ComponentActivity() {
     ) {
         viewModel.refreshBluetoothState()
         viewModel.onBluetoothReady()
+    }
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(AppLocaleManager.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -61,12 +61,13 @@ abstract class BaseCmfWidgetProvider : AppWidgetProvider() {
         val pendingResult = goAsync()
         CmfWidgetsUpdater.scope.launch {
             try {
-                val data = WidgetDataLoader.load(context)
+                val localizedCtx = com.cmfwatch.companion.storage.AppLocaleManager.wrap(context)
+                val data = WidgetDataLoader.load(localizedCtx)
                 widgetIds.forEach { id ->
                     val options = manager.getAppWidgetOptions(id)
                     val (wDp, hDp) = WidgetDataLoader.extractSizeDp(options, defaultWidthDp, defaultHeightDp)
-                    val bmp = renderBitmap(context, data, wDp, hDp)
-                    val views = buildRemoteViews(context, bmp)
+                    val bmp = renderBitmap(localizedCtx, data, wDp, hDp)
+                    val views = buildRemoteViews(localizedCtx, bmp)
                     manager.updateAppWidget(id, views)
                 }
             } finally {
@@ -185,7 +186,7 @@ object CmfWidgetsUpdater {
     }
 
     fun refreshNow(context: Context) {
-        val appCtx = context.applicationContext
+        val appCtx = com.cmfwatch.companion.storage.AppLocaleManager.wrap(context.applicationContext)
         val manager = AppWidgetManager.getInstance(appCtx) ?: return
         val activeIdsByProvider = providers.mapNotNull { clazz ->
             val ids = manager.getAppWidgetIds(ComponentName(appCtx, clazz))

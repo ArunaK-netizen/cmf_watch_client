@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_workout_desc"
+    android:initialLayout="@layout/cmf_widget_host"
+    android:minWidth="110dp"
+    android:minHeight="52dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="48dp"
+    android:previewImage="@drawable/widget_preview_workout"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

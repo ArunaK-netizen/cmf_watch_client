@@ -104,6 +104,79 @@
             </intent-filter>
         </activity>
 
+        <!-- Nothing OS Home Screen Widgets -->
+        <receiver
+            android:name=".widgets.StepsWidgetProvider"
+            android:exported="true"
+            android:label="CMF Steps">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_steps_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.WatchBatteryWidgetProvider"
+            android:exported="true"
+            android:label="CMF Watch">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_watch_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.HeartRateWidgetProvider"
+            android:exported="true"
+            android:label="CMF Heart Rate">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_hr_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.SleepWidgetProvider"
+            android:exported="true"
+            android:label="CMF Sleep">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_sleep_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.Spo2WidgetProvider"
+            android:exported="true"
+            android:label="CMF SpO2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_spo2_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.WorkoutWidgetProvider"
+            android:exported="true"
+            android:label="CMF Workout">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_workout_info" />
+        </receiver>
+
         <!-- Download the Play services code-scanner module at install time, not on first scan -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_steps_desc">Daily step count and goal ring in Nothing OS style</string>
+    <string name="widget_watch_desc">Watch connection status, battery percentage, and 10-segment bar</string>
+    <string name="widget_hr_desc">Live heart rate BPM, daily range, spline curve, or 7-bar view</string>
+    <string name="widget_sleep_desc">Sleep duration, score pill, and Deep/Core/REM/Awake stages</string>
+    <string name="widget_spo2_desc">Blood oxygen percentage and status bar</string>
+    <string name="widget_workout_desc">Quick launch and live workout status for CMF Watch</string>
+</resources>

@@ -95,6 +95,7 @@ import com.cmfwatch.companion.ui.theme.InterFontFamily
 import com.cmfwatch.companion.ui.vitals.Vital
 import com.cmfwatch.companion.ui.vitals.VitalDetailScreen
 import com.cmfwatch.companion.update.AppUpdateManager
+import com.cmfwatch.companion.widgets.CmfWidgetTargets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -134,6 +135,8 @@ fun AppNavigationShell(
     summary: DashboardSummary,
     hasPermissions: Boolean,
     actions: AppActions,
+    widgetLaunchTarget: String? = null,
+    onConsumeWidgetLaunchTarget: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var currentDestination by rememberSaveable { mutableStateOf(NavDestination.TODAY) }
@@ -160,6 +163,47 @@ fun AppNavigationShell(
     LaunchedEffect(Unit) {
         delay(1_800)
         updater.checkOnStartupIfNeeded()
+    }
+
+    LaunchedEffect(widgetLaunchTarget) {
+        val target = widgetLaunchTarget ?: return@LaunchedEffect
+        settingsPage = null
+        watchFacesOpen = false
+        selectedWorkoutStartMs = null
+        workoutMetricPage = null
+        when (target) {
+            CmfWidgetTargets.TODAY -> {
+                currentDestination = NavDestination.TODAY
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.DEVICE -> {
+                currentDestination = NavDestination.DEVICE
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.WORKOUTS -> {
+                currentDestination = NavDestination.WORKOUTS
+                vitalDetail = null
+                isViewingSleepDetail = false
+            }
+            CmfWidgetTargets.SLEEP -> {
+                currentDestination = NavDestination.VITALS
+                vitalDetail = null
+                isViewingSleepDetail = true
+            }
+            CmfWidgetTargets.HEART_RATE -> {
+                currentDestination = NavDestination.VITALS
+                isViewingSleepDetail = false
+                vitalDetail = Vital.HEART_RATE
+            }
+            CmfWidgetTargets.SPO2 -> {
+                currentDestination = NavDestination.VITALS
+                isViewingSleepDetail = false
+                vitalDetail = Vital.SPO2
+            }
+        }
+        onConsumeWidgetLaunchTarget()
     }
 
     LaunchedEffect(summary.isPairedWithWatch) {

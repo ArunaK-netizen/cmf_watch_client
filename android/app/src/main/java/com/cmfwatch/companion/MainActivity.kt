@@ -27,6 +27,7 @@ import com.cmfwatch.companion.ui.navigation.AppActions
 import com.cmfwatch.companion.ui.navigation.AppNavigationShell
 import com.cmfwatch.companion.ui.theme.CmfWatchTheme
 import com.cmfwatch.companion.ui.theme.LightBackground
+import com.cmfwatch.companion.widgets.EXTRA_WIDGET_TARGET
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     /** Recomputed on resume and after the permission dialog, so the UI always reflects reality. */
     private val hasPermissions = mutableStateOf(false)
+    private val widgetLaunchTarget = mutableStateOf<String?>(null)
     private var pendingWorkoutStart: Pair<CmfSport, (Boolean) -> Unit>? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         refreshPermissionState()
+        widgetLaunchTarget.value = intent?.getStringExtra(EXTRA_WIDGET_TARGET)
 
         val actions = AppActions(
             onGrantPermissions = ::requestPermissions,
@@ -109,10 +112,13 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = LightBackground) {
                     val summary by viewModel.uiState.collectAsState()
                     val permissionsGranted by hasPermissions
+                    val widgetTarget by widgetLaunchTarget
                     AppNavigationShell(
                         summary = summary,
                         hasPermissions = permissionsGranted,
-                        actions = actions
+                        actions = actions,
+                        widgetLaunchTarget = widgetTarget,
+                        onConsumeWidgetLaunchTarget = { widgetLaunchTarget.value = null }
                     )
                 }
             }
@@ -130,6 +136,12 @@ class MainActivity : ComponentActivity() {
             if (needsLocationOnce) uiPrefs.edit().putBoolean("asked_gps_location_v1", true).apply()
             requestPermissions()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        widgetLaunchTarget.value = intent.getStringExtra(EXTRA_WIDGET_TARGET)
     }
 
     override fun onStart() {

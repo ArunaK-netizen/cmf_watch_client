@@ -17,7 +17,8 @@ data class UserGoals(
 )
 
 class UserGoalStore(context: Context) {
-    private val preferences = context.getSharedPreferences("cmf_user_goals", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences("cmf_user_goals", Context.MODE_PRIVATE)
 
     fun getGoals(): UserGoals {
         return UserGoals(
@@ -44,6 +45,7 @@ class UserGoalStore(context: Context) {
             .putInt(KEY_STRESS_GOAL_MAX, goals.stressGoalMax.coerceIn(20, 99))
             .apply()
         _version.value = _version.value + 1L
+        com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(appContext)
     }
 
     companion object {

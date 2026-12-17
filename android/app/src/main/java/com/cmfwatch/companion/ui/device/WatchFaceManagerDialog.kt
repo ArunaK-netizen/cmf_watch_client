@@ -90,7 +90,10 @@ fun WatchFaceManagerDialog(
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             when {
                 bytes == null -> InstallState.Failed("Couldn't read that file.")
-                !name.endsWith(".bin", ignoreCase = true) -> InstallState.Failed("Pick a watch-face .bin file.")
+                name.endsWith(".wfc", ignoreCase = true) -> InstallState.Failed(
+                    ".wfc files are Watch Pro 1 editor projects and can't be flashed to Watch Pro 2. Export a compiled .bin from FMC or use the Photo Watch Face Builder."
+                )
+                !name.endsWith(".bin", ignoreCase = true) && !name.endsWith(".wfdl", ignoreCase = true) -> InstallState.Failed("Pick a compiled .bin or .wfdl watch face file.")
                 bytes.size < MIN_FACE_BYTES -> InstallState.Failed("That file is too small to be a watch face.")
                 bytes.size > MAX_FACE_BYTES -> InstallState.Failed("That file is too large (${bytes.size / 1024 / 1024} MB) for the watch.")
                 else -> {

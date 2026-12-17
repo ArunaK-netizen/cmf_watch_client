@@ -73,8 +73,8 @@ internal fun repairLegacyWorkout(w: SavedWorkout): SavedWorkout {
     } else {
         w.caloriesKcal
     }
-    return if (recoveredKcal != w.caloriesKcal || w.distanceKm != 0f || w.avgPaceSec != 0) {
-        w.copy(caloriesKcal = recoveredKcal, distanceKm = 0f, avgPaceSec = 0)
+    return if (recoveredKcal != w.caloriesKcal || w.distanceKm != 0f || w.avgPaceSec != 0 || w.watchAvgSpeedKmh != null) {
+        w.copy(caloriesKcal = recoveredKcal, distanceKm = 0f, avgPaceSec = 0, watchAvgSpeedKmh = null)
     } else {
         w
     }

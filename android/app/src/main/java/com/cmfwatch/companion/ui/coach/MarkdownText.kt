@@ -32,6 +32,7 @@ import com.cmfwatch.companion.ui.theme.CmfPrimary
 import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import com.cmfwatch.companion.ui.theme.LightCmfPalette
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -99,8 +100,9 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
 
 internal fun parseMarkdownInline(
     text: String,
-    accentColor: Color = CmfPrimary,
-    codeBg: Color = CmfPrimaryContainer.copy(alpha = 0.12f)
+    accentColor: Color = LightCmfPalette.primary,
+    codeBg: Color = LightCmfPalette.primaryContainer.copy(alpha = 0.12f),
+    boldColor: Color = LightCmfPalette.onSurface
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val n = text.length
@@ -110,8 +112,8 @@ internal fun parseMarkdownInline(
             text.startsWith("***", i) -> {
                 val end = text.indexOf("***", i + 3)
                 if (end > i + 3) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic, color = CmfOnSurface)) {
-                        append(parseMarkdownInline(text.substring(i + 3, end), accentColor, codeBg))
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic, color = boldColor)) {
+                        append(parseMarkdownInline(text.substring(i + 3, end), accentColor, codeBg, boldColor))
                     }
                     i = end + 3
                 } else {
@@ -124,8 +126,8 @@ internal fun parseMarkdownInline(
                 val marker = text.substring(i, i + 2)
                 val end = text.indexOf(marker, i + 2)
                 if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = CmfOnSurface)) {
-                        append(parseMarkdownInline(text.substring(i + 2, end), accentColor, codeBg))
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = boldColor)) {
+                        append(parseMarkdownInline(text.substring(i + 2, end), accentColor, codeBg, boldColor))
                     }
                     i = end + 2
                 } else {
@@ -158,7 +160,7 @@ internal fun parseMarkdownInline(
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1 && !text.substring(i + 1, end).contains('\n')) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(parseMarkdownInline(text.substring(i + 1, end), accentColor, codeBg))
+                        append(parseMarkdownInline(text.substring(i + 1, end), accentColor, codeBg, boldColor))
                     }
                     i = end + 1
                 } else {
@@ -207,6 +209,9 @@ fun MarkdownMessageText(
         blocks.forEachIndexed { idx, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
+                    val accent = CmfPrimary
+                    val codeBg = CmfPrimaryContainer.copy(alpha = 0.12f)
+                    val boldColor = CmfOnSurface
                     if (idx > 0) Spacer(Modifier.height(2.dp))
                     val size = when (block.level) {
                         1 -> 18.sp
@@ -215,7 +220,9 @@ fun MarkdownMessageText(
                         else -> 14.sp
                     }
                     Text(
-                        text = remember(block.text) { parseMarkdownInline(block.text) },
+                        text = remember(block.text, accent, codeBg, boldColor) {
+                            parseMarkdownInline(block.text, accent, codeBg, boldColor)
+                        },
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = size,
@@ -224,6 +231,9 @@ fun MarkdownMessageText(
                     )
                 }
                 is MarkdownBlock.Bullet -> {
+                    val accent = CmfPrimary
+                    val codeBg = CmfPrimaryContainer.copy(alpha = 0.12f)
+                    val boldColor = CmfOnSurface
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -239,7 +249,9 @@ fun MarkdownMessageText(
                             color = CmfPrimary
                         )
                         Text(
-                            text = remember(block.text) { parseMarkdownInline(block.text) },
+                            text = remember(block.text, accent, codeBg, boldColor) {
+                                parseMarkdownInline(block.text, accent, codeBg, boldColor)
+                            },
                             fontFamily = InterFontFamily,
                             fontSize = 14.sp,
                             lineHeight = 21.sp,
@@ -249,6 +261,9 @@ fun MarkdownMessageText(
                     }
                 }
                 is MarkdownBlock.Numbered -> {
+                    val accent = CmfPrimary
+                    val codeBg = CmfPrimaryContainer.copy(alpha = 0.12f)
+                    val boldColor = CmfOnSurface
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -262,7 +277,9 @@ fun MarkdownMessageText(
                             color = CmfPrimary
                         )
                         Text(
-                            text = remember(block.text) { parseMarkdownInline(block.text) },
+                            text = remember(block.text, accent, codeBg, boldColor) {
+                                parseMarkdownInline(block.text, accent, codeBg, boldColor)
+                            },
                             fontFamily = InterFontFamily,
                             fontSize = 14.sp,
                             lineHeight = 21.sp,
@@ -272,8 +289,13 @@ fun MarkdownMessageText(
                     }
                 }
                 is MarkdownBlock.Paragraph -> {
+                    val accent = CmfPrimary
+                    val codeBg = CmfPrimaryContainer.copy(alpha = 0.12f)
+                    val boldColor = CmfOnSurface
                     // Render line-only **Bold Header** cleanly when a line is purely bold
-                    val clean = remember(block.text) { parseMarkdownInline(block.text) }
+                    val clean = remember(block.text, accent, codeBg, boldColor) {
+                        parseMarkdownInline(block.text, accent, codeBg, boldColor)
+                    }
                     Text(
                         text = clean,
                         fontFamily = InterFontFamily,

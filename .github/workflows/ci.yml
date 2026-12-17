@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches:
-      - main
       - companion-overhaul
 
 permissions:
@@ -91,4 +90,11 @@ jobs:
       - name: Run Android checks
         if: needs.changes.outputs.android == 'true'
         working-directory: android
-        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+        env:
+          BUILD_RELEASE: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        run: |
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+          else
+            ./gradlew testDebugUnitTest lintDebug --no-daemon
+          fi

@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -26,14 +27,14 @@ val AppFontFamily = InterFontFamily
 val HeadlineFontFamily = JakartaFontFamily
 val NType82FontFamily = JakartaFontFamily
 
-val Typography = Typography(
+fun cmfTypography(primaryText: Color, secondaryText: Color): Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = JakartaFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 48.sp,
         lineHeight = 52.sp,
         letterSpacing = (-1.4).sp,
-        color = TextPrimary
+        color = primaryText
     ),
     headlineLarge = TextStyle(
         fontFamily = JakartaFontFamily,
@@ -41,7 +42,7 @@ val Typography = Typography(
         fontSize = 28.sp,
         lineHeight = 34.sp,
         letterSpacing = (-0.56).sp,
-        color = TextPrimary
+        color = primaryText
     ),
     headlineMedium = TextStyle(
         fontFamily = JakartaFontFamily,
@@ -49,7 +50,7 @@ val Typography = Typography(
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.22).sp,
-        color = TextPrimary
+        color = primaryText
     ),
     headlineSmall = TextStyle(
         fontFamily = JakartaFontFamily,
@@ -57,14 +58,14 @@ val Typography = Typography(
         fontSize = 18.sp,
         lineHeight = 24.sp,
         letterSpacing = (-0.09).sp,
-        color = TextPrimary
+        color = primaryText
     ),
     titleLarge = TextStyle(
         fontFamily = JakartaFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
-        color = TextPrimary
+        color = primaryText
     ),
     bodyLarge = TextStyle(
         fontFamily = InterFontFamily,
@@ -72,28 +73,28 @@ val Typography = Typography(
         fontSize = 17.sp,
         lineHeight = 24.sp,
         letterSpacing = (-0.17).sp,
-        color = TextPrimary
+        color = primaryText
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 21.sp,
-        color = TextSecondary
+        color = secondaryText
     ),
     bodySmall = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
-        color = TextSecondary
+        color = secondaryText
     ),
     labelLarge = TextStyle(
         fontFamily = InterFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        color = TextSecondary
+        color = secondaryText
     ),
     labelSmall = TextStyle(
         fontFamily = InterFontFamily,
@@ -101,6 +102,8 @@ val Typography = Typography(
         fontSize = 11.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.66.sp,
-        color = TextSecondary
+        color = secondaryText
     )
 )
+
+val Typography: Typography = cmfTypography(LightCmfPalette.onSurface, LightCmfPalette.onSurfaceVariant)

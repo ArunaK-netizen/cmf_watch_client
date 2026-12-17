@@ -69,6 +69,7 @@ import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyKind
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.features.HeartAlerts
 import com.cmfwatch.companion.features.WatchFeatureController
 import com.cmfwatch.companion.storage.UserGoalStore
@@ -108,7 +109,7 @@ enum class Vital(val title: String, val unit: String, val icon: ImageVector) {
     STRESS("Stress", "", Icons.Filled.SelfImprovement);
 
     val color: Color
-        get() = when (this) {
+        @Composable get() = when (this) {
             HEART_RATE -> CmfError
             SPO2 -> CmfSecondaryContainer
             STRESS -> CmfTertiary
@@ -140,7 +141,7 @@ fun VitalDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val controller = remember { WatchFeatureController.getInstance(context) }
     val watchSettings by controller.store.settings.collectAsState()
     val goalVersion by UserGoalStore.version.collectAsState()

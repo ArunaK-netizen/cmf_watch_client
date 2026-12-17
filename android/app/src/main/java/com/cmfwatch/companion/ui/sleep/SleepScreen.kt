@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.sleep
 
 import android.widget.Toast
+import com.cmfwatch.companion.features.AppTimeFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -101,11 +102,12 @@ import java.util.Locale
 private enum class SleepPeriod { DAY, WEEK, MONTH }
 
 // Same stage palette as the Vitals "Sleep Architecture" card so the two read as one system.
-private val StageDeepColor = CmfSecondaryContainer
-private val StageLightColor = CmfSecondary
-private val StageRemColor = CmfSecondaryFixedDim
-private val StageAwakeColor = CmfOutlineVariant
+private val StageDeepColor: Color @Composable get() = CmfSecondaryContainer
+private val StageLightColor: Color @Composable get() = CmfSecondary
+private val StageRemColor: Color @Composable get() = CmfSecondaryFixedDim
+private val StageAwakeColor: Color @Composable get() = CmfOutlineVariant
 
+@Composable
 private fun SleepStage.color(): Color = when (this) {
     SleepStage.DEEP -> StageDeepColor
     SleepStage.LIGHT -> StageLightColor
@@ -129,8 +131,8 @@ private fun formatMinutes(minutes: Int?): String = when {
     else -> "${minutes}m"
 }
 
-private fun formatClock(instant: Instant, zone: ZoneId): String =
-    instant.atZone(zone).format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
+private fun formatClock(instant: Instant, zone: ZoneId, is24Hour: Boolean = false): String =
+    AppTimeFormat.formatHm(is24Hour, instant, zone)
 
 @Composable
 fun SleepDetailScreen(
@@ -148,6 +150,7 @@ fun SleepDetailScreen(
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
     val nights = remember(sessions) { SleepAnalytics.orderedNights(sessions) }
+    val allDays = remember(sessions, hrSamples, zone) { SleepAnalytics.daySummaries(sessions, hrSamples, zone) }
 
     var period by rememberSaveable { mutableStateOf(SleepPeriod.DAY) }
     var offset by rememberSaveable(period) { mutableIntStateOf(0) }
@@ -157,38 +160,44 @@ fun SleepDetailScreen(
     val weekStart = weekEnd.minusDays(6)
     val monthYm = YearMonth.from(today).plusMonths(offset.toLong())
 
-    val windowNights = remember(nights, period, dayDate, weekStart, weekEnd, monthYm, zone) {
+    val windowDays = remember(allDays, period, dayDate, weekStart, weekEnd, monthYm) {
         when (period) {
-            SleepPeriod.DAY -> listOfNotNull(SleepAnalytics.sessionForWakeDate(nights, dayDate, zone))
-            SleepPeriod.WEEK -> nights.filter { n ->
-                val d = n.endTime.atZone(zone).toLocalDate()
-                !d.isBefore(weekStart) && !d.isAfter(weekEnd)
-            }
-            SleepPeriod.MONTH -> nights.filter { n ->
-                YearMonth.from(n.endTime.atZone(zone).toLocalDate()) == monthYm
-            }
+            SleepPeriod.DAY -> listOfNotNull(allDays.firstOrNull { it.date == dayDate })
+            SleepPeriod.WEEK -> allDays.filter { d -> !d.date.isBefore(weekStart) && !d.date.isAfter(weekEnd) }
+            SleepPeriod.MONTH -> allDays.filter { d -> YearMonth.from(d.date) == monthYm }
         }
     }
 
-    var focusedStart by remember(period, offset) { mutableStateOf<Instant?>(null) }
-    LaunchedEffect(windowNights) {
-        if (focusedStart == null || windowNights.none { it.startTime == focusedStart }) {
-            focusedStart = windowNights.lastOrNull()?.startTime
+    var focusedDate by remember(period, offset) { mutableStateOf<LocalDate?>(null) }
+    LaunchedEffect(windowDays) {
+        if (focusedDate == null || windowDays.none { it.date == focusedDate }) {
+            focusedDate = windowDays.lastOrNull()?.date
         }
     }
 
-    val night = windowNights.firstOrNull { it.startTime == focusedStart } ?: windowNights.lastOrNull()
-    val summary = remember(night, hrSamples) { night?.let { SleepAnalytics.summarize(it, hrSamples) } }
-    val trendWindow = remember(period, nights, night, windowNights) {
+    val daySummary = windowDays.firstOrNull { it.date == focusedDate } ?: windowDays.lastOrNull()
+    val daySessions = daySummary?.sessions.orEmpty()
+    var focusedStart by remember(period, offset, daySummary?.date) { mutableStateOf<Instant?>(null) }
+    LaunchedEffect(daySessions) {
+        if (focusedStart == null || daySessions.none { it.startTime == focusedStart }) {
+            focusedStart = (daySummary?.mainSession ?: daySessions.lastOrNull())?.startTime
+        }
+    }
+
+    val night = daySessions.firstOrNull { it.startTime == focusedStart }
+        ?: daySummary?.mainSession
+        ?: daySessions.lastOrNull()
+    val sessionSummary = remember(night, hrSamples) { night?.let { SleepAnalytics.summarize(it, hrSamples) } }
+    val trendDays = remember(period, allDays, daySummary, windowDays) {
         when (period) {
             SleepPeriod.DAY -> {
-                val idx = night?.let { sel -> nights.indexOfFirst { it.startTime == sel.startTime } } ?: nights.lastIndex
-                if (idx < 0) emptyList() else nights.subList((idx - 6).coerceAtLeast(0), idx + 1)
+                val idx = daySummary?.let { sel -> allDays.indexOfFirst { it.date == sel.date } } ?: allDays.lastIndex
+                if (idx < 0) emptyList() else allDays.subList((idx - 6).coerceAtLeast(0), idx + 1)
             }
-            SleepPeriod.WEEK, SleepPeriod.MONTH -> windowNights
+            SleepPeriod.WEEK, SleepPeriod.MONTH -> windowDays
         }
     }
-    val trend = remember(trendWindow) { SleepAnalytics.trend(trendWindow, zone) }
+    val trend = remember(trendDays, zone) { SleepAnalytics.dailyTrend(trendDays, zone) }
 
     val todayStr = stringResource(R.string.common_today)
     val yesterdayStr = stringResource(R.string.common_yesterday)
@@ -234,6 +243,7 @@ fun SleepDetailScreen(
             SleepWindowHeaderCard(
                 title = windowTitle,
                 night = night,
+                napCount = daySummary?.naps?.size ?: 0,
                 today = today,
                 zone = zone,
                 canGoLater = offset < 0,
@@ -245,12 +255,12 @@ fun SleepDetailScreen(
         item {
             SleepGoalRowCard(
                 sleepGoalMinutes = goals.sleepGoalMinutes,
-                asleepMinutes = summary?.asleepMinutes,
+                asleepMinutes = daySummary?.totalSleepMinutes,
                 onClick = { editingSleepGoal = true }
             )
         }
 
-        if (night == null || summary == null) {
+        if (daySummary == null || night == null || sessionSummary == null) {
             item {
                 val latestNight = nights.lastOrNull()
                 val hint = when {
@@ -267,22 +277,31 @@ fun SleepDetailScreen(
             return@CmfDetailScaffold
         }
 
-        item { NightSummaryCard(summary, goals.sleepGoalMinutes) }
-        item { HypnogramCard(night, zone) }
-        item { StageBreakdownCard(summary.stages, summary.timeInBedMinutes) }
-        item { SleepingHeartRateCard(night, summary, zone) }
+        item { NightSummaryCard(daySummary = daySummary, sleepGoalMinutes = goals.sleepGoalMinutes) }
+        if (daySessions.size > 1 || daySummary.naps.isNotEmpty()) {
+            item {
+                DaySessionsCard(
+                    daySummary = daySummary,
+                    selectedSession = night,
+                    zone = zone,
+                    onSelectSession = { focusedStart = it.startTime }
+                )
+            }
+        }
+        item { HypnogramCard(night = night, isNap = daySummary.naps.any { it.startTime == night.startTime }, zone = zone) }
+        item { StageBreakdownCard(daySummary.stages, daySummary.totalTimeInBedMinutes) }
+        item { SleepingHeartRateCard(night, sessionSummary, zone) }
         item {
             TrendCard(
-                window = trendWindow,
+                window = trendDays,
                 trend = trend,
-                selectedNight = night,
+                selectedDay = daySummary,
                 zone = zone,
-                onSelectNight = { clicked ->
+                onSelectDay = { clicked ->
                     if (period == SleepPeriod.DAY) {
-                        val clickedDate = clicked.endTime.atZone(zone).toLocalDate()
-                        offset = java.time.temporal.ChronoUnit.DAYS.between(today, clickedDate).toInt().coerceAtMost(0)
+                        offset = java.time.temporal.ChronoUnit.DAYS.between(today, clicked.date).toInt().coerceAtMost(0)
                     } else {
-                        focusedStart = clicked.startTime
+                        focusedDate = clicked.date
                     }
                 }
             )
@@ -387,6 +406,7 @@ private fun SleepArrowButton(icon: ImageVector, description: String, enabled: Bo
 private fun SleepWindowHeaderCard(
     title: String,
     night: SleepSession?,
+    napCount: Int,
     today: LocalDate,
     zone: ZoneId,
     canGoLater: Boolean,
@@ -418,9 +438,11 @@ private fun SleepWindowHeaderCard(
                     textAlign = TextAlign.Center
                 )
                 if (night != null) {
+                    val is24h = AppTimeFormat.is24Hour(LocalContext.current)
                     val nightDay = SleepAnalytics.shortNightLabel(night, today, zone)
+                    val napSuffix = if (napCount > 0) " · $napCount ${stringResource(R.string.sleep_nap_label).lowercase(Locale.getDefault())}${if (napCount > 1) "s" else ""}" else ""
                     Text(
-                        text = "$nightDay · ${formatClock(night.startTime, zone)} – ${formatClock(night.endTime, zone)}",
+                        text = "$nightDay · ${formatClock(night.startTime, zone, is24h)} – ${formatClock(night.endTime, zone, is24h)}$napSuffix",
                         fontFamily = InterFontFamily,
                         fontSize = 12.sp,
                         color = CmfOnSurfaceVariant,
@@ -471,8 +493,8 @@ private fun CardEyebrow(text: String) {
 }
 
 @Composable
-private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinutes: Int = 480) {
-    val goalPct = ((summary.asleepMinutes.toFloat() / sleepGoalMinutes.coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 999)
+private fun NightSummaryCard(daySummary: SleepAnalytics.DaySleepSummary, sleepGoalMinutes: Int = 480) {
+    val goalPct = ((daySummary.totalSleepMinutes.toFloat() / sleepGoalMinutes.coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 999)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -484,7 +506,25 @@ private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinu
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CardEyebrow("TIME ASLEEP")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CardEyebrow("TIME ASLEEP")
+                if (daySummary.napMinutes > 0) {
+                    Text(
+                        text = stringResource(R.string.sleep_includes_nap, formatMinutes(daySummary.napMinutes)),
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        color = CmfTertiary,
+                        modifier = Modifier
+                            .clip(CmfPillShape)
+                            .background(CmfTertiaryContainer.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Text(
                 text = "$goalPct% of ${formatSleepGoalLabel(sleepGoalMinutes)}",
                 fontFamily = InterFontFamily,
@@ -494,7 +534,7 @@ private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinu
             )
         }
         Text(
-            text = formatMinutes(summary.asleepMinutes),
+            text = formatMinutes(daySummary.totalSleepMinutes),
             fontFamily = HeadlineFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 40.sp,
@@ -504,9 +544,66 @@ private fun NightSummaryCard(summary: SleepAnalytics.NightSummary, sleepGoalMinu
         )
         Spacer(modifier = Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile(label = stringResource(R.string.sleep_in_bed), value = formatMinutes(summary.timeInBedMinutes))
-            StatTile(label = stringResource(R.string.sleep_efficiency), value = summary.efficiencyPercent?.let { "$it%" } ?: "--")
-            StatTile(label = stringResource(R.string.sleep_awake), value = formatMinutes(summary.stages?.awakeMinutes))
+            StatTile(label = stringResource(R.string.sleep_in_bed), value = formatMinutes(daySummary.totalTimeInBedMinutes))
+            StatTile(label = stringResource(R.string.sleep_efficiency), value = daySummary.efficiencyPercent?.let { "$it%" } ?: "--")
+            StatTile(label = stringResource(R.string.sleep_awake), value = formatMinutes(daySummary.stages?.awakeMinutes))
+        }
+    }
+}
+
+@Composable
+private fun DaySessionsCard(
+    daySummary: SleepAnalytics.DaySleepSummary,
+    selectedSession: SleepSession,
+    zone: ZoneId,
+    onSelectSession: (SleepSession) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CardEyebrow(stringResource(R.string.sleep_sessions_eyebrow))
+        val is24h = AppTimeFormat.is24Hour(LocalContext.current)
+        daySummary.sessions.forEach { session ->
+            val isNap = daySummary.naps.any { it.startTime == session.startTime }
+            val isSelected = session.startTime == selectedSession.startTime
+            val label = stringResource(if (isNap) R.string.sleep_nap_label else R.string.sleep_night_label)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isSelected) CmfSecondary.copy(alpha = 0.14f) else CmfSurfaceLow)
+                    .clickable { onSelectSession(session) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = if (isSelected) CmfSecondary else CmfOnSurface
+                    )
+                    Text(
+                        text = "${formatClock(session.startTime, zone, is24h)} – ${formatClock(session.endTime, zone, is24h)}",
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                Text(
+                    text = formatMinutes(session.totalSleepMinutes),
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    color = if (isSelected) CmfSecondary else CmfOnSurface
+                )
+            }
         }
     }
 }
@@ -526,7 +623,7 @@ private fun RowScope.StatTile(label: String, value: String) {
 }
 
 @Composable
-private fun HypnogramCard(night: SleepSession, zone: ZoneId) {
+private fun HypnogramCard(night: SleepSession, isNap: Boolean = false, zone: ZoneId) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -534,10 +631,22 @@ private fun HypnogramCard(night: SleepSession, zone: ZoneId) {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CardEyebrow("STAGES THROUGH THE NIGHT")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CardEyebrow(if (isNap) stringResource(R.string.sleep_nap_label).uppercase(Locale.getDefault()) else "STAGES THROUGH THE NIGHT")
+            Text(
+                text = "${formatClock(night.startTime, zone, AppTimeFormat.is24Hour(LocalContext.current))} – ${formatClock(night.endTime, zone, AppTimeFormat.is24Hour(LocalContext.current))}",
+                fontFamily = InterFontFamily,
+                fontSize = 11.sp,
+                color = CmfOnSurfaceVariant
+            )
+        }
         if (night.epochs.isEmpty()) {
             Text(
-                text = "Your watch reported total sleep for this night without a stage breakdown.",
+                text = "Your watch reported total sleep for this session without a stage breakdown.",
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
@@ -557,6 +666,8 @@ private fun HypnogramCard(night: SleepSession, zone: ZoneId) {
                     Text(stage.label(), fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 10.sp, color = CmfOnSurfaceVariant)
                 }
             }
+            val guideLineColor = CmfSurfaceHigh
+            val stageColorMap = SleepStage.entries.associateWith { it.color() }
             Canvas(
                 modifier = Modifier
                     .weight(1f)
@@ -567,7 +678,7 @@ private fun HypnogramCard(night: SleepSession, zone: ZoneId) {
                 // Lane guides
                 HypnogramLanes.indices.forEach { lane ->
                     val y = lane * laneHeight + laneHeight / 2f
-                    drawLine(CmfSurfaceHigh, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+                    drawLine(guideLineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
                 }
                 night.epochs.sortedBy { it.startTime }.forEach { epoch ->
                     val lane = HypnogramLanes.indexOf(epoch.stage)
@@ -576,7 +687,7 @@ private fun HypnogramCard(night: SleepSession, zone: ZoneId) {
                         .coerceIn(0f, 1f) * size.width
                     val width = (endX - startX).coerceAtLeast(2.dp.toPx())
                     drawRoundRect(
-                        color = epoch.stage.color(),
+                        color = stageColorMap[epoch.stage] ?: guideLineColor,
                         topLeft = Offset(startX, lane * laneHeight + (laneHeight - barHeight) / 2f),
                         size = Size(width, barHeight),
                         cornerRadius = CornerRadius(3.dp.toPx())
@@ -597,8 +708,9 @@ private fun TimeAxis(start: Instant, end: Instant, zone: ZoneId, leadingInset: B
             .padding(start = if (leadingInset) 44.dp else 0.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        val is24h = AppTimeFormat.is24Hour(LocalContext.current)
         listOf(start, mid, end).forEach {
-            Text(formatClock(it, zone), fontFamily = InterFontFamily, fontSize = 10.sp, color = CmfOnSurfaceVariant)
+            Text(formatClock(it, zone, is24h), fontFamily = InterFontFamily, fontSize = 10.sp, color = CmfOnSurfaceVariant)
         }
     }
 }
@@ -693,6 +805,7 @@ private fun SleepingHeartRateCard(night: SleepSession, summary: SleepAnalytics.N
         val minBpm = samples.minOf { it.bpm }
         val maxBpm = samples.maxOf { it.bpm }
         val span = (maxBpm - minBpm).coerceAtLeast(10).toFloat()
+        val hrLineColor = CmfError
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -704,7 +817,7 @@ private fun SleepingHeartRateCard(night: SleepSession, summary: SleepAnalytics.N
                 val y = size.height - ((s.bpm - minBpm) / span) * size.height * 0.85f - size.height * 0.075f
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            drawPath(path, CmfError, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(path, hrLineColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
         }
         TimeAxis(night.startTime, night.endTime, zone, leadingInset = false)
     }
@@ -713,11 +826,11 @@ private fun SleepingHeartRateCard(night: SleepSession, summary: SleepAnalytics.N
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun TrendCard(
-    window: List<SleepSession>,
+    window: List<SleepAnalytics.DaySleepSummary>,
     trend: SleepAnalytics.Trend,
-    selectedNight: SleepSession,
+    selectedDay: SleepAnalytics.DaySleepSummary,
     zone: ZoneId,
-    onSelectNight: (SleepSession) -> Unit
+    onSelectDay: (SleepAnalytics.DaySleepSummary) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -731,10 +844,10 @@ private fun TrendCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CardEyebrow(if (trend.nights > 1) "LAST ${trend.nights} NIGHTS" else "TREND")
+            CardEyebrow(if (trend.nights > 1) stringResource(R.string.sleep_last_n_days, trend.nights) else "TREND")
             if (trend.nights > 1) {
                 Text(
-                    text = "Tap or hold a night",
+                    text = stringResource(R.string.sleep_tap_day_hint),
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant
@@ -743,7 +856,7 @@ private fun TrendCard(
         }
         if (trend.nights < 2) {
             Text(
-                text = "Sync a few more nights to see your duration trend and schedule consistency.",
+                text = "Sync a few more days to see your duration trend and schedule consistency.",
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 color = CmfOnSurfaceVariant
@@ -759,19 +872,19 @@ private fun TrendCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            window.forEach { n ->
-                val isSelected = n.startTime == selectedNight.startTime
+            window.forEach { d ->
+                val isSelected = d.date == selectedDay.date
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(10.dp))
                         .combinedClickable(
-                            onClick = { onSelectNight(n) },
-                            onLongClick = { onSelectNight(n) }
+                            onClick = { onSelectDay(d) },
+                            onLongClick = { onSelectDay(d) }
                         )
                         .semantics {
-                            contentDescription = "${n.endTime.atZone(zone).format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))}, ${formatMinutes(n.totalSleepMinutes)} asleep"
+                            contentDescription = "${d.date.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault()))}, ${formatMinutes(d.totalSleepMinutes)} asleep"
                             role = Role.Button
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -780,12 +893,12 @@ private fun TrendCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .fillMaxHeight((n.totalSleepMinutes.toFloat() / maxMinutes * 0.82f).coerceAtLeast(0.04f))
+                            .fillMaxHeight((d.totalSleepMinutes.toFloat() / maxMinutes * 0.82f).coerceAtLeast(0.04f))
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (isSelected) CmfSecondary else CmfSecondaryFixedDim)
                     )
                     Text(
-                        text = n.endTime.atZone(zone).format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())),
+                        text = d.date.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())),
                         fontFamily = InterFontFamily,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                         fontSize = 10.sp,
@@ -796,8 +909,9 @@ private fun TrendCard(
             }
         }
 
+        val selectedNapNote = if (selectedDay.napMinutes > 0) " (${stringResource(R.string.sleep_includes_nap, formatMinutes(selectedDay.napMinutes))})" else ""
         Text(
-            text = "${selectedNight.endTime.atZone(zone).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))} · ${formatMinutes(selectedNight.totalSleepMinutes)} asleep",
+            text = "${selectedDay.date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))} · ${formatMinutes(selectedDay.totalSleepMinutes)} asleep$selectedNapNote",
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 12.sp,
@@ -819,7 +933,7 @@ private fun TrendCard(
             )
         } else {
             Text(
-                text = "± is the typical spread of your bed and wake times across these nights; lower means a steadier schedule.",
+                text = stringResource(R.string.sleep_daily_trend_hint),
                 fontFamily = InterFontFamily,
                 fontSize = 11.sp,
                 color = CmfOnSurfaceVariant

@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Icon
+import androidx.compose.ui.platform.LocalContext
+import com.cmfwatch.companion.features.AppTimeFormat
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -312,6 +314,7 @@ private fun LiveStockDialFace(
         contentAlignment = Alignment.Center
     ) {
         if (isAnalog) {
+            val watchPrimary = CmfPrimaryContainer
             Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
                 val r = size.minDimension / 2f
                 val cx = size.width / 2f
@@ -322,7 +325,7 @@ private fun LiveStockDialFace(
                     val inner = if (i % 3 == 0) r * 0.78f else r * 0.86f
                     val outer = r * 0.94f
                     drawLine(
-                        color = if (i == 0) CmfPrimaryContainer else Color.White.copy(alpha = if (i % 3 == 0) 0.85f else 0.35f),
+                        color = if (i == 0) watchPrimary else Color.White.copy(alpha = if (i % 3 == 0) 0.85f else 0.35f),
                         start = Offset((cx + cos(angle) * inner).toFloat(), (cy + sin(angle) * inner).toFloat()),
                         end = Offset((cx + cos(angle) * outer).toFloat(), (cy + sin(angle) * outer).toFloat()),
                         strokeWidth = if (i % 3 == 0) 3.5f else 2f,
@@ -342,7 +345,7 @@ private fun LiveStockDialFace(
                     style = Stroke(width = 5f, cap = StrokeCap.Round)
                 )
                 drawArc(
-                    color = CmfPrimaryContainer,
+                    color = watchPrimary,
                     startAngle = 140f,
                     sweepAngle = 260f * stepProgress,
                     useCenter = false,
@@ -371,12 +374,13 @@ private fun LiveStockDialFace(
                     cap = StrokeCap.Round
                 )
 
-                drawCircle(color = CmfPrimaryContainer, radius = 6f, center = Offset(cx, cy))
+                drawCircle(color = watchPrimary, radius = 6f, center = Offset(cx, cy))
             }
         } else {
             // Digital / Activity Mood CMF signature dial
             val stepFrac = ((todaySteps ?: 0) / 10_000f).coerceIn(0.05f, 1f)
             val battFrac = ((batteryLevel ?: 75) / 100f).coerceIn(0.05f, 1f)
+            val watchPrimary = CmfPrimaryContainer
             Canvas(modifier = Modifier.fillMaxSize().padding(7.dp)) {
                 val stroke = 6.5f
                 if (!isSquare) {
@@ -388,7 +392,7 @@ private fun LiveStockDialFace(
                         style = Stroke(width = stroke, cap = StrokeCap.Round)
                     )
                     drawArc(
-                        color = CmfPrimaryContainer,
+                        color = watchPrimary,
                         startAngle = -215f,
                         sweepAngle = 250f * stepFrac,
                         useCenter = false,
@@ -403,7 +407,7 @@ private fun LiveStockDialFace(
                     )
                 } else {
                     drawRoundRect(
-                        color = CmfPrimaryContainer.copy(alpha = 0.5f),
+                        color = watchPrimary.copy(alpha = 0.5f),
                         cornerRadius = CornerRadius(24.dp.toPx()),
                         style = Stroke(width = 3f)
                     )
@@ -414,8 +418,9 @@ private fun LiveStockDialFace(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
+                val heroIs24h = AppTimeFormat.is24Hour(LocalContext.current)
                 Text(
-                    text = now.format(DateTimeFormatter.ofPattern("HH:mm")),
+                    text = now.format(DateTimeFormatter.ofPattern(if (heroIs24h) "HH:mm" else "h:mm")),
                     fontFamily = HeadlineFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 31.sp,

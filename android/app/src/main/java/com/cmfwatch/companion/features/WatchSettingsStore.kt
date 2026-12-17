@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.features
 
 import android.content.Context
+import android.text.format.DateFormat
 import com.cmfwatch.companion.ble.WatchCommands
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,6 +14,29 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+enum class TimeFormatMode(val code: Int) {
+    SYSTEM(0),
+    HOUR_24(1),
+    HOUR_12(2);
+
+    companion object {
+        fun fromCode(code: Int): TimeFormatMode = entries.firstOrNull { it.code == code } ?: SYSTEM
+    }
+}
+
+object AppTimeFormat {
+    fun is24Hour(context: Context): Boolean =
+        WatchSettingsStore.getInstance(context).settings.value.resolveIs24Hour(context)
+
+    fun formatHm(is24Hour: Boolean, instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
+        instant.atZone(zone).format(DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a", Locale.getDefault()))
+
+    fun formatHm(context: Context, instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
+        formatHm(is24Hour(context), instant, zone)
+}
 
 /**
  * Settings this app sends to the watch. The watch can't report its current values, so every
@@ -29,6 +53,7 @@ data class WatchSettings(
     val waterReminder: Reminder? = null,
     val metricUnits: Boolean? = null,
     val syncTimeFormat: Boolean = true,
+    val timeFormatMode: TimeFormatMode = TimeFormatMode.SYSTEM,
     val syncGoals: Boolean = false,
     val weatherEnabled: Boolean = true,
     val doNotDisturb: Boolean? = null,
@@ -43,6 +68,12 @@ data class WatchSettings(
         doNotDisturb == true -> true
         dndSchedule.enabled -> dndSchedule.isActiveAt(now)
         else -> doNotDisturb
+    }
+
+    fun resolveIs24Hour(context: Context): Boolean = when (timeFormatMode) {
+        TimeFormatMode.HOUR_24 -> true
+        TimeFormatMode.HOUR_12 -> false
+        TimeFormatMode.SYSTEM -> DateFormat.is24HourFormat(context)
     }
 }
 
@@ -499,6 +530,7 @@ class WatchSettingsStore private constructor(context: Context) {
             waterReminder = reminder("water"),
             metricUnits = bool("metric"),
             syncTimeFormat = o.optBoolean("timefmt", true),
+            timeFormatMode = TimeFormatMode.fromCode(o.optInt("timeFmtMode", TimeFormatMode.SYSTEM.code)),
             syncGoals = o.optBoolean("goals", false),
             weatherEnabled = o.optBoolean("weatherOn", true),
             doNotDisturb = bool("dnd"),
@@ -532,6 +564,7 @@ class WatchSettingsStore private constructor(context: Context) {
         put("water", s.waterReminder)
         s.metricUnits?.let { o.put("metric", it) }
         o.put("timefmt", s.syncTimeFormat)
+        o.put("timeFmtMode", s.timeFormatMode.code)
         o.put("goals", s.syncGoals)
         o.put("weatherOn", s.weatherEnabled)
         s.doNotDisturb?.let { o.put("dnd", it) }

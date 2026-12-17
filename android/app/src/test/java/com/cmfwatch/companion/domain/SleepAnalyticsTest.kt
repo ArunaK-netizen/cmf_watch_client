@@ -110,4 +110,51 @@ class SleepAnalyticsTest {
         assertNull(SleepAnalytics.latestNightSince(listOf(dec2), today, utc))
         assertEquals("Yesterday", SleepAnalytics.shortNightLabel(dec2, today, utc))
     }
+
+    @Test
+    fun napsSumIntoDailyTotalWhileKeepingMainNightPrimary() {
+        val dec5 = LocalDate.of(2026, 12, 5)
+        val nightSleep = SleepSession(
+            startTime = ZonedDateTime.of(2026, 12, 4, 23, 0, 0, 0, utc).toInstant(),
+            endTime = ZonedDateTime.of(2026, 12, 5, 6, 30, 0, 0, utc).toInstant(),
+            totalSleepMinutes = 420,
+            epochs = listOf(SleepEpoch(SleepStage.DEEP, ZonedDateTime.of(2026, 12, 5, 1, 0, 0, 0, utc).toInstant(), 120))
+        )
+        val weekendNap = SleepSession(
+            startTime = ZonedDateTime.of(2026, 12, 5, 14, 0, 0, 0, utc).toInstant(),
+            endTime = ZonedDateTime.of(2026, 12, 5, 15, 0, 0, 0, utc).toInstant(),
+            totalSleepMinutes = 50,
+            epochs = listOf(SleepEpoch(SleepStage.LIGHT, ZonedDateTime.of(2026, 12, 5, 14, 0, 0, 0, utc).toInstant(), 50))
+        )
+        val sessions = listOf(weekendNap, nightSleep)
+
+        assertEquals(nightSleep, SleepAnalytics.sessionForWakeDate(sessions, dec5, utc))
+        assertEquals(470, SleepAnalytics.totalSleepMinutesForWakeDate(sessions, dec5, utc))
+
+        val day = SleepAnalytics.summarizeDay(sessions, dec5, emptyList(), utc)!!
+        assertEquals(470, day.totalSleepMinutes)
+        assertEquals(420, day.mainSleepMinutes)
+        assertEquals(50, day.napMinutes)
+        assertEquals(listOf(weekendNap), day.naps)
+        assertEquals(nightSleep, day.mainSession)
+        assertEquals(120, day.stages!!.deepMinutes)
+        assertEquals(50, day.stages.lightMinutes)
+    }
+
+    @Test
+    fun standaloneDaytimeNapCountsOnItsOwnDay() {
+        val dec6 = LocalDate.of(2026, 12, 6)
+        val napOnly = SleepSession(
+            startTime = ZonedDateTime.of(2026, 12, 6, 13, 30, 0, 0, utc).toInstant(),
+            endTime = ZonedDateTime.of(2026, 12, 6, 14, 15, 0, 0, utc).toInstant(),
+            totalSleepMinutes = 40,
+            epochs = emptyList()
+        )
+        val day = SleepAnalytics.summarizeDay(listOf(napOnly), dec6, emptyList(), utc)!!
+        assertEquals(40, day.totalSleepMinutes)
+        assertEquals(40, day.napMinutes)
+        assertEquals(0, day.mainSleepMinutes)
+        assertNull(day.mainSession)
+        assertEquals(listOf(napOnly), day.naps)
+    }
 }

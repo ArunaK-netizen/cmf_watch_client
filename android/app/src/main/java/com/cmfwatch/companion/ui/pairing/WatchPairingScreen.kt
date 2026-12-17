@@ -47,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,21 +71,33 @@ import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.DiscoveredDevice
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.ui.theme.CmfBackground
+import com.cmfwatch.companion.ui.theme.CmfError
+import com.cmfwatch.companion.ui.theme.CmfOnSurface
+import com.cmfwatch.companion.ui.theme.CmfOnSurfaceVariant
+import com.cmfwatch.companion.ui.theme.CmfOutlineVariant
+import com.cmfwatch.companion.ui.theme.CmfPrimaryContainer
+import com.cmfwatch.companion.ui.theme.CmfPrimaryFixed
+import com.cmfwatch.companion.ui.theme.CmfSecondary
+import com.cmfwatch.companion.ui.theme.CmfSurfaceLow
+import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
+import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import com.cmfwatch.companion.ui.theme.TextMuted as ThemeTextMuted
 
-private val PairingBg = Color(0xFFF9F9FC)
-private val CmfOrange = Color(0xFFFF5722)
-private val CmfOrangeContainer = Color(0xFFFFDBD1)
-private val CmfGreen = Color(0xFF008733)
-private val CmfPurple = Color(0xFF4C4ACA)
-private val CmfRed = Color(0xFFBA1A1A)
-private val TextOnSurface = Color(0xFF1A1C1E)
-private val TextVariant = Color(0xFF5B4039)
-private val TextMuted = Color(0xFF70777D)
-private val CardBg = Color(0xFFFFFFFF)
-private val TroughBg = Color(0xFFF3F3F6)
-private val CardBorder = Color(0xFFE2E2E5)
+private val PairingBg: Color @Composable @ReadOnlyComposable get() = CmfBackground
+private val CmfOrange: Color @Composable @ReadOnlyComposable get() = CmfPrimaryContainer
+private val CmfOrangeContainer: Color @Composable @ReadOnlyComposable get() = CmfPrimaryFixed
+private val CmfGreen: Color @Composable @ReadOnlyComposable get() = CmfTertiaryContainer
+private val CmfPurple: Color @Composable @ReadOnlyComposable get() = CmfSecondary
+private val CmfRed: Color @Composable @ReadOnlyComposable get() = CmfError
+private val TextOnSurface: Color @Composable @ReadOnlyComposable get() = CmfOnSurface
+private val TextVariant: Color @Composable @ReadOnlyComposable get() = CmfOnSurfaceVariant
+private val TextMuted: Color @Composable @ReadOnlyComposable get() = ThemeTextMuted
+private val CardBg: Color @Composable @ReadOnlyComposable get() = CmfSurfaceLowest
+private val TroughBg: Color @Composable @ReadOnlyComposable get() = CmfSurfaceLow
+private val CardBorder: Color @Composable @ReadOnlyComposable get() = CmfOutlineVariant
 private val PillShape = RoundedCornerShape(50)
 private val CardShape = RoundedCornerShape(24.dp)
 

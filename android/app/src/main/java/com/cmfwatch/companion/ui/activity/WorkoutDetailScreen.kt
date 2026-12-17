@@ -74,6 +74,7 @@ import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.WorkoutGpsPoint
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
 import com.cmfwatch.companion.ui.components.cmfCard
@@ -105,7 +106,7 @@ fun WorkoutDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val zone = remember { ZoneId.systemDefault() }
 
     val sport = remember(workout.sportCode, workout.type) {
@@ -324,19 +325,25 @@ fun WorkoutDetailScreen(
                             value = averagePaceSecPerKm?.let(::formatPace) ?: "--",
                             modifier = Modifier.weight(1f)
                         )
-                        DetailMetricTile(
-                            icon = Icons.Outlined.Straighten,
-                            tint = CmfPrimary,
-                            label = stringResource(R.string.workout_max_pace),
-                            value = fastestGpsPaceSecPerKm?.let(::formatPace) ?: "--",
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (sport.isGpsEnabled || fastestGpsPaceSecPerKm != null) {
+                            DetailMetricTile(
+                                icon = Icons.Outlined.Straighten,
+                                tint = CmfPrimary,
+                                label = stringResource(R.string.workout_max_pace),
+                                value = fastestGpsPaceSecPerKm?.let(::formatPace) ?: "--",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                     Text(
-                        if (workout.watchAvgSpeedKmh != null || workout.avgPaceSec > 0) {
-                            "Average speed and pace come from watch summary telemetry when present; max pace is calculated from recorded GPS points."
+                        if (sport.isGpsEnabled || fastestGpsPaceSecPerKm != null) {
+                            if (workout.watchAvgSpeedKmh != null || workout.avgPaceSec > 0) {
+                                "Average speed and pace come from watch summary telemetry when present; max pace is calculated from recorded GPS points."
+                            } else {
+                                "Average pace and speed use watch-reported distance and duration; max pace is calculated from recorded GPS points."
+                            }
                         } else {
-                            "Average pace and speed use watch-reported distance and duration; max pace is calculated from recorded GPS points."
+                            "Average speed and pace come from watch summary telemetry or recorded distance and duration."
                         },
                         fontFamily = InterFontFamily,
                         fontSize = 11.sp,
@@ -710,6 +717,8 @@ private fun WorkoutHrTraceChart(samples: List<HeartRateSample>) {
                 color = CmfError
             )
         }
+        val gridLineColor = CmfOutlineVariant.copy(alpha = 0.5f)
+        val lineErrorColor = CmfError
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -723,7 +732,7 @@ private fun WorkoutHrTraceChart(samples: List<HeartRateSample>) {
             val bpmSpan = (maxBpm - minBpm).toFloat().coerceAtLeast(1f)
 
             drawLine(
-                color = CmfOutlineVariant.copy(alpha = 0.5f),
+                color = gridLineColor,
                 start = Offset(0f, h * 0.5f),
                 end = Offset(w, h * 0.5f),
                 strokeWidth = 1.dp.toPx(),
@@ -749,12 +758,12 @@ private fun WorkoutHrTraceChart(samples: List<HeartRateSample>) {
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        listOf(CmfError.copy(alpha = 0.24f), Color.Transparent)
+                        listOf(lineErrorColor.copy(alpha = 0.24f), Color.Transparent)
                     )
                 )
                 drawPath(
                     path = strokePath,
-                    color = CmfError,
+                    color = lineErrorColor,
                     style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                 )
             }

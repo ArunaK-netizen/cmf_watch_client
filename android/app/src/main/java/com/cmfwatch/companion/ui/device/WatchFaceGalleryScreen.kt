@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,7 +92,77 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.Locale
 
-private enum class FaceSource { COMMUNITY, FILE }
+private enum class FaceSource { COMMUNITY, PHOTO, FILE }
+
+internal enum class WatchFaceCategory(val labelRes: Int) {
+    ALL(R.string.faces_cat_all),
+    DIGITAL(R.string.faces_cat_digital),
+    ANALOG(R.string.faces_cat_analog),
+    MINIMAL(R.string.faces_cat_minimal),
+    FITNESS(R.string.faces_cat_fitness),
+    GRAPHIC(R.string.faces_cat_graphic),
+    OTHER(R.string.faces_cat_other)
+}
+
+private val WORD_TOKEN_REGEX = Regex("""[a-z0-9]+""")
+
+private val CATEGORY_RULES: List<Pair<WatchFaceCategory, Set<String>>> = listOf(
+    WatchFaceCategory.FITNESS to setOf(
+        "fitness", "sport", "sports", "step", "steps", "heart", "hr", "bpm",
+        "health", "run", "running", "workout", "activity", "calorie", "calories",
+        "kcal", "telemetry", "hud", "tactical", "dashboard", "pace", "cardio"
+    ),
+    WatchFaceCategory.ANALOG to setOf(
+        "analog", "analogue", "hands", "chrono", "chronograph", "diver",
+        "mechanical", "automatic", "classic", "skeleton", "gmt", "compass",
+        "subdial", "roman", "gauge", "aviator"
+    ),
+    WatchFaceCategory.DIGITAL to setOf(
+        "digital", "led", "lcd", "dot", "matrix", "pixel", "segment", "7seg",
+        "retro", "casio", "cyber", "binary", "ndot", "flip", "terminal", "tty", "oled"
+    ),
+    WatchFaceCategory.GRAPHIC to setOf(
+        "art", "anime", "game", "gaming", "mario", "pip", "fallout", "space",
+        "moon", "earth", "planet", "cat", "dog", "neon", "gradient", "abstract",
+        "cartoon", "car", "racing", "pixelart", "illustration", "cyberpunk",
+        "photo", "emoji", "mascot", "scifi"
+    ),
+    WatchFaceCategory.MINIMAL to setOf(
+        "minimal", "minimalist", "clean", "simple", "pure", "basic", "sleek",
+        "amoled", "monochrome", "obsidian", "zen", "typographic", "essential", "matte"
+    )
+)
+
+internal fun categorizeWatchFace(face: FmcFace): WatchFaceCategory {
+    val nameTokens = WORD_TOKEN_REGEX.findAll(face.name.lowercase(Locale.ROOT)).map { it.value }.toSet()
+    for ((cat, keywords) in CATEGORY_RULES) {
+        if (nameTokens.any { it in keywords }) return cat
+    }
+    if ("nothing" in nameTokens) return WatchFaceCategory.DIGITAL
+    val combinedTokens = nameTokens + WORD_TOKEN_REGEX.findAll(face.description.lowercase(Locale.ROOT)).map { it.value }
+    for ((cat, keywords) in CATEGORY_RULES) {
+        if (combinedTokens.any { it in keywords }) return cat
+    }
+    return WatchFaceCategory.OTHER
+}
+
+internal fun filterWatchFaces(
+    faces: List<FmcFace>,
+    category: WatchFaceCategory,
+    favorites: Set<String>,
+    showingFavorites: Boolean,
+    query: String
+): List<FmcFace> {
+    val q = query.trim().lowercase(Locale.ROOT)
+    return faces.filter { face ->
+        (!showingFavorites || face.id in favorites) &&
+            (category == WatchFaceCategory.ALL || categorizeWatchFace(face) == category) &&
+            (q.isEmpty() ||
+                face.name.lowercase(Locale.ROOT).contains(q) ||
+                face.creator.lowercase(Locale.ROOT).contains(q) ||
+                face.description.lowercase(Locale.ROOT).contains(q))
+    }
+}
 
 internal enum class FaceSortOrder(val label: String, val labelRes: Int) {
     MOST_DOWNLOADED("Most downloads", R.string.faces_sort_most_dl),
@@ -141,6 +214,7 @@ fun WatchFaceGalleryScreen(
     val favorites by favoritesStore.favorites.collectAsState()
     var source by rememberSaveable { mutableStateOf(FaceSource.COMMUNITY) }
     var showingFavorites by rememberSaveable { mutableStateOf(false) }
+    var selectedCategory by rememberSaveable { mutableStateOf(WatchFaceCategory.ALL) }
     var sortOrder by rememberSaveable { mutableStateOf(FaceSortOrder.MOST_DOWNLOADED) }
     var showSortMenu by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -150,6 +224,15 @@ fun WatchFaceGalleryScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<FmcFace?>(null) }
     var showFileDialog by remember { mutableStateOf(false) }
+    var creatingPhotoFace by rememberSaveable { mutableStateOf(false) }
+
+    if (creatingPhotoFace) {
+        CustomPhotoFaceScreen(
+            canInstall = canInstall,
+            onBack = { creatingPhotoFace = false }
+        )
+        return
+    }
 
     LaunchedEffect(canInstall) {
         if (canInstall) com.cmfwatch.companion.ble.CmfBleManager.getInstance(context).refreshWatchfaces()
@@ -165,10 +248,26 @@ fun WatchFaceGalleryScreen(
             .onFailure { error = "Couldn't load the catalogue. Check your internet connection." }
     }
 
-    val visible = remember(faces, query, showingFavorites, favorites, sortOrder) {
-        val q = query.trim().lowercase()
-        val filtered = (faces ?: emptyList())
-            .filter { (!showingFavorites || it.id in favorites) && (q.isEmpty() || it.name.lowercase().contains(q) || it.creator.lowercase().contains(q)) }
+    val categoryCounts = remember(faces, showingFavorites, favorites) {
+        val pool = (faces ?: emptyList()).filter { !showingFavorites || it.id in favorites }
+        val grouped = pool.groupingBy(::categorizeWatchFace).eachCount()
+        buildMap {
+            put(WatchFaceCategory.ALL, pool.size)
+            WatchFaceCategory.entries.filter { it != WatchFaceCategory.ALL }.forEach { cat ->
+                val count = grouped[cat] ?: 0
+                if (count > 0) put(cat, count)
+            }
+        }
+    }
+
+    val visible = remember(faces, query, showingFavorites, selectedCategory, favorites, sortOrder) {
+        val filtered = filterWatchFaces(
+            faces = faces ?: emptyList(),
+            category = selectedCategory,
+            favorites = favorites,
+            showingFavorites = showingFavorites,
+            query = query
+        )
         sortWatchFaces(filtered, if (showingFavorites) FaceSortOrder.MOST_DOWNLOADED else sortOrder)
     }
 
@@ -181,13 +280,38 @@ fun WatchFaceGalleryScreen(
         item { OnYourWatch(canInstall) }
         item {
             val communityLbl = stringResource(R.string.faces_source_community)
+            val photoLbl = stringResource(R.string.faces_source_photo)
             val fileLbl = stringResource(R.string.faces_source_file)
             CmfSegmented(
                 options = FaceSource.entries,
                 selected = source,
-                label = { if (it == FaceSource.COMMUNITY) communityLbl else fileLbl },
+                label = {
+                    when (it) {
+                        FaceSource.COMMUNITY -> communityLbl
+                        FaceSource.PHOTO -> photoLbl
+                        FaceSource.FILE -> fileLbl
+                    }
+                },
                 onSelect = { source = it }
             )
+        }
+
+        if (source == FaceSource.PHOTO) {
+            item {
+                Column(Modifier.fillMaxWidth().cmfCard().padding(20.dp)) {
+                    Icon(Icons.Outlined.PhotoCamera, null, tint = CmfPrimary, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text(stringResource(R.string.photo_face_title), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = CmfOnSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(R.string.photo_face_card_sub),
+                        fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    PillButton(stringResource(R.string.photo_face_create_btn), enabled = true, onClick = { creatingPhotoFace = true })
+                }
+            }
+            return@CmfDetailScaffold
         }
 
         if (source == FaceSource.FILE) {
@@ -218,8 +342,51 @@ fun WatchFaceGalleryScreen(
                 options = listOf(false, true),
                 selected = showingFavorites,
                 label = { if (it) favLabel else allLabel },
-                onSelect = { showingFavorites = it; shown = PAGE }
+                onSelect = {
+                    showingFavorites = it
+                    selectedCategory = WatchFaceCategory.ALL
+                    shown = PAGE
+                }
             )
+        }
+        if (categoryCounts.size > 1) {
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(categoryCounts.entries.toList(), key = { it.key.name }) { (cat, count) ->
+                        val isSelected = selectedCategory == cat
+                        Row(
+                            modifier = Modifier
+                                .clip(CmfPillShape)
+                                .background(if (isSelected) CmfPrimaryContainer else CmfSurfaceContainer)
+                                .clickable {
+                                    selectedCategory = cat
+                                    shown = PAGE
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(cat.labelRes),
+                                fontFamily = InterFontFamily,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = if (isSelected) Color.White else CmfOnSurface
+                            )
+                            Text(
+                                text = count.toString(),
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = if (isSelected) Color.White.copy(alpha = 0.85f) else CmfOnSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (!showingFavorites) {
             item {
@@ -439,6 +606,18 @@ private fun FaceSheet(
                 FavoriteButton(isFavorite, onToggleFavorite)
             }
             if (face.creator.isNotBlank()) Text("by ${face.creator}", fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(categorizeWatchFace(face).labelRes),
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                color = CmfPrimary,
+                modifier = Modifier
+                    .clip(CmfPillShape)
+                    .background(CmfPrimaryContainer.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
             if (face.description.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(face.description, fontFamily = InterFontFamily, fontSize = 13.sp, lineHeight = 18.sp, color = CmfOnSurfaceVariant, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)

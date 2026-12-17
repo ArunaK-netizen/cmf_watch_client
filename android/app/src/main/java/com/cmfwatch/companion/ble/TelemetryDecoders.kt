@@ -514,11 +514,16 @@ object TelemetryDecoders {
         val avgHr = rawAvgHr.takeIf { it in 30..230 } ?: 0
         val maxHr = rawMaxHr.takeIf { avgHr > 0 && it in avgHr..240 } ?: 0
         val distKm = distanceM / 1000f
-        val watchAvgSpeedKmh = rawAvgSpeedMmh?.takeIf { it in 100L..120_000L }?.let { it / 1000f }
+        val watchAvgSpeedKmh = if (sport.tracksDistance) {
+            rawAvgSpeedMmh?.takeIf { it in 100L..120_000L }?.let { it / 1000f }
+        } else {
+            null
+        }
         val avgPace = when {
+            !sport.tracksDistance -> 0
             rawAvgPaceSec != null && rawAvgPaceSec in 30..3600 -> rawAvgPaceSec
             watchAvgSpeedKmh != null && watchAvgSpeedKmh > 0f -> (3600.0 / watchAvgSpeedKmh).toInt().takeIf { it in 30..3600 } ?: 0
-            sport.tracksDistance && distKm >= 0.1f -> (durationSec / distKm).toInt()
+            distKm >= 0.1f -> (durationSec / distKm).toInt()
             else -> 0
         }
         val watchSteps = rawSteps?.takeIf { it in 1..200_000L }?.toInt()

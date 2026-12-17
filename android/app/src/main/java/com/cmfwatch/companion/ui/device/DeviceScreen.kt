@@ -26,11 +26,15 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BluetoothDisabled
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -61,8 +65,13 @@ import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.features.TimeFormatMode
+import com.cmfwatch.companion.features.WatchFeatureController
+import com.cmfwatch.companion.features.WatchSettingsStore
 import com.cmfwatch.companion.storage.AppLanguage
 import com.cmfwatch.companion.storage.AppLocaleManager
+import com.cmfwatch.companion.storage.AppThemeManager
+import com.cmfwatch.companion.storage.AppThemeMode
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfConfirmPopup
 import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
@@ -90,6 +99,7 @@ private val PillShape = RoundedCornerShape(50)
 /** Connection status as one short line plus a colour, derived only from real state. */
 data class ConnectionStatus(val label: String, val color: Color, val busy: Boolean)
 
+@Composable
 fun DashboardSummary.connectionStatus(context: android.content.Context? = null): ConnectionStatus {
     fun s(resId: Int, fallback: String): String = context?.getString(resId) ?: fallback
     return when {
@@ -144,14 +154,20 @@ fun DeviceScreen(
     onOpenWatchSettings: () -> Unit,
     onOpenWatchFaces: () -> Unit,
     onOpenAiCoachSettings: () -> Unit = {},
+    onOpenHealthConnect: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showUnpairDialog by remember { mutableStateOf(false) }
     var showWatchFaces by remember { mutableStateOf(false) }
     var showLanguagePicker by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
+    var showTimeFormatPicker by remember { mutableStateOf(false) }
     var findingWatch by remember { mutableStateOf(false) }
     val currentLanguage = remember(context) { AppLocaleManager.currentLanguage(context) }
+    val currentThemeMode by AppThemeManager.mode.collectAsState()
+    val watchSettings by WatchSettingsStore.getInstance(context).settings.collectAsState()
 
     val status = summary.connectionStatus(context)
     val ready = summary.connectionState.isReady()
@@ -349,6 +365,34 @@ fun DeviceScreen(
             }
 
             item {
+                val themeLabel = when (currentThemeMode) {
+                    AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
+                    AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
+                    AppThemeMode.DARK -> stringResource(R.string.theme_dark)
+                }
+                SettingRow(
+                    icon = Icons.Outlined.DarkMode,
+                    title = stringResource(R.string.theme_title),
+                    subtitle = themeLabel,
+                    onClick = { showThemePicker = true }
+                )
+            }
+
+            item {
+                val timeFmtLabel = when (watchSettings.timeFormatMode) {
+                    TimeFormatMode.SYSTEM -> stringResource(R.string.time_format_system)
+                    TimeFormatMode.HOUR_24 -> stringResource(R.string.time_format_24)
+                    TimeFormatMode.HOUR_12 -> stringResource(R.string.time_format_12)
+                }
+                SettingRow(
+                    icon = Icons.Outlined.Schedule,
+                    title = stringResource(R.string.time_format_title),
+                    subtitle = timeFmtLabel,
+                    onClick = { showTimeFormatPicker = true }
+                )
+            }
+
+            item {
                 val aiStore = remember { com.cmfwatch.companion.coach.AiCoachStore.getInstance(context) }
                 val aiConfig by aiStore.config.collectAsState()
                 SettingRow(
@@ -356,6 +400,34 @@ fun DeviceScreen(
                     title = stringResource(R.string.coach_settings_title),
                     subtitle = com.cmfwatch.companion.ui.settings.providerName(context, aiConfig.provider),
                     onClick = onOpenAiCoachSettings
+                )
+            }
+
+            item {
+                val hcManager = remember { com.cmfwatch.companion.health.HealthConnectSyncManager.getInstance(context) }
+                val hcState by hcManager.state.collectAsState()
+                LaunchedEffect(Unit) { hcManager.refreshStatus() }
+                val hcSub = when {
+                    hcState.availability != com.cmfwatch.companion.health.HealthConnectAvailability.AVAILABLE ->
+                        stringResource(R.string.hc_row_unavailable)
+                    hcState.allPermissionsGranted ->
+                        stringResource(R.string.hc_row_connected, hcState.lastRecordCount)
+                    else -> stringResource(R.string.hc_row_setup)
+                }
+                SettingRow(
+                    icon = Icons.Outlined.HealthAndSafety,
+                    title = stringResource(R.string.hc_title),
+                    subtitle = hcSub,
+                    onClick = onOpenHealthConnect
+                )
+            }
+
+            item {
+                SettingRow(
+                    icon = Icons.Outlined.BugReport,
+                    title = stringResource(R.string.diag_title),
+                    subtitle = stringResource(R.string.diag_row_sub),
+                    onClick = onOpenDiagnostics
                 )
             }
 
@@ -405,6 +477,56 @@ fun DeviceScreen(
                 (context as? Activity)?.recreate()
             },
             onDismiss = { showLanguagePicker = false }
+        )
+    }
+
+    if (showThemePicker) {
+        CmfOptionPickerPopup(
+            title = stringResource(R.string.theme_title),
+            subtitle = stringResource(R.string.theme_picker_subtitle),
+            icon = Icons.Outlined.DarkMode,
+            iconTint = CmfPrimary,
+            options = AppThemeMode.entries,
+            selected = currentThemeMode,
+            label = { mode ->
+                when (mode) {
+                    AppThemeMode.SYSTEM -> context.getString(R.string.theme_system)
+                    AppThemeMode.LIGHT -> context.getString(R.string.theme_light)
+                    AppThemeMode.DARK -> context.getString(R.string.theme_dark)
+                }
+            },
+            onConfirm = { selectedMode ->
+                showThemePicker = false
+                AppThemeManager.setMode(context, selectedMode)
+            },
+            onDismiss = { showThemePicker = false }
+        )
+    }
+
+    if (showTimeFormatPicker) {
+        CmfOptionPickerPopup(
+            title = stringResource(R.string.time_format_title),
+            subtitle = stringResource(R.string.time_format_picker_subtitle),
+            icon = Icons.Outlined.Schedule,
+            iconTint = CmfPrimary,
+            options = TimeFormatMode.entries,
+            selected = watchSettings.timeFormatMode,
+            label = { mode ->
+                when (mode) {
+                    TimeFormatMode.SYSTEM -> context.getString(R.string.time_format_system)
+                    TimeFormatMode.HOUR_24 -> context.getString(R.string.time_format_24)
+                    TimeFormatMode.HOUR_12 -> context.getString(R.string.time_format_12)
+                }
+            },
+            onConfirm = { selectedMode ->
+                showTimeFormatPicker = false
+                WatchFeatureController.getInstance(context).setTimeFormatMode(selectedMode) { ok ->
+                    if (!ok && ready) {
+                        Toast.makeText(context, R.string.time_format_watch_unreachable, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showTimeFormatPicker = false }
         )
     }
 

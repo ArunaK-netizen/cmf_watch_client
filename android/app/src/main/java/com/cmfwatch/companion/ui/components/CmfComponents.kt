@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -60,6 +61,7 @@ import com.cmfwatch.companion.ui.theme.CmfSurfaceLowest
 import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import com.cmfwatch.companion.ui.theme.LocalCmfPalette
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -68,8 +70,9 @@ val CmfCardShape = RoundedCornerShape(32.dp)
 val CmfPillShape = RoundedCornerShape(50)
 val CmfSoftShadow = Color(0x3D000000)
 val CmfCardAmbientShadow = Color(0x24000000)
-val CmfCardBorder = Color(0x141A1C1E)
+val CmfCardBorder: Color @Composable @ReadOnlyComposable get() = LocalCmfPalette.current.cardBorder
 
+@Composable
 fun Modifier.cmfCard(
     radius: Dp = 32.dp,
     elevation: Dp = 10.dp

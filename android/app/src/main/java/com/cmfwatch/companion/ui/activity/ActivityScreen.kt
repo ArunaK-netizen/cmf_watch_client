@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.activity
 
 import android.widget.Toast
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.ui.export.ReportPdfExporter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -181,7 +182,13 @@ fun ActivityScreen(
     val watchFitnessOverview = remember(allWorkouts, summary.watchVitalityDays, today) {
         WorkoutAnalytics.buildWatchOnlyFitnessOverview(allWorkouts, summary.watchVitalityDays, zone = zone)
     }
-    val dayBars = remember(effectiveWorkouts) { weeklyBars(effectiveWorkouts) }
+    val peakBarColor = CmfPrimaryContainer
+    val todayBarColor = CmfSecondaryContainer.copy(alpha = 0.80f)
+    val activeBarColor = CmfSurfaceHigh
+    val emptyBarColor = CmfSurfaceContainer
+    val dayBars = remember(effectiveWorkouts, peakBarColor, todayBarColor, activeBarColor, emptyBarColor) {
+        weeklyBars(effectiveWorkouts, peakBarColor, todayBarColor, activeBarColor, emptyBarColor)
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1436,8 +1443,9 @@ private fun LatestSessionCard(
                     color = CmfOnSurface,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+                val is24h = AppTimeFormat.is24Hour(LocalContext.current)
                 Text(
-                    text = workout?.let { formatSessionWhen(it) } ?: "Start a workout on your CMF Watch",
+                    text = workout?.let { formatSessionWhen(it, is24h) } ?: "Start a workout on your CMF Watch",
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = CmfOnSurfaceVariant
@@ -1754,7 +1762,13 @@ private data class DayBar(
     val peakLabel: String?
 )
 
-private fun weeklyBars(workouts: List<SavedWorkout>): List<DayBar> {
+private fun weeklyBars(
+    workouts: List<SavedWorkout>,
+    peakColor: Color,
+    todayColor: Color,
+    activeColor: Color,
+    emptyColor: Color
+): List<DayBar> {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val dates = (6 downTo 0).map { today.minusDays(it.toLong()) }
@@ -1770,10 +1784,10 @@ private fun weeklyBars(workouts: List<SavedWorkout>): List<DayBar> {
             label = date.dayOfWeek.name.take(1),
             heightFrac = if (value <= 0f) 0.08f else (value / max).coerceIn(0.12f, 1f),
             color = when {
-                isPeak -> CmfPrimaryContainer
-                i == dates.lastIndex && value > 0f -> CmfSecondaryContainer.copy(alpha = 0.80f)
-                value > 0f -> CmfSurfaceHigh
-                else -> CmfSurfaceContainer
+                isPeak -> peakColor
+                i == dates.lastIndex && value > 0f -> todayColor
+                value > 0f -> activeColor
+                else -> emptyColor
             },
             isPeak = isPeak,
             peakLabel = if (isPeak) String.format(Locale.US, "%.1fk", value) else null
@@ -1977,7 +1991,7 @@ private fun WorkoutHistoryRow(
                     color = CmfOnSurface
                 )
                 Text(
-                    text = formatSessionWhen(session),
+                    text = formatSessionWhen(session, AppTimeFormat.is24Hour(LocalContext.current)),
                     fontFamily = InterFontFamily,
                     fontSize = 11.sp,
                     color = CmfOnSurfaceVariant
@@ -2059,10 +2073,10 @@ private fun formatHours(minutes: Int): String {
     return "${minutes / 60}h ${minutes % 60}m"
 }
 
-private fun formatSessionWhen(workout: SavedWorkout): String {
+private fun formatSessionWhen(workout: SavedWorkout, is24Hour: Boolean = true): String {
     val zone = ZoneId.systemDefault()
     val date = workout.startTime.atZone(zone).toLocalDate()
-    val time = workout.startTime.atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
+    val time = AppTimeFormat.formatHm(is24Hour, workout.startTime, zone)
     val day = when (date) {
         LocalDate.now() -> "Today"
         LocalDate.now().minusDays(1) -> "Yesterday"
@@ -2266,6 +2280,8 @@ private fun LiveWorkoutCard(
             }
         }
 
+        WorkoutMediaCard(compact = true)
+
         if (canControlWatch) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2438,7 +2454,7 @@ private fun StartWorkoutCard(
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
-                        color = if (isSelected) Color.White else CmfOnSurface
+                        color = if (isSelected) CmfSurfaceLowest else CmfOnSurface
                     )
                 }
             }

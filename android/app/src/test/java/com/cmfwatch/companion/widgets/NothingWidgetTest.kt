@@ -71,4 +71,18 @@ class NothingWidgetTest {
         assertEquals("NORMAL", WidgetFormatter.spo2StatusLabel(97))
         assertEquals("LOW", WidgetFormatter.spo2StatusLabel(91))
     }
+
+    @Test
+    fun resolvesDarkAndLightWidgetPalettes() {
+        assertTrue(NothingWidgetRenderer.resolveIsDark(com.cmfwatch.companion.storage.AppThemeMode.DARK, systemNight = false))
+        assertTrue(!NothingWidgetRenderer.resolveIsDark(com.cmfwatch.companion.storage.AppThemeMode.LIGHT, systemNight = true))
+        assertTrue(NothingWidgetRenderer.resolveIsDark(com.cmfwatch.companion.storage.AppThemeMode.SYSTEM, systemNight = true))
+        assertTrue(!NothingWidgetRenderer.resolveIsDark(com.cmfwatch.companion.storage.AppThemeMode.SYSTEM, systemNight = false))
+
+        val dark = NothingWidgetRenderer.paletteFor(dark = true)
+        val light = NothingWidgetRenderer.paletteFor(dark = false)
+        assertTrue(dark.dark && !light.dark)
+        assertTrue(dark.cardBg != light.cardBg)
+        assertTrue(dark.textPrimary != light.textPrimary)
+    }
 }

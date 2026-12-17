@@ -1,5 +1,8 @@
 package com.cmfwatch.companion.ui.activity
 
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,14 +19,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeDown
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,10 +45,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.features.MediaBridge
+import com.cmfwatch.companion.features.WatchNotificationListener
 import com.cmfwatch.companion.ui.components.CmfDetailHeader
 import com.cmfwatch.companion.ui.components.CmfStatusPill
 import com.cmfwatch.companion.ui.components.cmfCard
@@ -207,6 +229,8 @@ fun ActiveWorkoutScreen(
             }
         }
 
+        WorkoutMediaCard(compact = false)
+
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CmfSurfaceLow).padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -229,6 +253,242 @@ fun ActiveWorkoutScreen(
 }
 
 @Composable
+internal fun WorkoutMediaCard(
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val media by MediaBridge.nowPlaying.collectAsState()
+
+    DisposableEffect(owner) {
+        MediaBridge.refreshUi(context)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                MediaBridge.refreshUi(context)
+                MediaBridge.pushCurrent(context)
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+
+    val containerModifier = if (compact) {
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CmfSurfaceLow)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .padding(20.dp)
+    }
+
+    Column(containerModifier, verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Outlined.MusicNote,
+                contentDescription = null,
+                tint = if (media.isPlaying) CmfPrimaryContainer else CmfOnSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = when {
+                    media.isPlaying -> "NOW PLAYING"
+                    media.hasMedia -> "PAUSED MEDIA"
+                    else -> "MEDIA CONTROLS"
+                },
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                letterSpacing = 0.6.sp,
+                color = if (media.isPlaying) CmfPrimary else CmfOnSurfaceVariant
+            )
+            Spacer(Modifier.weight(1f))
+            if (!media.hasNotificationAccess) {
+                Text(
+                    text = "Enable access",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = CmfPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(CmfPrimaryContainer.copy(alpha = 0.14f))
+                        .clickable { openNotificationAccessSettings(context) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            } else if (!compact && media.maxVolume > 0) {
+                val pct = ((media.volume.toFloat() / media.maxVolume) * 100).toInt().coerceIn(0, 100)
+                Text(
+                    text = "Vol $pct%",
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            }
+        }
+
+        if (!media.hasNotificationAccess) {
+            Text(
+                text = "Turn on Notification Access so playing music shows on your watch and here during workouts.",
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                color = CmfOnSurfaceVariant
+            )
+        } else {
+            val title = media.track.ifBlank {
+                if (media.isPlaying) "Playing audio" else "Nothing playing right now"
+            }
+            val subtitle = media.artist.ifBlank {
+                if (media.track.isBlank()) "Start music on your phone to sync with the watch" else "Audio session active"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        fontFamily = HeadlineFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compact) 14.sp else 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = CmfOnSurface
+                    )
+                    Text(
+                        text = subtitle,
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MediaIconButton(
+                        icon = Icons.Outlined.SkipPrevious,
+                        contentDescription = "Previous track",
+                        onClick = { MediaBridge.skipPrevious(context) }
+                    )
+                    MediaIconButton(
+                        icon = if (media.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (media.isPlaying) "Pause" else "Play",
+                        emphasized = true,
+                        onClick = { MediaBridge.playPause(context) }
+                    )
+                    MediaIconButton(
+                        icon = Icons.Outlined.SkipNext,
+                        contentDescription = "Next track",
+                        onClick = { MediaBridge.skipNext(context) }
+                    )
+                }
+            }
+            if (!compact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MediaVolumeChip(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.AutoMirrored.Outlined.VolumeDown,
+                        label = "Volume -",
+                        onClick = { MediaBridge.adjustVolume(context, raise = false) }
+                    )
+                    MediaVolumeChip(
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.AutoMirrored.Outlined.VolumeUp,
+                        label = "Volume +",
+                        onClick = { MediaBridge.adjustVolume(context, raise = true) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    emphasized: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(if (emphasized) 38.dp else 34.dp)
+            .clip(CircleShape)
+            .background(if (emphasized) CmfPrimaryContainer else CmfBackground)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (emphasized) Color.White else CmfOnSurface,
+            modifier = Modifier.size(if (emphasized) 20.dp else 18.dp)
+        )
+    }
+}
+
+@Composable
+private fun MediaVolumeChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(CmfSurfaceLow)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = CmfOnSurface, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            color = CmfOnSurface
+        )
+    }
+}
+
+private fun openNotificationAccessSettings(context: android.content.Context) {
+    val detailIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+            .putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                WatchNotificationListener.component(context).flattenToString()
+            )
+    } else {
+        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    }
+    runCatching { context.startActivity(detailIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        .onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+}
+
+@Composable
 private fun HrSparkline(samples: List<HeartRateSample>) {
     val sorted = samples.sortedBy { it.timestamp }
     if (sorted.size < 2) {
@@ -245,6 +505,7 @@ private fun HrSparkline(samples: List<HeartRateSample>) {
     val lo = sorted.minOf { it.bpm }
     val hi = sorted.maxOf { it.bpm }
     val range = (hi - lo).coerceAtLeast(10).toFloat()
+    val lineColor = CmfError
     Canvas(Modifier.fillMaxWidth().height(90.dp)) {
         val path = Path()
         sorted.forEachIndexed { i, s ->
@@ -252,7 +513,7 @@ private fun HrSparkline(samples: List<HeartRateSample>) {
             val y = size.height - (s.bpm - lo) / range * size.height * 0.85f - size.height * 0.075f
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawPath(path, CmfError, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(path, lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
     }
 }
 

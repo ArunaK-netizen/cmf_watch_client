@@ -1,5 +1,6 @@
 package com.cmfwatch.companion.ui.health
 
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.ui.export.ReportPdfExporter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -149,21 +150,33 @@ fun HealthScreen(
     val peak = samples.maxByOrNull { it.bpm }
     val floor = samples.minByOrNull { it.bpm }
     val delta = if (samples.size >= 2) samples.last().bpm - samples[samples.lastIndex - 1].bpm else null
-    val sleepSession = remember(summary.sleepSessionsAll, summary.latestSleepSession, range, today) {
+    val daySleepSummary = remember(summary.sleepSessionsAll, range, today, zone) {
+        val days = SleepAnalytics.daySummaries(summary.sleepSessionsAll, emptyList(), zone)
         when (range) {
-            VitalsRange.DAY -> summary.latestSleepSession
-            VitalsRange.WEEK -> SleepAnalytics.latestNightSince(summary.sleepSessionsAll, today.minusDays(6), zone)
-            VitalsRange.MONTH -> SleepAnalytics.latestNightSince(summary.sleepSessionsAll, today.minusDays(29), zone)
-            VitalsRange.YEAR -> SleepAnalytics.latestNight(summary.sleepSessionsAll)
+            VitalsRange.DAY -> SleepAnalytics.summarizeDay(
+                SleepAnalytics.sessionsForWakeDate(summary.sleepSessionsAll, today, zone),
+                today,
+                emptyList(),
+                zone
+            )
+            VitalsRange.WEEK -> days.lastOrNull { !it.date.isBefore(today.minusDays(6)) }
+            VitalsRange.MONTH -> days.lastOrNull { !it.date.isBefore(today.minusDays(29)) }
+            VitalsRange.YEAR -> days.lastOrNull()
         }
     }
-    val sleepMinutes = sleepSession?.totalSleepMinutes ?: if (range == VitalsRange.DAY) summary.lastSleepMinutes else null
+    val sleepSession = daySleepSummary?.mainSession ?: daySleepSummary?.sessions?.lastOrNull()
+        ?: if (range == VitalsRange.DAY) summary.latestSleepSession else null
+    val sleepMinutes = daySleepSummary?.totalSleepMinutes ?: if (range == VitalsRange.DAY) summary.lastSleepMinutes else null
     val sleepGoal = goals.sleepGoalMinutes.coerceAtLeast(1)
     val sleepScore = sleepMinutes?.let { ((it / sleepGoal.toFloat()) * 100f).roundToInt().coerceIn(0, 100) }
-    val sleepDateTag = remember(sleepSession, today, zone) {
-        sleepSession?.let {
-            val wakeDate = it.endTime.atZone(zone).toLocalDate()
-            if (wakeDate == today) null else SleepAnalytics.shortNightLabel(it, today, zone)
+    val sleepDateTag = remember(daySleepSummary, sleepSession, today, zone) {
+        val date = daySleepSummary?.date ?: sleepSession?.endTime?.atZone(zone)?.toLocalDate()
+        date?.let { d ->
+            when {
+                d == today -> null
+                d == today.minusDays(1) -> "Yesterday"
+                else -> d.format(java.time.format.DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
+            }
         }
     }
     val spo2 = summary.latestSpO2
@@ -323,6 +336,8 @@ fun HealthScreen(
                 SleepArchitectureCard(
                     session = sleepSession,
                     sleepMinutes = sleepMinutes,
+                    napMinutes = daySleepSummary?.napMinutes ?: 0,
+                    stageTotals = daySleepSummary?.stages,
                     sleepScore = sleepScore,
                     sleepGoalMinutes = sleepGoal,
                     dateTag = sleepDateTag,
@@ -618,12 +633,13 @@ private fun HeartTelemetryCard(
             }
         }
 
+        val is24h = AppTimeFormat.is24Hour(LocalContext.current)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ExtremaTile(
                 modifier = Modifier.weight(1f),
                 label = stringResource(R.string.vitals_daily_floor),
                 value = floor?.bpm?.toString() ?: "--",
-                caption = floor?.let { formatHrCaption(it, workouts, isFloor = true) } ?: stringResource(R.string.vitals_no_low_sample),
+                caption = floor?.let { formatHrCaption(it, workouts, isFloor = true, is24Hour = is24h) } ?: stringResource(R.string.vitals_no_low_sample),
                 icon = Icons.Outlined.Bedtime,
                 iconBg = CmfSecondaryFixed,
                 iconTint = CmfSecondary
@@ -632,7 +648,7 @@ private fun HeartTelemetryCard(
                 modifier = Modifier.weight(1f),
                 label = stringResource(R.string.vitals_cardio_peak),
                 value = peak?.bpm?.toString() ?: "--",
-                caption = peak?.let { formatHrCaption(it, workouts, isFloor = false) } ?: stringResource(R.string.vitals_no_peak_sample),
+                caption = peak?.let { formatHrCaption(it, workouts, isFloor = false, is24Hour = is24h) } ?: stringResource(R.string.vitals_no_peak_sample),
                 icon = Icons.Outlined.Bolt,
                 iconBg = CmfPrimaryFixed,
                 iconTint = CmfPrimary
@@ -707,6 +723,8 @@ private fun RowScope.ExtremaTile(
 private fun SleepArchitectureCard(
     session: com.cmfwatch.companion.domain.models.SleepSession?,
     sleepMinutes: Int?,
+    napMinutes: Int = 0,
+    stageTotals: SleepAnalytics.StageTotals? = null,
     sleepScore: Int?,
     sleepGoalMinutes: Int = 480,
     dateTag: String? = null,
@@ -755,6 +773,21 @@ private fun SleepArchitectureCard(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
+                    if (napMinutes > 0) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val napShort = if (napMinutes >= 60) "${napMinutes / 60}h ${napMinutes % 60}m" else "${napMinutes}m"
+                        Text(
+                            text = stringResource(R.string.sleep_includes_nap, napShort),
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            color = CmfTertiary,
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(CmfTertiaryContainer.copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.Bottom,
@@ -770,7 +803,7 @@ private fun SleepArchitectureCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (session == null) emptyLabel else stringResource(R.string.vitals_total_duration),
+                        text = if (sleepMinutes == null && session == null) emptyLabel else stringResource(R.string.vitals_total_duration),
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         color = CmfOnSurfaceVariant,
@@ -805,13 +838,14 @@ private fun SleepArchitectureCard(
             }
         }
 
-        val hasEpochs = session != null && session.epochs.isNotEmpty()
-        val totalSec = if (hasEpochs) (session!!.totalSleepMinutes * 60).toFloat().coerceAtLeast(1f) else 1f
+        val resolvedStages = stageTotals ?: session?.let { SleepAnalytics.stageTotals(it) }
+        val hasEpochs = resolvedStages != null
+        val totalSec = if (hasEpochs) ((sleepMinutes ?: session?.totalSleepMinutes ?: 1) * 60).toFloat().coerceAtLeast(1f) else 1f
 
-        val deepSec = if (hasEpochs) session!!.epochs.filter { it.stage == com.cmfwatch.companion.domain.models.SleepStage.DEEP }.sumOf { it.durationMinutes * 60 } else 0
-        val coreSec = if (hasEpochs) session!!.epochs.filter { it.stage == com.cmfwatch.companion.domain.models.SleepStage.LIGHT }.sumOf { it.durationMinutes * 60 } else 0
-        val remSec = if (hasEpochs) session!!.epochs.filter { it.stage == com.cmfwatch.companion.domain.models.SleepStage.REM }.sumOf { it.durationMinutes * 60 } else 0
-        val awakeSec = if (hasEpochs) session!!.epochs.filter { it.stage == com.cmfwatch.companion.domain.models.SleepStage.AWAKE }.sumOf { it.durationMinutes * 60 } else 0
+        val deepSec = if (resolvedStages != null) resolvedStages.deepMinutes * 60 else 0
+        val coreSec = if (resolvedStages != null) resolvedStages.lightMinutes * 60 else 0
+        val remSec = if (resolvedStages != null) resolvedStages.remMinutes * 60 else 0
+        val awakeSec = if (resolvedStages != null) resolvedStages.awakeMinutes * 60 else 0
 
         val deep = if (hasEpochs) (deepSec / totalSec).coerceIn(0.05f, 1f) else 0.25f
         val core = if (hasEpochs) (coreSec / totalSec).coerceIn(0.05f, 1f) else 0.25f
@@ -1176,6 +1210,7 @@ private fun WeeklyReportRow(onExport: () -> Unit) {
     }
 }
 
+@Composable
 private fun barColor(bar: HrBar): Color = when {
     bar.bpm <= 0 -> CmfPrimaryContainer.copy(alpha = 0.12f)
     bar.isPeak -> CmfPrimaryContainer
@@ -1257,10 +1292,11 @@ internal fun formatHrCaption(
     sample: HeartRateSample,
     workouts: List<SavedWorkout>,
     isFloor: Boolean,
-    zone: ZoneId = ZoneId.systemDefault()
+    zone: ZoneId = ZoneId.systemDefault(),
+    is24Hour: Boolean = true
 ): String {
     val zoned = sample.timestamp.atZone(zone)
-    val time = zoned.format(DateTimeFormatter.ofPattern("HH:mm"))
+    val time = AppTimeFormat.formatHm(is24Hour, sample.timestamp, zone)
     val activeWorkout = if (!isFloor) {
         workouts.firstOrNull { w ->
             val durSec = if (w.durationSeconds > 0) w.durationSeconds.toLong() else w.durationMinutes * 60L

@@ -12,7 +12,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
-import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.cmfwatch.companion.domain.algorithms.HrZone
@@ -21,6 +20,7 @@ import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.activity.StreetMapRenderer
 import com.cmfwatch.companion.ui.activity.formatDurationDisplay
@@ -145,7 +145,7 @@ object ReportPdfExporter {
 
     private fun drawHealthSummaryPage(context: Context, c: Canvas, summary: DashboardSummary) {
         val zone = ZoneId.systemDefault()
-        val is24h = DateFormat.is24HourFormat(context)
+        val is24h = AppTimeFormat.is24Hour(context)
         val generatedStr = Instant.now().atZone(zone)
             .format(DateTimeFormatter.ofPattern(if (is24h) "EEE, MMM d · HH:mm" else "EEE, MMM d · h:mm a"))
 
@@ -277,7 +277,7 @@ object ReportPdfExporter {
         val page1 = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, 1).create())
         var c = page1.canvas
         val zone = ZoneId.systemDefault()
-        val is24h = DateFormat.is24HourFormat(context)
+        val is24h = AppTimeFormat.is24Hour(context)
         val sport = if (workout.sportCode >= 0) CmfSport.fromId(workout.sportCode) else CmfSport.fromName(workout.type)
         val tracksDistance = if (sport != CmfSport.UNKNOWN) sport.tracksDistance else workout.distanceKm >= 0.05f
         val resolvedHr = WorkoutAnalytics.resolveHr(workout, summary.hrSamplesAll)

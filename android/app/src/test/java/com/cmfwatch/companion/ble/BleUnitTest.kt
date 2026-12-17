@@ -499,4 +499,39 @@ class BleUnitTest {
         assertNull(preLock!!.hr)
         assertEquals(15, preLock.steps)
     }
+
+    @Test
+    fun treadmillDoesNotTrackDistanceSpeedOrPace() {
+        assertFalse(CmfSport.TREADMILL.tracksDistance)
+
+        val treadmill = TelemetryDecoders.decodeWorkoutSummary(
+            workoutRecord(1_700_000_000, 1200, CmfSport.TREADMILL.id, dist = 3500, kcal = 180, avg = 138, max = 160),
+            now = now
+        )!!
+        assertEquals("Treadmill", treadmill.type)
+        assertEquals(1200, treadmill.durationSeconds)
+        assertEquals(180, treadmill.caloriesKcal)
+        assertEquals(0f, treadmill.distanceKm, 0f)
+        assertEquals(0, treadmill.avgPaceSec)
+        assertNull(treadmill.watchAvgSpeedKmh)
+
+        val dirtyLegacy = com.cmfwatch.companion.storage.SavedWorkout(
+            type = "Treadmill",
+            startTime = Instant.ofEpochSecond(1_700_000_000L),
+            durationMinutes = 20,
+            distanceKm = 2.4f,
+            caloriesKcal = 180,
+            avgHr = 138,
+            maxHr = 160,
+            avgPaceSec = 500,
+            durationSeconds = 1200,
+            sportCode = CmfSport.TREADMILL.id,
+            watchAvgSpeedKmh = 7.2f
+        )
+        val repaired = com.cmfwatch.companion.storage.repairLegacyWorkout(dirtyLegacy)
+        assertEquals(0f, repaired.distanceKm, 0f)
+        assertEquals(0, repaired.avgPaceSec)
+        assertNull(repaired.watchAvgSpeedKmh)
+        assertEquals(180, repaired.caloriesKcal)
+    }
 }

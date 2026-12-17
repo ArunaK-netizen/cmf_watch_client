@@ -335,6 +335,7 @@ class CmfBleManager private constructor(private val context: Context) {
     private var dataWriteChar: BluetoothGattCharacteristic? = null
     private var dataNotifyChar: BluetoothGattCharacteristic? = null
     private var negotiatedMtu = DEFAULT_MTU
+    val currentMtu: Int get() = negotiatedMtu
 
     private var sessionKey: ByteArray? = null
     private val frameAssembler = FrameAssembler()
@@ -426,6 +427,9 @@ class CmfBleManager private constructor(private val context: Context) {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         scope.launch { syncSchedulerLoop() }
+        scope.launch {
+            _connectionState.collect { BleDiagnosticsLog.recordState(it) }
+        }
     }
 
     private fun readBluetoothEnabled(): Boolean = try {
@@ -977,8 +981,12 @@ class CmfBleManager private constructor(private val context: Context) {
         for (frame in frames) {
             if (!writeRaw(target, frame, preferNoResponse = preferNoResponse)) {
                 Log.w(TAG, "Write failed for 0x%04X/0x%04X".format(op.first, op.second))
+                BleDiagnosticsLog.recordError("Write failed 0x%04X/0x%04X".format(op.first, op.second))
                 return false
             }
+        }
+        if (op.second != 0x9064) {
+            BleDiagnosticsLog.recordTx(op.first, op.second, payload.size, dataChannel = dataChannel)
         }
         return true
     }
@@ -1186,6 +1194,9 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun handleDataChannel(value: ByteArray) {
         val (opcode, payload) = dataFrameAssembler.processRawNotification(value, sessionKey) ?: return
+        if (opcode.second != 0xA064) {
+            BleDiagnosticsLog.recordRx(opcode.first, opcode.second, payload.size)
+        }
         if (opcode == OP_WATCHFACE_IDS) {
             handleInstalledWatchfaceIds(payload)
             return
@@ -1200,11 +1211,13 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private fun handleMessage(opcode: Pair<Int, Int>, payload: ByteArray) {
         val (cmd1, cmd2) = opcode
+        BleDiagnosticsLog.recordRx(cmd1, cmd2, payload.size, includeInFeed = (opcode != OP_BATTERY))
         // Keep payloads and decoded health data out of logs.
         if (opcode != OP_BATTERY) Log.i(TAG, "RX 0x%04X/0x%04X len=%d".format(cmd1, cmd2, payload.size))
 
         if (opcode == OP_AUTH_FAILED) {
             val ex = AuthRejected()
+            BleDiagnosticsLog.recordError("Watch rejected saved pairing (auth failed)")
             listOf(OP_WATCH_MAC, OP_NONCE_REPLY, OP_AUTH_CONFIRM_REPLY).forEach { replyWaiters.remove(it)?.completeExceptionally(ex) }
             return
         }
@@ -1638,7 +1651,11 @@ class CmfBleManager private constructor(private val context: Context) {
                 _liveWorkoutSteps.value = maxOf(_liveWorkoutSteps.value ?: 0, steps)
             }
             decoded.distanceMeters?.let { dist ->
-                _liveWorkoutDistanceMeters.value = maxOf(_liveWorkoutDistanceMeters.value ?: 0, dist)
+                val activeSport = (_activeWorkoutSportCode.value?.let(CmfSport::fromId) ?: CmfSport.UNKNOWN)
+                    .takeIf { it != CmfSport.UNKNOWN } ?: CmfSport.fromName(_activeWorkoutType.value)
+                if (activeSport == CmfSport.UNKNOWN || activeSport.tracksDistance) {
+                    _liveWorkoutDistanceMeters.value = maxOf(_liveWorkoutDistanceMeters.value ?: 0, dist)
+                }
             }
         }
         if (isLinked && !_isWorkoutActive.value) {
@@ -1815,6 +1832,7 @@ class CmfBleManager private constructor(private val context: Context) {
         if (_connectionState.value == DeviceConnectionState.SYNCING) {
             _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
             _syncCompleted.tryEmit(Instant.now())
+            BleDiagnosticsLog.recordSyncCompleted()
             evaluateWorkoutState()
             if (resyncRequested) {
                 resyncRequested = false
@@ -2476,28 +2494,17 @@ class CmfBleManager private constructor(private val context: Context) {
 
     private class WatchfaceFailure(message: String) : Exception(message)
 
-    /**
-     * One upload exchange on the data channel. Returns the watch's finish code: 0x01 accepted,
-     * 0x0A stored but not activated (no free slot, or [oldId] isn't installed).
-     */
-    private suspend fun uploadFace(oldId: Int, newId: Int, data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
+    /** Ensures `0x8052 -> 0x0052 [01]` handshake succeeds before sending a watch face header. */
+    private suspend fun awaitInit1Ready() {
         check(send(0xFFFF to 0x8052, A5, dataChannel = true)) { "init 1 write failed" }
         val init1 = awaitWatchfaceEvent(0x0052, 15_000)
         if (init1.payload.firstOrNull() != 0x01.toByte()) {
             throw WatchfaceFailure("The watch isn't ready to receive a face. Open the watch face screen on the watch and try again.")
         }
+    }
 
-        // type 3 | old id | new id | size — little-endian
-        val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
-            .put(3).putInt(oldId).putInt(newId).putInt(data.size).array()
-        check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "init 2 write failed" }
-        val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
-        if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
-            Log.w(TAG, "init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
-            return FINISH_NOT_ACTIVATED
-        }
-
-        // The watch pulls the file: it asks for byte ranges, we answer each with that slice.
+    /** Shared pull loop (`0xA064`/`0x9064` + `0xA065`/`0x9065`) used by both `.bin` and photo dials. */
+    private suspend fun runWatchfaceDataLoop(data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
         while (true) {
             val event = withTimeout(30_000) { watchfaceEvents.receive() }
             if (event.cmd1 != 0xFFFF) continue
@@ -2518,6 +2525,119 @@ class CmfBleManager private constructor(private val context: Context) {
                     runCatching { send(0xFFFF to 0x9065, A5, dataChannel = true) } // best effort
                     return event.payload.firstOrNull()?.toInt()?.and(0xFF) ?: -1
                 }
+            }
+        }
+    }
+
+    /**
+     * One upload exchange on the data channel. Returns the watch's finish code: 0x01 accepted,
+     * 0x0A stored but not activated (no free slot, or [oldId] isn't installed).
+     */
+    private suspend fun uploadFace(oldId: Int, newId: Int, data: ByteArray, onPercent: suspend (Int) -> Unit): Int {
+        awaitInit1Ready()
+
+        // type 3 | old id | new id | size — little-endian
+        val init2 = ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+            .put(3).putInt(oldId).putInt(newId).putInt(data.size).array()
+        check(send(0xFFFF to 0x9075, init2, dataChannel = true)) { "init 2 write failed" }
+        val init2Reply = awaitWatchfaceEvent(0xA075, 15_000)
+        if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
+            Log.w(TAG, "init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
+            return FINISH_NOT_ACTIVATED
+        }
+        return runWatchfaceDataLoop(data, onPercent)
+    }
+
+    /**
+     * Installs a custom photo dial compiled via [PhotoWatchfaceEncoder] using the `0x9063` pipeline.
+     */
+    fun flashPhotoWatchface(
+        photoBin: ByteArray,
+        init2Payload: ByteArray,
+        label: String,
+        previewBitmap: Bitmap? = null,
+        replaceFaceId: Int? = null,
+        onProgress: (Float) -> Unit = {},
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        scope.launch {
+            suspend fun progress(p: Float) = withContext(Dispatchers.Main) { onProgress(p) }
+            suspend fun complete(ok: Boolean) = withContext(Dispatchers.Main) { onComplete(ok) }
+            fun fail(message: String): Nothing = throw WatchfaceFailure(message)
+
+            lastWatchfaceError = null
+            if (watchfaceTransferActive) {
+                lastWatchfaceError = "Another watch face is still installing."
+                return@launch complete(false)
+            }
+            if (_connectionState.value == DeviceConnectionState.SYNCING) finishSync()
+            if (_connectionState.value != DeviceConnectionState.CONNECTED_PAIRED || dataWriteChar == null || dataNotifyChar == null) {
+                lastWatchfaceError = "Your watch isn't connected."
+                return@launch complete(false)
+            }
+
+            while (watchfaceEvents.tryReceive().isSuccess) Unit
+            watchfaceTransferActive = true
+            _faceTransferBusy.value = true
+            try {
+                refreshWatchfaceList(timeoutMs = 2_000)
+                if (replaceFaceId != null && replaceFaceId in rawListedFaceIds) {
+                    val kept = rawListedFaceIds.filter { it != replaceFaceId }
+                    if (!setDialsViaWfList(kept, 0)) {
+                        fail("The watch refused to remove that face. Pick a different slot and try again.")
+                    }
+                    forgetAppendedFace(replaceFaceId)
+                }
+
+                val currentCount = _reportedFaceCount.value ?: reportedFaceIds.size
+                if (currentCount >= FACE_CAPACITY) {
+                    fail("Your watch is full (6 slots). Remove or replace a face first, then install again.")
+                }
+
+                progress(0.05f)
+                awaitInit1Ready()
+                check(send(0xFFFF to 0x9063, init2Payload, dataChannel = true)) { "photo init 2 write failed" }
+                val init2Reply = awaitWatchfaceEvent(0xA063, 15_000)
+                if (init2Reply.payload.firstOrNull() != 0x01.toByte()) {
+                    Log.w(TAG, "photo init 2 refused: ${init2Reply.payload.joinToString("") { "%02x".format(it) }}")
+                    fail("The watch refused the photo dial header. Check free slots and try again.")
+                }
+
+                val finish = runWatchfaceDataLoop(photoBin) { pct ->
+                    progress(0.05f + 0.9f * pct / 100f)
+                }
+                Log.i(TAG, "Photo watch face finish code 0x%02X".format(finish))
+                when (finish) {
+                    FINISH_OK -> {
+                        val safeLabel = label.ifBlank { "Photo Dial" }
+                        _reportedFaceCount.value = (_reportedFaceCount.value ?: reportedFaceIds.size) + 1
+                        rememberAppendedFace(PhotoWatchfaceEncoder.PHOTO_WATCHFACE_ID, safeLabel)
+                        cacheFacePreview(PhotoWatchfaceEncoder.PHOTO_WATCHFACE_ID, previewBitmap)
+                        saveActiveFace(PhotoWatchfaceEncoder.PHOTO_WATCHFACE_ID, safeLabel, "Photo")
+                        publishFaces()
+                        delay(300)
+                        runCatching { refreshWatchfaceList(timeoutMs = 2_000) }
+                        saveActiveFace(PhotoWatchfaceEncoder.PHOTO_WATCHFACE_ID, safeLabel, "Photo")
+                        progress(1f)
+                        complete(true)
+                    }
+                    FINISH_NOT_ACTIVATED -> fail("Your watch is full or rejected the photo dial. Remove a face and try again.")
+                    else -> fail("The watch didn't accept this photo dial (code 0x%02X).".format(finish))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: WatchfaceFailure) {
+                lastWatchfaceError = e.message
+                BleDiagnosticsLog.recordError("Photo dial: ${e.message}")
+                complete(false)
+            } catch (e: Exception) {
+                Log.e(TAG, "Photo watch face install failed: ${e.message}")
+                lastWatchfaceError = "The connection dropped during the install. Keep the watch close and try again."
+                BleDiagnosticsLog.recordError("Photo dial error: ${e.message}")
+                complete(false)
+            } finally {
+                watchfaceTransferActive = false
+                _faceTransferBusy.value = false
             }
         }
     }

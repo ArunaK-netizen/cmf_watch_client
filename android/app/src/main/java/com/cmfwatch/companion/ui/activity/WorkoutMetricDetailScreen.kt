@@ -1,6 +1,5 @@
 package com.cmfwatch.companion.ui.activity
 
-import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.StepInterval
+import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.storage.UserGoalStore
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
@@ -88,7 +88,7 @@ fun WorkoutMetricDetailScreen(
     val zone = remember { ZoneId.systemDefault() }
     val today = LocalDate.now(zone)
     val context = LocalContext.current
-    val is24h = remember(context) { DateFormat.is24HourFormat(context) }
+    val is24h = remember(context) { AppTimeFormat.is24Hour(context) }
     val goals = remember(context) { UserGoalStore(context).getGoals() }
     var period by rememberSaveable(page) { mutableStateOf(TrendPeriod.DAY) }
     var offset by rememberSaveable(page, period) { mutableIntStateOf(0) }
@@ -451,7 +451,7 @@ private fun WorkoutHistoryRow(workout: SavedWorkout, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(workout.type, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
-            Text(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()).format(workout.startTime.atZone(ZoneId.systemDefault())), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+            Text(AppTimeFormat.formatHm(LocalContext.current, workout.startTime), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             Text(directMetrics, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
         }
         Icon(Icons.Outlined.ChevronRight, contentDescription = "View workout", tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))

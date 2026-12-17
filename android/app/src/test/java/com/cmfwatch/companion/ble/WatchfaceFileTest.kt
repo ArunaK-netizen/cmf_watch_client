@@ -1,9 +1,12 @@
 package com.cmfwatch.companion.ble
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class WatchfaceFileTest {
 
@@ -139,5 +142,56 @@ class WatchfaceFileTest {
             listOf(22222),
             WatchfaceInventory.reconcileAppended(listOf(292, 328, 330, 284, 277), 6, listOf(11111, 22222))
         )
+    }
+
+    @Test
+    fun encodesPhotoDialContainerAndInit2Header() {
+        // Pure red (0xFFFF0000) -> RGB565 0xF800, pure white -> 0xFFFF
+        assertEquals(0xF800, PhotoWatchfaceEncoder.color565(0xFFFF0000.toInt()))
+        assertEquals(0xFFFF, PhotoWatchfaceEncoder.color565(0xFFFFFFFF.toInt()))
+
+        // 4x4 grid: corner (0,0) lies outside circle mask -> 0x0000; center (2,2) lies inside -> 0xF800 (LE: 0x00, 0xF8)
+        val pixels = IntArray(16) { 0xFFFF0000.toInt() }
+        val encoded = PhotoWatchfaceEncoder.rgb565LeBytes(pixels, 4, 4, circleMask = true)
+        assertEquals(32, encoded.size)
+        assertEquals(0, encoded[0].toInt() and 0xFF)
+        assertEquals(0, encoded[1].toInt() and 0xFF)
+        val centerOffset = (2 * 4 + 2) * 2
+        assertEquals(0x00, encoded[centerOffset].toInt() and 0xFF)
+        assertEquals(0xF8, encoded[centerOffset + 1].toInt() and 0xFF)
+
+        // Container magic + lenFull + full/thumb tags + EOF trailer
+        val fakeFull = byteArrayOf(1, 2, 3, 4)
+        val fakeThumb = byteArrayOf(5, 6)
+        val bin = PhotoWatchfaceEncoder.buildPhotoDialBinFromCompressed(fakeFull, fakeThumb)
+        assertEquals(0x6C, bin[0].toInt() and 0xFF)
+        assertEquals(0xA5, bin[3].toInt() and 0xFF)
+        assertEquals(0x12, bin[4].toInt() and 0xFF)
+        val leBuf = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(8 + fakeFull.size, leBuf.getInt(16))
+        assertArrayEquals(byteArrayOf(0x04, 0x48, 0x47, 0x3A), bin.copyOfRange(20, 24))
+        assertEquals(0x6C, bin[bin.size - 4].toInt() and 0xFF)
+        assertEquals(0xA5, bin[bin.size - 1].toInt() and 0xFF)
+
+        // 28-byte 0x9063 INIT_2 payload (big-endian)
+        val init2 = PhotoWatchfaceEncoder.buildPhotoInit2(
+            binSize = bin.size,
+            styleId = 2,
+            posX = 56,
+            posY = 77,
+            color565 = 0xFFFF
+        )
+        assertEquals(28, init2.size)
+        val beBuf = ByteBuffer.wrap(init2).order(ByteOrder.BIG_ENDIAN)
+        assertEquals(0x01, beBuf.get(0).toInt() and 0xFF)
+        assertEquals(bin.size, beBuf.getInt(1))
+        assertEquals(-1, beBuf.getInt(5))
+        assertEquals(2, beBuf.getShort(12).toInt())
+        assertEquals(56, beBuf.getShort(14).toInt())
+        assertEquals(77, beBuf.getShort(16).toInt())
+        assertEquals(0xFFFF, beBuf.getShort(18).toInt() and 0xFFFF)
+        for (idx in 20 until 28) {
+            assertEquals(0xFF, init2[idx].toInt() and 0xFF)
+        }
     }
 }

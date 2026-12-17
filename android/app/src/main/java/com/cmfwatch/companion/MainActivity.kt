@@ -10,12 +10,14 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,11 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.storage.AppLocaleManager
+import com.cmfwatch.companion.storage.AppThemeManager
 import com.cmfwatch.companion.ui.home.HomeViewModel
 import com.cmfwatch.companion.ui.navigation.AppActions
 import com.cmfwatch.companion.ui.navigation.AppNavigationShell
+import com.cmfwatch.companion.ui.theme.CmfBackground
 import com.cmfwatch.companion.ui.theme.CmfWatchTheme
-import com.cmfwatch.companion.ui.theme.LightBackground
+import com.cmfwatch.companion.ui.theme.isCmfDarkTheme
 import com.cmfwatch.companion.widgets.EXTRA_WIDGET_TARGET
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -112,9 +116,27 @@ class MainActivity : ComponentActivity() {
             onRefreshAfterRestore = viewModel::refreshAfterRestore
         )
 
+        AppThemeManager.currentMode(this)
         setContent {
-            CmfWatchTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = LightBackground) {
+            val themeMode by AppThemeManager.mode.collectAsState()
+            val darkTheme = isCmfDarkTheme(themeMode)
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+            CmfWatchTheme(themeMode = themeMode) {
+                Surface(modifier = Modifier.fillMaxSize(), color = CmfBackground) {
                     val summary by viewModel.uiState.collectAsState()
                     val permissionsGranted by hasPermissions
                     val widgetTarget by widgetLaunchTarget

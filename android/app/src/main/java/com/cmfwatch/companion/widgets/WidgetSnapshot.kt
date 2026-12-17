@@ -195,10 +195,10 @@ object WidgetDataLoader {
         val maxHr = hrToday.maxOfOrNull { it.bpm }
 
         val sleepSessions = runCatching { store.getSleepSessions() }.getOrDefault(emptyList())
-        val todaySleep: SleepSession? = SleepAnalytics.sessionForWakeDate(sleepSessions, today, zone)
-        val sleepMins = todaySleep?.totalSleepMinutes ?: snapshot.lastSleepMinutes
+        val todaySessions = SleepAnalytics.sessionsForWakeDate(sleepSessions, today, zone)
+        val sleepMins = SleepAnalytics.totalSleepMinutesForWakeDate(sleepSessions, today, zone) ?: snapshot.lastSleepMinutes
         val sleepScore = WidgetFormatter.computeSleepScore(sleepMins, goals.sleepGoalMinutes)
-        val stageTotals = todaySleep?.let { SleepAnalytics.stageTotals(it) }?.let { totals ->
+        val stageTotals = SleepAnalytics.combinedStageTotals(todaySessions)?.let { totals ->
             SleepStageBreakdown(
                 deepMinutes = totals.deepMinutes,
                 coreMinutes = totals.lightMinutes,

@@ -19,4 +19,16 @@ class AppLocaleTest {
         assertEquals(AppLanguage.FRENCH, AppLanguage.fromTag("fr-FR"))
         assertEquals(AppLanguage.FRENCH, AppLanguage.fromTag(" fr-CA "))
     }
+
+    @Test
+    fun parsesThemeModesWithSystemFallback() {
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.fromKey(null))
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.fromKey(""))
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.fromKey("unknown"))
+        assertEquals(AppThemeMode.SYSTEM, AppThemeMode.fromKey("system"))
+        assertEquals(AppThemeMode.LIGHT, AppThemeMode.fromKey("light"))
+        assertEquals(AppThemeMode.LIGHT, AppThemeMode.fromKey(" LIGHT "))
+        assertEquals(AppThemeMode.DARK, AppThemeMode.fromKey("dark"))
+        assertEquals(AppThemeMode.DARK, AppThemeMode.fromKey("Dark"))
+    }
 }

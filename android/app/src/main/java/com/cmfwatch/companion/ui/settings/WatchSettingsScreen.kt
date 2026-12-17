@@ -90,6 +90,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.TimeFormatMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -486,11 +488,27 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     helperForOption = { if (it) "Kilometers, meters & Celsius (°C)" else "Miles, feet & Fahrenheit (°F)" }
                 ) { controller.setMetricUnits(it, toast) }
                 Divider()
-                ToggleRow(
-                    "Match phone's time format",
-                    if (DateFormat.is24HourFormat(context)) "Phone uses 24-hour time" else "Phone uses 12-hour time",
-                    settings.syncTimeFormat
-                ) { controller.setSyncTimeFormat(it, toast) }
+                ChoiceRow(
+                    title = "Time format",
+                    subtitle = "12-hour or 24-hour clock on watch and app",
+                    options = TimeFormatMode.entries,
+                    selected = settings.timeFormatMode,
+                    label = { mode ->
+                        when (mode) {
+                            TimeFormatMode.SYSTEM -> "Match phone"
+                            TimeFormatMode.HOUR_24 -> "24-hour"
+                            TimeFormatMode.HOUR_12 -> "12-hour"
+                        }
+                    },
+                    dialogIcon = Icons.Outlined.Schedule,
+                    helperForOption = { mode ->
+                        when (mode) {
+                            TimeFormatMode.SYSTEM -> if (DateFormat.is24HourFormat(context)) "Follows phone setting (currently 24-hour)" else "Follows phone setting (currently 12-hour)"
+                            TimeFormatMode.HOUR_24 -> "Always use 24-hour clock (e.g. 21:30)"
+                            TimeFormatMode.HOUR_12 -> "Always use 12-hour clock (e.g. 9:30 PM)"
+                        }
+                    }
+                ) { controller.setTimeFormatMode(it, toast) }
             }
         }
 
@@ -553,7 +571,7 @@ private fun DndSettingsRows(
     toast: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
     val sched = settings.dndSchedule
     val startText = LocalTime.of(sched.startHour, sched.startMinute).format(timeFormat)
@@ -905,7 +923,10 @@ private fun rememberNotificationAccess(): Boolean {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val now = WatchNotificationListener.isAccessGranted(context)
-                if (now && !granted) MediaBridge.start(context)
+                if (now && !granted) {
+                    MediaBridge.start(context)
+                    MediaBridge.pushCurrent(context)
+                }
                 granted = now
             }
         }
@@ -1486,7 +1507,7 @@ private fun AlarmSettings(connected: Boolean, onBack: () -> Unit, modifier: Modi
     val controller = remember { WatchFeatureController.getInstance(context) }
     val alarms by controller.store.alarms.collectAsState()
     val toast = rememberResultToast()
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
 
     var timePickerState by remember { mutableStateOf<Pair<WatchAlarm?, (Int, Int) -> Unit>?>(null) }
@@ -2211,7 +2232,7 @@ private fun WorldClockSettings(connected: Boolean, onBack: () -> Unit, modifier:
     val controller = remember { WatchFeatureController.getInstance(context) }
     val selectedIds by controller.store.worldClockCities.collectAsState()
     val toast = rememberResultToast()
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val now = remember(selectedIds) { Instant.now() }
 
     var query by remember { mutableStateOf("") }
@@ -2414,7 +2435,7 @@ private fun TaskReminderSettings(connected: Boolean, onBack: () -> Unit, modifie
     val controller = remember { WatchFeatureController.getInstance(context) }
     val reminders by controller.store.taskReminders.collectAsState()
     val toast = rememberResultToast()
-    val is24h = DateFormat.is24HourFormat(context)
+    val is24h = AppTimeFormat.is24Hour(context)
     val timeFormat = remember(is24h) { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a") }
     val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 

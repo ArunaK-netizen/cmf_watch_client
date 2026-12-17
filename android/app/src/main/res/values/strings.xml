@@ -17,6 +17,29 @@
     <string name="lang_english">English</string>
     <string name="lang_french">Français</string>
 
+    <!-- Theme Settings -->
+    <string name="theme_title">App theme</string>
+    <string name="theme_picker_subtitle">Choose light, dark, or follow your phone setting</string>
+    <string name="theme_system">System default</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+
+    <!-- Time Format Settings -->
+    <string name="time_format_title">Time format</string>
+    <string name="time_format_picker_subtitle">12-hour or 24-hour clock on watch and app</string>
+    <string name="time_format_system">Match phone</string>
+    <string name="time_format_24">24-hour</string>
+    <string name="time_format_12">12-hour</string>
+    <string name="time_format_watch_unreachable">Saved for app; watch syncs on reconnect</string>
+
+    <!-- GitHub Star Prompt -->
+    <string name="star_prompt_title">Support CMF Watch Client</string>
+    <string name="star_prompt_subtitle">Open-source &amp; free forever</string>
+    <string name="star_prompt_body">If this app helps you use your watch, please consider starring our repository on GitHub! Don\'t have a GitHub account? You can create one in seconds using your Google account.</string>
+    <string name="star_prompt_cta">Star on GitHub</string>
+    <string name="star_prompt_later">Remind me later</string>
+    <string name="star_prompt_never">Never</string>
+
     <!-- Common -->
     <string name="common_cancel">Cancel</string>
     <string name="common_edit">Edit</string>
@@ -561,4 +584,82 @@
     <string name="coach_calendar_due_now">Due now · %1$s</string>
     <string name="coach_calendar_manual_done">Marked complete</string>
     <string name="vitals_hr_review_pill">Review  ›</string>
+
+    <!-- Sleep Naps & Multi-session -->
+    <string name="sleep_nap_label">Nap</string>
+    <string name="sleep_night_label">Night sleep</string>
+    <string name="sleep_includes_nap">+%1$s nap</string>
+    <string name="sleep_sessions_eyebrow">SLEEP &amp; NAPS</string>
+    <string name="sleep_last_n_days">LAST %1$d DAYS</string>
+    <string name="sleep_tap_day_hint">Tap a day</string>
+    <string name="sleep_daily_trend_hint">Bars sum overnight sleep and naps per day. ± tracks your main bedtime and wake schedule; lower means steadier.</string>
+
+    <!-- Watch Face Categories -->
+    <string name="faces_cat_all">All</string>
+    <string name="faces_cat_digital">Digital</string>
+    <string name="faces_cat_analog">Analog</string>
+    <string name="faces_cat_minimal">Minimal</string>
+    <string name="faces_cat_fitness">Fitness</string>
+    <string name="faces_cat_graphic">Graphic</string>
+    <string name="faces_cat_other">Other</string>
+
+    <!-- BLE Diagnostics -->
+    <string name="diag_title">BLE diagnostics</string>
+    <string name="diag_row_sub">Live opcodes, MTU, sync counters &amp; bug report export</string>
+    <string name="diag_session_heading">CONNECTION &amp; SESSION</string>
+    <string name="diag_counters_heading">COUNTERS &amp; EXPORT</string>
+    <string name="diag_copy">Copy</string>
+    <string name="diag_copied">Diagnostics copied to clipboard</string>
+    <string name="diag_share">Share</string>
+    <string name="diag_clear">Clear</string>
+    <string name="diag_events_heading">RECENT BLE EVENTS (%1$d)</string>
+    <string name="diag_empty">No BLE events recorded yet. Sync or interact with your watch to see live opcodes.</string>
+
+    <!-- Custom Photo Watch Face Builder -->
+    <string name="photo_face_title">Custom photo dial</string>
+    <string name="photo_face_card_sub">Turn any image on your phone into a Watch Pro 2 dial with custom clock style, position, and tint.</string>
+    <string name="photo_face_create_btn">Create photo dial</string>
+    <string name="photo_face_pick_image">Choose photo</string>
+    <string name="photo_face_clock_style">Clock style</string>
+    <string name="photo_face_clock_pos">Placement</string>
+    <string name="photo_face_clock_color">Clock tint</string>
+    <string name="photo_face_replace_slot">Watch is full (6 slots) — pick a face to replace:</string>
+    <string name="photo_face_encoding">Encoding photo dial for Watch Pro 2…</string>
+    <string name="photo_face_installing">Uploading photo dial… %1$d%%</string>
+    <string name="photo_face_installed">Installed. Check your watch wrist to see your new photo dial.</string>
+    <string name="photo_face_failed_generic">The watch refused the photo dial. Check free slots and keep the watch nearby.</string>
+    <string name="photo_face_decode_failed">Could not decode that image.</string>
+    <string name="photo_face_install">Install photo dial</string>
+    <string name="photo_face_connect_first">Connect watch to install</string>
+    <string name="photo_style_classic">Classic</string>
+    <string name="photo_style_minimal">Stacked</string>
+    <string name="photo_style_corner">Bold</string>
+    <string name="photo_style_split">Split</string>
+    <string name="photo_style_compact">Compact</string>
+    <string name="photo_pos_top">Top</string>
+    <string name="photo_pos_center">Center</string>
+    <string name="photo_pos_bottom">Bottom</string>
+
+    <!-- Android Health Connect -->
+    <string name="hc_title">Health Connect</string>
+    <string name="hc_row_unavailable">Install Health Connect to sync</string>
+    <string name="hc_row_connected">Connected · %1$d records synced</string>
+    <string name="hc_row_setup">Tap to connect &amp; grant permissions</string>
+    <string name="hc_status_unavailable">Health Connect not installed</string>
+    <string name="hc_status_update_needed">Health Connect update required</string>
+    <string name="hc_status_connected">Connected &amp; ready</string>
+    <string name="hc_status_needs_perm">%1$d of %2$d permissions granted</string>
+    <string name="hc_subtitle">Write steps, heart rate, SpO₂, sleep (including naps), and workouts to Android Health Connect so Google Fit, Strava, and other apps can read them.</string>
+    <string name="hc_install_btn">Get Health Connect</string>
+    <string name="hc_grant_btn">Grant Health Connect permissions</string>
+    <string name="hc_sync_now">Sync history now</string>
+    <string name="hc_syncing">Syncing to Health Connect…</string>
+    <string name="hc_auto_sync_title">Auto-sync after watch sync</string>
+    <string name="hc_auto_sync_sub">Automatically writes new watch data when your watch syncs</string>
+    <string name="hc_last_sync_label">Last Health Connect sync</string>
+    <string name="hc_never_synced">Not synced yet</string>
+    <string name="hc_open_app_btn">Open Health Connect app</string>
+    <string name="hc_included_heading">DATA WRITTEN (ON-DEVICE ONLY)</string>
+    <string name="hc_included_body">• Daily steps &amp; total calories burned\n• Heart rate samples &amp; resting windows\n• Blood oxygen (SpO₂) spot &amp; all-day readings\n• Night sleep &amp; daytime naps with Deep / Light / REM / Awake stages\n• Workouts with exercise type, calories, and GPS distance (for distance sports)</string>
+    <string name="faces_source_photo">Photo dial</string>
 </resources>

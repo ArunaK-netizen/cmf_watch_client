@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.R
 import com.cmfwatch.companion.backup.GoogleDriveBackupManager
 import com.cmfwatch.companion.domain.models.DashboardSummary
+import com.cmfwatch.companion.features.GitHubStarPromptStore
 import com.cmfwatch.companion.features.HeartSosManager
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
@@ -81,7 +85,10 @@ import com.cmfwatch.companion.ui.components.AccountBackupPopup
 import com.cmfwatch.companion.ui.components.AppUpdatePopup
 import com.cmfwatch.companion.ui.components.CmfDialogActions
 import com.cmfwatch.companion.ui.components.CmfPopupDialog
+import com.cmfwatch.companion.ui.components.GitHubStarPopup
+import com.cmfwatch.companion.ui.device.BleDiagnosticsScreen
 import com.cmfwatch.companion.ui.device.DeviceScreen
+import com.cmfwatch.companion.ui.device.HealthConnectSettingsScreen
 import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
 import com.cmfwatch.companion.ui.home.HomeScreen
@@ -102,6 +109,7 @@ import com.cmfwatch.companion.ui.theme.InterFontFamily
 import com.cmfwatch.companion.ui.vitals.Vital
 import com.cmfwatch.companion.ui.vitals.VitalDetailScreen
 import com.cmfwatch.companion.update.AppUpdateManager
+import com.cmfwatch.companion.update.AppUpdateState
 import com.cmfwatch.companion.widgets.CmfWidgetTargets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -154,6 +162,8 @@ fun AppNavigationShell(
     var vitalDetail by rememberSaveable { mutableStateOf<Vital?>(null) }
     var isViewingSleepDetail by rememberSaveable { mutableStateOf(false) }
     var isViewingAiCoachSettings by rememberSaveable { mutableStateOf(false) }
+    var isViewingHealthConnect by rememberSaveable { mutableStateOf(false) }
+    var isViewingDiagnostics by rememberSaveable { mutableStateOf(false) }
     var workoutMetricPage by rememberSaveable { mutableStateOf<WorkoutMetricPage?>(null) }
     var selectedWorkoutStartMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -164,6 +174,8 @@ fun AppNavigationShell(
     var pairingFlowOpen by rememberSaveable { mutableStateOf(!summary.isPairedWithWatch) }
     var pairingDismissed by rememberSaveable { mutableStateOf(false) }
     var showAccountPopup by rememberSaveable { mutableStateOf(false) }
+    var showGitHubStarPopup by rememberSaveable { mutableStateOf(false) }
+    var checkedStarPromptThisSession by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -177,6 +189,20 @@ fun AppNavigationShell(
         updater.checkOnStartupIfNeeded()
     }
 
+    LaunchedEffect(pairingFlowOpen, showAccountPopup, updateState) {
+        if (!checkedStarPromptThisSession &&
+            !pairingFlowOpen &&
+            !showAccountPopup &&
+            (updateState is AppUpdateState.Idle || updateState is AppUpdateState.UpToDate)
+        ) {
+            delay(2_400)
+            if (!checkedStarPromptThisSession && GitHubStarPromptStore.shouldShow(context)) {
+                showGitHubStarPopup = true
+            }
+            checkedStarPromptThisSession = true
+        }
+    }
+
     LaunchedEffect(widgetLaunchTarget) {
         val target = widgetLaunchTarget ?: return@LaunchedEffect
         settingsPage = null
@@ -184,6 +210,8 @@ fun AppNavigationShell(
         selectedWorkoutStartMs = null
         workoutMetricPage = null
         isViewingAiCoachSettings = false
+        isViewingHealthConnect = false
+        isViewingDiagnostics = false
         when (target) {
             CmfWidgetTargets.TODAY -> {
                 currentDestination = NavDestination.TODAY
@@ -234,7 +262,7 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || isViewingAiCoachSettings || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || isViewingAiCoachSettings || isViewingHealthConnect || isViewingDiagnostics || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
             settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
             watchFacesOpen -> watchFacesOpen = false
@@ -247,6 +275,8 @@ fun AppNavigationShell(
             vitalDetail != null -> vitalDetail = null
             isViewingSleepDetail -> isViewingSleepDetail = false
             isViewingAiCoachSettings -> isViewingAiCoachSettings = false
+            isViewingHealthConnect -> isViewingHealthConnect = false
+            isViewingDiagnostics -> isViewingDiagnostics = false
             else -> currentDestination = NavDestination.TODAY
         }
     }
@@ -297,6 +327,8 @@ fun AppNavigationShell(
             selectedWorkout != null -> "workoutDetail:${selectedWorkout.startTime.toEpochMilli()}"
             workoutMetricPage != null -> "workoutMetric:${workoutMetricPage!!.name}"
             isViewingAiCoachSettings -> "aiCoachSettings"
+            isViewingHealthConnect -> "healthConnect"
+            isViewingDiagnostics -> "diagnostics"
             isViewingSleepDetail -> "sleep"
             vitalDetail != null -> "vital:${vitalDetail!!.name}"
             else -> "tab:${currentDestination.name}"
@@ -381,6 +413,15 @@ fun AppNavigationShell(
                     backLabel = parentLabel,
                     onBack = { isViewingAiCoachSettings = false }
                 )
+                target == "healthConnect" -> HealthConnectSettingsScreen(
+                    backLabel = parentLabel,
+                    onBack = { isViewingHealthConnect = false }
+                )
+                target == "diagnostics" -> BleDiagnosticsScreen(
+                    summary = summary,
+                    backLabel = parentLabel,
+                    onBack = { isViewingDiagnostics = false }
+                )
                 target == "sleep" -> SleepDetailScreen(
                     sessions = summary.sleepSessionsAll,
                     hrSamples = summary.hrSamplesAll,
@@ -423,6 +464,8 @@ fun AppNavigationShell(
                     },
                     onOpenWatchFaces = { watchFacesOpen = true },
                     onOpenAiCoachSettings = { isViewingAiCoachSettings = true },
+                    onOpenHealthConnect = { isViewingHealthConnect = true },
+                    onOpenDiagnostics = { isViewingDiagnostics = true },
                     onOpenAccount = { showAccountPopup = true },
                     onCheckUpdates = { scope.launch { updater.checkManually() } },
                     onPair = {
@@ -433,7 +476,9 @@ fun AppNavigationShell(
             }
         }
 
-        if (screen != "workout") {
+        val density = LocalDensity.current
+        val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+        if (screen != "workout" && !imeVisible) {
             CmfBottomNav(
                 currentDestination = currentDestination,
                 onDestinationSelected = {
@@ -445,6 +490,8 @@ fun AppNavigationShell(
                     workoutMetricPage = null
                     isViewingSleepDetail = false
                     isViewingAiCoachSettings = false
+                    isViewingHealthConnect = false
+                    isViewingDiagnostics = false
                     currentDestination = it
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -464,6 +511,23 @@ fun AppNavigationShell(
             state = updateState,
             updater = updater
         )
+
+        if (showGitHubStarPopup) {
+            GitHubStarPopup(
+                onStarNow = {
+                    GitHubStarPromptStore.markStarred(context)
+                    showGitHubStarPopup = false
+                },
+                onRemindLater = {
+                    GitHubStarPromptStore.remindLater(context)
+                    showGitHubStarPopup = false
+                },
+                onNever = {
+                    GitHubStarPromptStore.neverAskAgain(context)
+                    showGitHubStarPopup = false
+                }
+            )
+        }
 
         val sosCountdown by HeartSosManager.countdown.collectAsState()
         sosCountdown?.let { c ->
@@ -514,6 +578,8 @@ private fun TabContent(
     onOpenWomensHealth: () -> Unit,
     onOpenWatchFaces: () -> Unit,
     onOpenAiCoachSettings: () -> Unit,
+    onOpenHealthConnect: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onOpenAccount: () -> Unit,
     onCheckUpdates: () -> Unit,
     onPair: () -> Unit
@@ -596,7 +662,9 @@ private fun TabContent(
                         onFlashWatchface = actions.onFlashWatchface,
                         onOpenWatchSettings = onOpenWatchSettings,
                         onOpenWatchFaces = onOpenWatchFaces,
-                        onOpenAiCoachSettings = onOpenAiCoachSettings
+                        onOpenAiCoachSettings = onOpenAiCoachSettings,
+                        onOpenHealthConnect = onOpenHealthConnect,
+                        onOpenDiagnostics = onOpenDiagnostics
                     )
                 } else {
                     NoWatchPlaceholder(onPair = onPair)

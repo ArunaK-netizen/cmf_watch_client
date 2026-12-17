@@ -10,23 +10,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -119,7 +125,6 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 private enum class CoachView { CHAT, CALENDAR }
-private enum class CalendarLayout { WEEK, MONTH }
 
 @Composable
 fun AiCoachScreen(
@@ -145,7 +150,6 @@ fun AiCoachScreen(
     }
 
     var activeView by rememberSaveable { mutableStateOf(CoachView.CHAT) }
-    var calendarLayout by rememberSaveable { mutableStateOf(CalendarLayout.WEEK) }
     var selectedDateStr by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var visibleMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     var editingEvent by remember { mutableStateOf<CoachCalendarEvent?>(null) }
@@ -269,21 +273,25 @@ fun AiCoachScreen(
             .background(CmfBackground)
             .statusBarsPadding()
     ) {
-        // Minimal ChatGPT-style top header with Chat / Calendar toggle and Settings gear
+        // Sleek ChatGPT-style top bar with equal weighted sides so Chat / Calendar pill stays centered
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.nav_coach),
                     fontFamily = HeadlineFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = CmfOnSurface
+                    fontSize = 20.sp,
+                    color = CmfOnSurface,
+                    maxLines = 1
                 )
                 CmfStatusPill(
                     text = stringResource(R.string.badge_beta),
@@ -311,14 +319,18 @@ fun AiCoachScreen(
                 )
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
                 if (activeView == CoachView.CHAT) {
-                    IconButton(onClick = { showHistory = true }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Outlined.History, stringResource(R.string.coach_history_title), tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
+                    IconButton(onClick = { showHistory = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.History, stringResource(R.string.coach_history_title), tint = CmfOnSurfaceVariant, modifier = Modifier.size(19.dp))
                     }
                     if (messages.isNotEmpty()) {
-                        IconButton(onClick = { calStore.startNewChat(); chatError = null }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Outlined.EditNote, stringResource(R.string.coach_new_chat), tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
+                        IconButton(onClick = { calStore.startNewChat(); chatError = null }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.EditNote, stringResource(R.string.coach_new_chat), tint = CmfOnSurfaceVariant, modifier = Modifier.size(19.dp))
                         }
                     }
                 } else if (activeView == CoachView.CALENDAR) {
@@ -333,13 +345,13 @@ fun AiCoachScreen(
                                 createdByAi = false
                             )
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Outlined.Add, stringResource(R.string.coach_calendar_add_event), tint = CmfPrimary, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Outlined.Add, stringResource(R.string.coach_calendar_add_event), tint = CmfPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Tune, stringResource(R.string.coach_settings_title), tint = CmfOnSurfaceVariant, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Tune, stringResource(R.string.coach_settings_title), tint = CmfOnSurfaceVariant, modifier = Modifier.size(19.dp))
                 }
             }
         }
@@ -366,20 +378,12 @@ fun AiCoachScreen(
                 isWorkoutActive = summary.isWorkoutActive,
                 selectedDate = selectedDate,
                 visibleMonth = visibleMonth,
-                layout = calendarLayout,
-                onLayoutChange = { calendarLayout = it },
                 onSelectDate = { d ->
                     selectedDateStr = d.toString()
                     visibleMonthStr = YearMonth.from(d).toString()
                 },
-                onShiftPeriod = { delta ->
-                    if (calendarLayout == CalendarLayout.MONTH) {
-                        visibleMonthStr = visibleMonth.plusMonths(delta.toLong()).toString()
-                    } else {
-                        val shifted = selectedDate.plusWeeks(delta.toLong())
-                        selectedDateStr = shifted.toString()
-                        visibleMonthStr = YearMonth.from(shifted).toString()
-                    }
+                onShiftMonth = { delta ->
+                    visibleMonthStr = visibleMonth.plusMonths(delta.toLong()).toString()
                 },
                 onJumpToday = {
                     val now = LocalDate.now()
@@ -537,11 +541,13 @@ private fun CoachViewPill(label: String, selected: Boolean, onClick: () -> Unit)
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
         fontSize = 12.sp,
         color = if (selected) CmfOnSurface else CmfOnSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(CmfPillShape)
             .background(if (selected) CmfSurfaceLowest else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     )
 }
 
@@ -567,12 +573,12 @@ private fun PureCoachChatContent(
         }
     }
 
+    val bottomClearance = WindowInsets.navigationBars.add(WindowInsets(bottom = 86.dp))
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
-            .navigationBarsPadding()
-            .padding(bottom = 86.dp) // clear floating bottom nav cleanly
+            .windowInsetsPadding(WindowInsets.ime.union(bottomClearance))
     ) {
         if (needsKeySetup || isOfflineMode) {
             Row(
@@ -601,6 +607,7 @@ private fun PureCoachChatContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -792,10 +799,8 @@ private fun WorkoutPlanCalendarContent(
     isWorkoutActive: Boolean,
     selectedDate: LocalDate,
     visibleMonth: YearMonth,
-    layout: CalendarLayout,
-    onLayoutChange: (CalendarLayout) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
-    onShiftPeriod: (Int) -> Unit,
+    onShiftMonth: (Int) -> Unit,
     onJumpToday: () -> Unit,
     onToggleCompleted: (String) -> Unit,
     onStartSport: (CmfSport) -> Unit,
@@ -811,9 +816,8 @@ private fun WorkoutPlanCalendarContent(
     val dayEvents = remember(eventsByDate, selectedDate) {
         eventsByDate[selectedDate.toString()].orEmpty().sortedBy { it.startTime }
     }
-    val monthHeader = remember(visibleMonth, selectedDate, layout, locale) {
-        val ym = if (layout == CalendarLayout.WEEK) YearMonth.from(selectedDate) else visibleMonth
-        ym.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
+    val monthHeader = remember(visibleMonth, locale) {
+        visibleMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
             .replaceFirstChar { it.uppercase(locale) }
     }
 
@@ -822,52 +826,34 @@ private fun WorkoutPlanCalendarContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Google Calendar-style header + Week/Month switcher
+        // Month calendar header
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onShiftPeriod(-1) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onShiftMonth(-1) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Outlined.ChevronLeft, null, tint = CmfOnSurface)
                     }
                     Text(monthHeader, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = CmfOnSurface)
-                    IconButton(onClick = { onShiftPeriod(1) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onShiftMonth(1) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Outlined.ChevronRight, null, tint = CmfOnSurface)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = stringResource(R.string.common_today),
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = CmfPrimary,
-                        modifier = Modifier
-                            .clip(CmfPillShape)
-                            .background(CmfPrimaryContainer.copy(alpha = 0.12f))
-                            .clickable(onClick = onJumpToday)
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                    val weekLbl = stringResource(R.string.coach_calendar_week)
-                    val monthLbl = stringResource(R.string.coach_calendar_month)
-                    Text(
-                        text = if (layout == CalendarLayout.WEEK) monthLbl else weekLbl,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        color = CmfOnSurface,
-                        modifier = Modifier
-                            .clip(CmfPillShape)
-                            .background(CmfSurfaceContainer)
-                            .clickable {
-                                onLayoutChange(if (layout == CalendarLayout.WEEK) CalendarLayout.MONTH else CalendarLayout.WEEK)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.common_today),
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = CmfPrimary,
+                    modifier = Modifier
+                        .clip(CmfPillShape)
+                        .background(CmfPrimaryContainer.copy(alpha = 0.12f))
+                        .clickable(onClick = onJumpToday)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
         }
 
-        // Visual Week Strip or Month Grid with colored event dots
+        // Visual Month Grid with colored event dots
         item {
             Column(
                 modifier = Modifier.fillMaxWidth().cmfCard().padding(12.dp),
@@ -888,44 +874,25 @@ private fun WorkoutPlanCalendarContent(
                     }
                 }
 
-                if (layout == CalendarLayout.WEEK) {
-                    val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        (0..6).forEach { i ->
-                            val d = weekStart.plusDays(i.toLong())
-                            CalendarDayCell(
-                                date = d,
-                                isToday = d == today,
-                                isSelected = d == selectedDate,
-                                inCurrentMonth = true,
-                                events = eventsByDate[d.toString()].orEmpty(),
-                                evaluations = evaluations,
-                                onClick = { onSelectDate(d) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                } else {
-                    val firstOfMonth = visibleMonth.atDay(1)
-                    val gridStart = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        (0..5).forEach { weekIdx ->
-                            val weekFirst = gridStart.plusWeeks(weekIdx.toLong())
-                            if (weekIdx < 5 || YearMonth.from(weekFirst) == visibleMonth || YearMonth.from(weekFirst.plusDays(6)) == visibleMonth) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    (0..6).forEach { dow ->
-                                        val d = weekFirst.plusDays(dow.toLong())
-                                        CalendarDayCell(
-                                            date = d,
-                                            isToday = d == today,
-                                            isSelected = d == selectedDate,
-                                            inCurrentMonth = YearMonth.from(d) == visibleMonth,
-                                            events = eventsByDate[d.toString()].orEmpty(),
-                                            evaluations = evaluations,
-                                            onClick = { onSelectDate(d) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
+                val firstOfMonth = visibleMonth.atDay(1)
+                val gridStart = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    (0..5).forEach { weekIdx ->
+                        val weekFirst = gridStart.plusWeeks(weekIdx.toLong())
+                        if (weekIdx < 5 || YearMonth.from(weekFirst) == visibleMonth || YearMonth.from(weekFirst.plusDays(6)) == visibleMonth) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                (0..6).forEach { dow ->
+                                    val d = weekFirst.plusDays(dow.toLong())
+                                    CalendarDayCell(
+                                        date = d,
+                                        isToday = d == today,
+                                        isSelected = d == selectedDate,
+                                        inCurrentMonth = YearMonth.from(d) == visibleMonth,
+                                        events = eventsByDate[d.toString()].orEmpty(),
+                                        evaluations = evaluations,
+                                        onClick = { onSelectDate(d) },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -1465,6 +1432,7 @@ private fun DialogField(
     }
 }
 
+@Composable
 private fun categoryColor(category: CalendarCategory): Color = when (category) {
     CalendarCategory.CARDIO -> CmfPrimaryContainer
     CalendarCategory.STRENGTH -> CmfSecondary

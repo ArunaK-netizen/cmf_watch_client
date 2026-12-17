@@ -129,6 +129,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 persistSnapshot()
                 com.cmfwatch.companion.backup.GoogleDriveBackupManager.getInstance(app)
                     .scheduleAutoBackup(minIntervalMs = 10 * 60 * 1000L)
+                com.cmfwatch.companion.health.HealthConnectSyncManager.getInstance(app)
+                    .scheduleAutoSync()
             }
         }
     }
@@ -322,13 +324,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val all = withContext(Dispatchers.Default) { store.getSleepSessions() }
-        // Today dashboard metrics only report sleep whose wake-up ended today; older nights stay in sleepSessionsAll.
+        // Today dashboard metrics sum all sleep (night sleep + naps) whose wake-up ended today;
+        // latestSleepSession holds the primary session, while older nights stay in sleepSessionsAll.
         val todaySleep = SleepAnalytics.sessionForWakeDate(all, today, zone)
+        val todaySleepMinutes = SleepAnalytics.totalSleepMinutesForWakeDate(all, today, zone)
         _uiState.update {
             it.copy(
                 sleepSessionsAll = all,
                 latestSleepSession = todaySleep,
-                lastSleepMinutes = todaySleep?.totalSleepMinutes
+                lastSleepMinutes = todaySleepMinutes
             )
         }
         persistSnapshot()

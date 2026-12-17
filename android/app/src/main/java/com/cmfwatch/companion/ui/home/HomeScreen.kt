@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.home
 
 import androidx.compose.foundation.Canvas
+import com.cmfwatch.companion.features.AppTimeFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -581,6 +582,10 @@ private fun ConcentricActivityRings(
     stand: Float,
     modifier: Modifier = Modifier
 ) {
+    val track = CmfSurfaceContainer
+    val moveColor = CmfPrimaryContainer
+    val exerciseColor = CmfTertiaryContainer
+    val standColor = CmfSecondaryContainer
     Canvas(modifier = modifier) {
         val stroke = 11.dp.toPx()
         val gap = 10.dp.toPx()
@@ -589,7 +594,6 @@ private fun ConcentricActivityRings(
         val outer = size.minDimension / 2f - stroke / 2f - 6.dp.toPx()
         val mid = outer - stroke - gap
         val inner = mid - stroke - gap
-        val track = CmfSurfaceContainer
 
         fun ring(radius: Float, progress: Float, color: Color) {
             val topLeft = Offset(cx - radius, cy - radius)
@@ -616,9 +620,9 @@ private fun ConcentricActivityRings(
             }
         }
 
-        ring(outer, move, CmfPrimaryContainer)
-        ring(mid, exercise, CmfTertiaryContainer)
-        ring(inner, stand, CmfSecondaryContainer)
+        ring(outer, move, moveColor)
+        ring(mid, exercise, exerciseColor)
+        ring(inner, stand, standColor)
     }
 }
 
@@ -1127,11 +1131,13 @@ private fun LatestWorkoutSection(
             }
         }
 
+        val context = LocalContext.current
+        val is24h = AppTimeFormat.is24Hour(context)
         val zone = remember { ZoneId.systemDefault() }
         val today = LocalDate.now(zone)
         val title = workout?.type?.ifBlank { "Workout" } ?: stringResource(R.string.home_no_workout_yet)
         val timeLabel = workout?.startTime?.atZone(zone)?.let { z ->
-            val timeStr = z.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
+            val timeStr = AppTimeFormat.formatHm(is24h, z.toInstant(), zone)
                 .uppercase(Locale.getDefault())
             when (z.toLocalDate()) {
                 today -> timeStr
@@ -1282,7 +1288,7 @@ private fun RouteThumb() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFFF3F3F6))
+                .background(CmfSurfaceLow)
         )
         Icon(
             imageVector = Icons.Outlined.DirectionsRun,

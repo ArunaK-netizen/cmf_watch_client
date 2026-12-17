@@ -106,6 +106,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // Optional Google Sign-In & Drive appDataFolder authorization for cloud backup
     implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Android Health Connect sync (steps, HR, SpO2, sleep & naps, workouts)
+    implementation("androidx.health.connect:connect-client:1.1.0-beta01")
     // Play services pulls in an old androidx.fragment; registerForActivityResult needs >= 1.3.
     implementation("androidx.fragment:fragment-ktx:1.8.2")
 

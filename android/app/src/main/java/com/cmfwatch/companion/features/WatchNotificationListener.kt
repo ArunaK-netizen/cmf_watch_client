@@ -28,8 +28,14 @@ class WatchNotificationListener : NotificationListenerService() {
     private val sent = LinkedHashMap<String, Int>()
 
     override fun onListenerConnected() {
+        isListenerConnected = true
         WatchFeatureController.getInstance(applicationContext).start()
         MediaBridge.start(applicationContext)
+        MediaBridge.pushCurrent(applicationContext)
+    }
+
+    override fun onListenerDisconnected() {
+        isListenerConnected = false
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -292,6 +298,17 @@ class WatchNotificationListener : NotificationListenerService() {
             }.onFailure { e ->
                 Log.w(TAG, "Quick reply dispatch failed: ${e.message}")
             }.getOrDefault(false)
+        }
+
+        @Volatile
+        var isListenerConnected: Boolean = false
+            private set
+
+        fun ensureBound(context: Context) {
+            if (isListenerConnected || !isAccessGranted(context)) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching { requestRebind(component(context)) }
+            }
         }
 
         fun isAccessGranted(context: Context): Boolean =

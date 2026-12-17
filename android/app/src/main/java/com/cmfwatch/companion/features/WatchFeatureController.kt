@@ -129,14 +129,19 @@ class WatchFeatureController private constructor(context: Context) {
         }
     }
 
-    fun sendMusicInfo(payload: ByteArray) {
-        scope.launch { send(WatchCommands.MUSIC_INFO, payload, "music") }
+    fun sendMusicInfo(payload: ByteArray, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ok = send(WatchCommands.MUSIC_INFO, payload, "music")
+            onResult(ok)
+        }
     }
 
     /** Re-sends everything the user set from this phone. Called after each sign-in. */
     private suspend fun applyAll() {
         val s = store.settings.value
-        if (s.syncTimeFormat) send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(DateFormat.is24HourFormat(app)), "time format")
+        if (s.syncTimeFormat || s.timeFormatMode != TimeFormatMode.SYSTEM) {
+            send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(s.resolveIs24Hour(app)), "time format")
+        }
         s.metricUnits?.let { pushUnits(it) }
         s.continuousHeartRate?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.HEART_RATE, it), "hr") }
         s.allDaySpo2?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.SPO2, it), "spo2") }
@@ -353,8 +358,13 @@ class WatchFeatureController private constructor(context: Context) {
 
     fun setSyncTimeFormat(on: Boolean, onResult: (Boolean) -> Unit = {}) {
         store.updateSettings { it.copy(syncTimeFormat = on) }
-        if (on) launchSend(onResult) { send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(DateFormat.is24HourFormat(app)), "time format") }
+        if (on) launchSend(onResult) { send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(store.settings.value.resolveIs24Hour(app)), "time format") }
         else onResult(true)
+    }
+
+    fun setTimeFormatMode(mode: TimeFormatMode, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(timeFormatMode = mode, syncTimeFormat = true) }
+        launchSend(onResult) { send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(store.settings.value.resolveIs24Hour(app)), "time format") }
     }
 
     fun setSyncGoals(on: Boolean, onResult: (Boolean) -> Unit = {}) {

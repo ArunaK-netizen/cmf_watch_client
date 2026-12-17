@@ -4,6 +4,10 @@ import com.cmfwatch.companion.ble.CryptoEngine
 import com.cmfwatch.companion.ble.ProtocolFramer
 import com.cmfwatch.companion.ble.TelemetryDecoders
 import com.cmfwatch.companion.ble.WatchCommands
+import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.TimeFormatMode
+import java.time.Instant
+import java.time.ZoneOffset
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -44,6 +48,21 @@ class WatchCommandsTest {
         assertEquals("Song", String(p.copyOfRange(3, 7)))
         assertEquals(0, p[7].toInt())
         assertEquals("Band", String(p.copyOfRange(67, 71)))
+    }
+
+    @Test
+    fun musicButtonCodesNormalizeLittleAndBigEndian() {
+        assertEquals(WatchCommands.MusicButton.PLAY, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0101))
+        assertEquals(WatchCommands.MusicButton.PAUSE, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0001))
+        assertEquals(WatchCommands.MusicButton.PAUSE, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0100))
+        assertEquals(WatchCommands.MusicButton.PREVIOUS, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0002))
+        assertEquals(WatchCommands.MusicButton.PREVIOUS, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0200))
+        assertEquals(WatchCommands.MusicButton.NEXT, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0102))
+        assertEquals(WatchCommands.MusicButton.NEXT, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0201))
+        assertEquals(WatchCommands.MusicButton.VOLUME_DOWN, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0003))
+        assertEquals(WatchCommands.MusicButton.VOLUME_DOWN, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0300))
+        assertEquals(WatchCommands.MusicButton.VOLUME_UP, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0103))
+        assertEquals(WatchCommands.MusicButton.VOLUME_UP, com.cmfwatch.companion.features.MediaBridge.normalizeButtonCode(0x0301))
     }
 
     @Test
@@ -89,6 +108,13 @@ class WatchCommandsTest {
         assertEquals("01", hex(WatchCommands.timeFormat(is24Hour = false)))
         assertEquals("0100", hex(WatchCommands.units(metric = true)))
         assertEquals("0101", hex(WatchCommands.units(metric = false)))
+        assertEquals(TimeFormatMode.SYSTEM, TimeFormatMode.fromCode(0))
+        assertEquals(TimeFormatMode.HOUR_24, TimeFormatMode.fromCode(1))
+        assertEquals(TimeFormatMode.HOUR_12, TimeFormatMode.fromCode(2))
+        assertEquals(TimeFormatMode.SYSTEM, TimeFormatMode.fromCode(99))
+        val evening = Instant.parse("2026-12-17T21:05:00Z")
+        assertEquals("21:05", AppTimeFormat.formatHm(is24Hour = true, instant = evening, zone = ZoneOffset.UTC))
+        assertEquals("9:05 PM", AppTimeFormat.formatHm(is24Hour = false, instant = evening, zone = ZoneOffset.UTC))
     }
 
     @Test

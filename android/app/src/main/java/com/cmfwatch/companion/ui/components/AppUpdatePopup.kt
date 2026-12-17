@@ -148,6 +148,8 @@ fun AppUpdatePopup(
                     }
                 }
             ) {
+                val scrollTrackColor = CmfOutlineVariant.copy(alpha = 0.45f)
+                val scrollThumbColor = CmfPrimaryContainer.copy(alpha = 0.85f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -168,13 +170,13 @@ fun AppUpdatePopup(
                                 val thumbTop = trackPad + (trackHeight - thumbHeight) * fraction
                                 val x = size.width - barWidth - 5.dp.toPx()
                                 drawRoundRect(
-                                    color = CmfOutlineVariant.copy(alpha = 0.45f),
+                                    color = scrollTrackColor,
                                     topLeft = Offset(x, trackPad),
                                     size = Size(barWidth, trackHeight),
                                     cornerRadius = CornerRadius(barWidth, barWidth)
                                 )
                                 drawRoundRect(
-                                    color = CmfPrimaryContainer.copy(alpha = 0.85f),
+                                    color = scrollThumbColor,
                                     topLeft = Offset(x, thumbTop),
                                     size = Size(barWidth, thumbHeight),
                                     cornerRadius = CornerRadius(barWidth, barWidth)
@@ -419,6 +421,7 @@ private fun MarkdownBlocks(blocks: List<ReleaseMarkdown.Block>) {
     }
 }
 
+@Composable
 private fun buildMarkdownAnnotatedString(spans: List<ReleaseMarkdown.Span>): AnnotatedString =
     buildAnnotatedString {
         spans.forEach { span ->

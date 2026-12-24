@@ -62,4 +62,37 @@ class StepAggregationTest {
         )
         assertEquals(3, StepAggregation.summarizeStandHours(raw, ist))
     }
+
+    @Test
+    fun ignoresMidnightCarryoverFromYesterdayBeforeDailyReset() {
+        // 2026-12-21 IST ends at 5,200 steps / 630 kcal; 00:02 IST on 2026-12-22 carries that
+        // pre-reset snapshot before resetting to 0 at 00:05 IST, then accumulates 353 kcal today.
+        val raw = listOf(
+            StepInterval(Instant.parse("2026-12-21T18:20:00Z"), 5200, 3700f, 630f, standHours = 10),
+            StepInterval(Instant.parse("2026-12-21T18:32:00Z"), 5200, 3700f, 630f, standHours = 10), // 00:02 IST Dec 22
+            StepInterval(Instant.parse("2026-12-21T18:35:00Z"), 0, 0f, 0f, standHours = 0),        // 00:05 IST reset
+            StepInterval(Instant.parse("2026-12-22T02:30:00Z"), 3100, 2200f, 353f, standHours = 3)  // 08:00 IST
+        )
+        val dec22Deltas = StepAggregation.toDeltas(raw, ist)
+            .filter { it.timestamp.atZone(ist).toLocalDate().toString() == "2026-12-22" }
+        assertEquals(3100, dec22Deltas.sumOf { it.steps })
+        assertEquals(353f, dec22Deltas.sumOf { it.caloriesKcal.toDouble() }.toFloat(), 0.01f)
+        val dec22Raw = raw.filter { it.timestamp.atZone(ist).toLocalDate().toString() == "2026-12-22" }
+        assertEquals(3, StepAggregation.summarizeStandHours(dec22Raw, ist))
+    }
+
+    @Test
+    fun ignoresTransientZeroAndMinorStepDipGlitchesWithoutDoubleCountingCalories() {
+        val raw = listOf(
+            StepInterval(Instant.parse("2026-12-22T01:30:00Z"), 2400, 1700f, 315f),
+            StepInterval(Instant.parse("2026-12-22T01:35:00Z"), 0, 0f, 0f),         // transient zero glitch
+            StepInterval(Instant.parse("2026-12-22T01:40:00Z"), 2450, 1740f, 320f),
+            StepInterval(Instant.parse("2026-12-22T01:45:00Z"), 2420, 1740f, 320f), // minor step dip
+            StepInterval(Instant.parse("2026-12-22T02:30:00Z"), 3100, 2200f, 353f)
+        )
+        val totals = StepAggregation.summarizeDay(raw, ist)
+        assertEquals(3100, totals.steps)
+        assertEquals(2200f, totals.distanceMeters, 0.01f)
+        assertEquals(353f, totals.caloriesKcal, 0.01f)
+    }
 }

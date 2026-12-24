@@ -71,7 +71,12 @@ class CmfBleService : Service() {
                     }
             }
             scope.launch {
-                ble.batteryState.collect {
+                ble.batteryState.collect { bat ->
+                    com.cmfwatch.companion.features.BatteryAlertManager.onBatteryUpdate(
+                        applicationContext,
+                        bat,
+                        ble.connectedDeviceName.value
+                    )
                     com.cmfwatch.companion.widgets.CmfWidgetsUpdater.scheduleRefresh(applicationContext)
                 }
             }

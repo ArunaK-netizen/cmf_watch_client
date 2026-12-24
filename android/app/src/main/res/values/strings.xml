@@ -662,4 +662,160 @@
     <string name="hc_included_heading">DATA WRITTEN (ON-DEVICE ONLY)</string>
     <string name="hc_included_body">• Daily steps &amp; total calories burned\n• Heart rate samples &amp; resting windows\n• Blood oxygen (SpO₂) spot &amp; all-day readings\n• Night sleep &amp; daytime naps with Deep / Light / REM / Awake stages\n• Workouts with exercise type, calories, and GPS distance (for distance sports)</string>
     <string name="faces_source_photo">Photo dial</string>
+
+    <!-- Personal Records & Streaks -->
+    <string name="pr_section_title">PERSONAL RECORDS &amp; STREAKS</string>
+    <string name="pr_days_fmt">%1$dd</string>
+    <string name="pr_current_streak">Current streak</string>
+    <string name="pr_best_streak">Best streak</string>
+    <string name="pr_total_sessions">Workouts</string>
+    <string name="pr_best_steps">Best step day</string>
+    <string name="pr_longest_distance">Longest distance</string>
+    <string name="pr_fastest_pace">Fastest pace</string>
+    <string name="pr_longest_session">Longest session</string>
+    <string name="pr_most_calories">Highest burn</string>
+    <string name="pr_best_sleep">Best rest day</string>
+
+    <!-- Watch Battery Alerts -->
+    <string name="battery_alert_title">Watch battery alerts</string>
+    <string name="battery_alert_picker_sub">Phone notifications when your watch runs low or finishes charging</string>
+    <string name="battery_alert_low_threshold_label">Low battery alert at</string>
+    <string name="battery_alert_full_toggle_title">Fully charged alert</string>
+    <string name="battery_alert_full_toggle_sub">Notify once the watch reaches 100% on the charger</string>
+    <string name="battery_alert_sub_both">Low at %1$d%% · Full at 100%%</string>
+    <string name="battery_alert_sub_low_only">Low at %1$d%%</string>
+    <string name="battery_alert_sub_full_only">Full at 100%%</string>
+    <string name="battery_alert_channel_name">Watch battery</string>
+    <string name="battery_alert_channel_desc">Alerts when watch battery is low or fully charged</string>
+    <string name="battery_alert_low_notif_title">%1$s battery low</string>
+    <string name="battery_alert_low_notif_body">Watch battery is down to %1$d%%. Put it on the charger soon.</string>
+    <string name="battery_alert_full_notif_title">%1$s fully charged</string>
+    <string name="battery_alert_full_notif_body">Watch battery reached 100%%. Ready to wear.</string>
+
+    <!-- Quick Settings Tiles -->
+    <string name="tile_sync_label">Sync Watch</string>
+    <string name="tile_syncing">Syncing…</string>
+    <string name="tile_not_paired">Not paired</string>
+    <string name="tile_connected_bat_fmt">Connected · %1$d%%</string>
+    <string name="tile_connected">Connected</string>
+    <string name="tile_connecting">Connecting…</string>
+    <string name="tile_tap_to_sync">Tap to sync</string>
+    <string name="tile_dnd_label">Watch DND</string>
+    <string name="tile_dnd_on">Silent on watch</string>
+    <string name="tile_dnd_off">Alerts active</string>
+    <string name="tile_watch_unreachable_saved">Saved; applies when watch reconnects</string>
+    <string name="tile_find_label">Find Watch</string>
+    <string name="tile_find_reconnecting">Reconnecting to watch…</string>
+    <string name="tile_find_sub_ready">Tap to ring</string>
+    <string name="tile_tap_to_reconnect">Disconnected · Tap to connect</string>
+
+    <!-- Heart Abnormality Detection v2 -->
+    <string name="heart_anomaly_awake_baseline_row">Awake baseline (30d quiet)</string>
+    <string name="heart_anomaly_sleep_baseline_row">Sleep baseline</string>
+    <string name="heart_anomaly_sens_pill_fmt">%1$s · Tune</string>
+    <string name="heart_anomaly_sens_title">Screening sensitivity</string>
+    <string name="heart_anomaly_sens_sub">Controls how strictly resting heart rate spikes and shifts are flagged</string>
+    <string name="heart_anomaly_sens_conservative">Conservative</string>
+    <string name="heart_anomaly_sens_balanced">Balanced</string>
+    <string name="heart_anomaly_sens_sensitive">Sensitive</string>
+    <string name="heart_anomaly_sens_conservative_desc">Fewer false positives · Requires 3+ sustained readings or strong shifts</string>
+    <string name="heart_anomaly_sens_balanced_desc">Recommended · Balances awake/sleep baselines and sustained spikes</string>
+    <string name="heart_anomaly_sens_sensitive_desc">Flags milder resting deviations earlier (+24 bpm / +10 bpm shift)</string>
+    <string name="heart_anomaly_conf_high">High confidence</string>
+    <string name="heart_anomaly_conf_moderate">Moderate</string>
+    <string name="heart_anomaly_dismiss">Dismiss</string>
+    <string name="heart_anomaly_dismissed_count">%1$d reviewed pattern(s) hidden</string>
+    <string name="heart_anomaly_restore_dismissed">Restore</string>
+
+    <!-- Workout GPX / TCX Export -->
+    <string name="export_workout_card_title">EXPORT &amp; SHARE</string>
+    <string name="export_workout_card_sub">Export GPS tracks and heart rate timelines for Strava, Komoot, or Runalyze</string>
+    <string name="export_btn_gpx">Export GPX</string>
+    <string name="export_btn_tcx">Export TCX</string>
+    <string name="export_btn_card">Share Card</string>
+    <string name="export_gpx_requires_gps_hint">GPX requires GPS coordinates; TCX exports heart rate and session data for indoor workouts too.</string>
+    <string name="export_gpx_no_gps">No GPS route points recorded for this workout</string>
+    <string name="export_failed">Could not export workout file</string>
+
+    <!-- Turn-by-Turn Navigation Forwarding -->
+    <string name="notif_nav_forwarding_title">Navigation turn alerts</string>
+    <string name="notif_nav_forwarding_sub">Forward Google Maps, OsmAnd &amp; Waze turn prompts at route milestones. On Android 15+, turn off Live updates in Maps notification settings if turns do not appear.</string>
+    <string name="notif_nav_needs_access">Grant Notification access above so Maps / OsmAnd turns can be forwarded</string>
+
+    <!-- Device Screen Sections -->
+    <string name="device_sec_watch">WATCH</string>
+    <string name="device_sec_preferences">PREFERENCES</string>
+    <string name="device_sec_integrations">INTEGRATIONS &amp; SUPPORT</string>
+    <string name="device_sec_connection">CONNECTION</string>
+
+    <!-- Weekly / Monthly Digest & Sleep Consistency -->
+    <string name="digest_card_title">Health Digest</string>
+    <string name="digest_sub_7d">Last 7 days vs previous 7 days</string>
+    <string name="digest_sub_30d">Last 30 days vs previous 30 days</string>
+    <string name="digest_period_7d">7d</string>
+    <string name="digest_period_30d">30d</string>
+    <string name="digest_avg_steps">Avg steps / day</string>
+    <string name="digest_avg_sleep">Avg sleep / day</string>
+    <string name="digest_resting_hr">Resting HR median</string>
+    <string name="digest_workouts_min">Workout time</string>
+    <string name="digest_sleep_consistency">Sleep Debt &amp; Consistency</string>
+    <string name="digest_sleep_debt_fmt">%1$s behind goal</string>
+    <string name="digest_sleep_surplus_fmt">%1$s ahead of goal</string>
+    <string name="digest_sleep_on_target">On sleep goal</string>
+    <string name="digest_reg_steady">Steady schedule</string>
+    <string name="digest_reg_variable">Variable bedtime</string>
+    <string name="digest_reg_irregular">Irregular bedtime</string>
+    <string name="digest_bedtime_sd_fmt">%1$s (±%2$dm)</string>
+    <string name="digest_bedtime_need_more">%1$d/3 nights for regularity</string>
+
+    <!-- Quick Help & Watch Compatibility Guide -->
+    <string name="help_title">Help &amp; Compatibility</string>
+    <string name="help_row_title">Help &amp; watch compatibility</string>
+    <string name="help_row_sub">Nothing X unpair guide, model quirks, 6-slot face limit &amp; permissions</string>
+    <string name="pairing_back_label">Pairing</string>
+    <string name="pairing_help_link">Switching from Nothing X? Compatibility &amp; permission guide  ›</string>
+    <string name="help_sec_nothing_x">SWITCHING FROM NOTHING X</string>
+    <string name="help_nothing_x_title">Unpairing Nothing X cleanly</string>
+    <string name="help_nothing_x_sub">Your watch only bonds to one companion app at a time</string>
+    <string name="help_nothing_x_step1">1. Open Nothing X and unpair/forget your watch (or uninstall/force-stop Nothing X so it cannot silently reconnect in the background).</string>
+    <string name="help_nothing_x_step2">2. Open phone Bluetooth settings and tap Forget / Unpair on the CMF Watch entry.</string>
+    <string name="help_nothing_x_step3">3. If sleep or notifications still fail to sync after switching, reset the watch in its system settings so old session keys are cleared.</string>
+    <string name="help_nothing_x_step4">4. Pair fresh inside CMF Watch Client via QR code or Nearby scan.</string>
+    <string name="help_open_bt_settings">Open Bluetooth settings</string>
+    <string name="help_sec_models">MODELS &amp; FIRMWARE QUIRKS</string>
+    <string name="help_models_title">Watch Pro / Pro 2 / 3 Pro notes</string>
+    <string name="help_models_sub">Hardware and protocol behavior across watch generations</string>
+    <string name="help_models_wp1">Watch Pro (1st gen / D395): Uses legacy stock .wfc dials on stock firmware; some Watch Pro 2 custom photo dials and widget layouts are unsupported.</string>
+    <string name="help_models_wp2">Watch Pro 2: Supports all BLE health sync, custom photo dials, and 97 widget styles. Temporarily use Nothing X only when installing official firmware updates.</string>
+    <string name="help_models_wp3">Watch 3 Pro: Compatible with core telemetry, notifications, and settings; newer proprietary watch-only opcodes may vary by firmware.</string>
+    <string name="help_models_workouts">Starting workouts from phone (BETA): Even Nothing X drops phone-to-watch workout triggers intermittently due to watch firmware behavior. Start directly on the watch if a trigger doesn\'t start.</string>
+    <string name="help_sec_faces">WATCH FACE SLOTS</string>
+    <string name="help_faces_title">6-slot watch face limit</string>
+    <string name="help_faces_sub">Firmware cap on side-loaded and photo dials</string>
+    <string name="help_faces_b1">Watch firmware stores at most 6 active watch faces at once.</string>
+    <string name="help_faces_b2">When all 6 slots are full, picking a new face or Photo Dial prompts you to choose an existing slot to replace.</string>
+    <string name="help_faces_b3">You can also remove unused faces anytime under Watch faces → On your watch without resetting your watch.</string>
+    <string name="help_sec_permissions">PERMISSIONS CHECKLIST</string>
+    <string name="help_perm_bt_title">Bluetooth / Nearby Devices</string>
+    <string name="help_perm_bt_sub">Required to scan, connect, and sync watch telemetry</string>
+    <string name="help_perm_notif_access_title">Notification access</string>
+    <string name="help_perm_notif_access_sub">Required to forward messages, calls, navigation alerts, and watch media controls</string>
+    <string name="help_perm_post_notif_title">App notifications</string>
+    <string name="help_perm_post_notif_sub">Shows persistent watch sync status, battery alerts, and SOS countdowns</string>
+    <string name="help_perm_battery_title">Unrestricted battery usage</string>
+    <string name="help_perm_battery_sub">Prevents Android from killing background watch sync and weather updates</string>
+    <string name="help_perm_sms_title">Send SMS (Emergency SOS)</string>
+    <string name="help_perm_sms_sub">Optional: required only if you enable auto-SMS in Emergency SOS. On Android 13+, allow restricted settings in App Info if greyed out.</string>
+    <string name="help_perm_granted">Granted</string>
+    <string name="help_perm_needed">Needed</string>
+    <string name="help_perm_optional">Optional</string>
+    <string name="help_sec_shortcuts">WIDGETS &amp; QUICK TILES</string>
+    <string name="help_shortcuts_title">Home screen &amp; Quick Settings</string>
+    <string name="help_shortcuts_sub">Faster control without opening the app</string>
+    <string name="help_shortcuts_b1">Quick Settings Tiles: Pull down your notification shade, tap Edit, and add Sync Watch, Watch DND, or Find Watch.</string>
+    <string name="help_shortcuts_b2">Home Widgets: Long-press your launcher to add Nothing OS Steps, Watch Battery, Heart Rate, Sleep, SpO2, or Start Workout widgets.</string>
+
+    <!-- GitHub Sponsors -->
+    <string name="device_sponsor_title">Buy me a coffee</string>
+    <string name="device_sponsor_sub">Support development via GitHub Sponsors</string>
 </resources>

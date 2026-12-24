@@ -1,7 +1,5 @@
 package com.cmfwatch.companion.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,12 +61,7 @@ fun GitHubStarPopup(
                         .clip(RoundedCornerShape(50))
                         .background(CmfPrimaryContainer)
                         .clickable {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(GitHubStarPromptStore.REPO_URL))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
+                            GitHubStarPromptStore.openExternalUrl(context, GitHubStarPromptStore.REPO_URL)
                             onStarNow()
                         }
                         .padding(vertical = 13.dp),

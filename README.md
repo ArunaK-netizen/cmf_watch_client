@@ -12,6 +12,7 @@
   <a href="https://github.com/ArunaK-netizen/cmf_watch_client/releases"><img alt="GitHub downloads" src="https://img.shields.io/github/downloads/ArunaK-netizen/cmf_watch_client/total?style=for-the-badge&logo=android&logoColor=white&label=Downloads" /></a>
   <a href="https://github.com/ArunaK-netizen/cmf_watch_client/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BBug%5D%3A%22"><img alt="Open bug reports" src="https://img.shields.io/github/issues-search/ArunaK-netizen/cmf_watch_client?query=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BBug%5D%3A%22&style=for-the-badge&logo=github&logoColor=white&label=Bugs" /></a>
   <a href="https://github.com/ArunaK-netizen/cmf_watch_client/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22"><img alt="Open feature requests" src="https://img.shields.io/github/issues-search/ArunaK-netizen/cmf_watch_client?query=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22%5BFeature%5D%3A%22&style=for-the-badge&logo=github&logoColor=white&label=Feature%20requests" /></a>
+  <a href="https://github.com/sponsors/ArunaK-netizen"><img alt="Buy me a coffee via GitHub Sponsors" src="https://img.shields.io/badge/Buy_me_a_coffee-GitHub_Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" /></a>
 </p>
 
 <p align="center">

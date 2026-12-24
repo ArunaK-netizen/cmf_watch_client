@@ -3,6 +3,7 @@ package com.cmfwatch.companion.features
 import android.content.Context
 import android.text.format.DateFormat
 import com.cmfwatch.companion.ble.WatchCommands
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalySensitivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +59,10 @@ data class WatchSettings(
     val weatherEnabled: Boolean = true,
     val doNotDisturb: Boolean? = null,
     val dndSchedule: DndSchedule = DndSchedule(),
-    val workoutDetection: Boolean? = null
+    val dndBypassContacts: List<WatchContact> = emptyList(),
+    val workoutDetection: Boolean? = null,
+    val heartAnomalySensitivity: HeartAnomalySensitivity = HeartAnomalySensitivity.BALANCED,
+    val dismissedHeartAnomalyKeys: Set<String> = emptySet()
 ) {
     /**
      * Effective DND flag to push to the watch for the given local time, or `null` when neither
@@ -136,6 +140,12 @@ data class WatchAlarm(val hour: Int, val minute: Int, val enabled: Boolean = tru
     fun toSpec() = WatchCommands.AlarmSpec(hour, minute, enabled, repeatDays)
 }
 
+data class BatteryAlertConfig(
+    val lowAlertEnabled: Boolean = true,
+    val lowThresholdPct: Int = 20,
+    val fullChargeAlertEnabled: Boolean = true
+)
+
 data class NotificationPrefs(
     val enabled: Boolean = true,
     val calls: Boolean = true,
@@ -143,7 +153,11 @@ data class NotificationPrefs(
     val mutedPackages: Set<String> = emptySet(),
     /** Package → last time (epoch ms) it posted a notification, for the per-app list. */
     val seenPackages: Map<String, Long> = emptyMap(),
-    val skipWhenPhoneInUse: Boolean = false
+    val skipWhenPhoneInUse: Boolean = false,
+    val skipSilent: Boolean = false,
+    val burstCooldownSec: Int = 0,
+    val mutedKeywords: Set<String> = emptySet(),
+    val navigationForwarding: Boolean = false
 )
 
 data class WatchContact(val name: String, val number: String)
@@ -294,6 +308,19 @@ class WatchSettingsStore private constructor(context: Context) {
 
     private val _notifications = MutableStateFlow(readNotificationPrefs())
     val notifications: StateFlow<NotificationPrefs> = _notifications.asStateFlow()
+
+    private val _batteryAlerts = MutableStateFlow(readBatteryAlertConfig())
+    val batteryAlerts: StateFlow<BatteryAlertConfig> = _batteryAlerts.asStateFlow()
+
+    fun updateBatteryAlerts(transform: (BatteryAlertConfig) -> BatteryAlertConfig) {
+        val updated = transform(_batteryAlerts.value)
+        _batteryAlerts.value = updated
+        val o = JSONObject()
+            .put("lowOn", updated.lowAlertEnabled)
+            .put("lowPct", updated.lowThresholdPct)
+            .put("fullOn", updated.fullChargeAlertEnabled)
+        prefs.edit().putString(KEY_BATTERY_ALERTS, o.toString()).apply()
+    }
 
     private val _weatherLocation = MutableStateFlow(readWeatherLocation())
     val weatherLocation: StateFlow<WeatherLocation?> = _weatherLocation.asStateFlow()
@@ -479,7 +506,7 @@ class WatchSettingsStore private constructor(context: Context) {
     fun importFromJson(o: JSONObject, onlyIfMissing: Boolean = false) {
         val edit = prefs.edit()
         val keys = listOf(
-            KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_CONTACTS, KEY_SPORTS,
+            KEY_SETTINGS, KEY_ALARMS, KEY_NOTIFICATIONS, KEY_BATTERY_ALERTS, KEY_CONTACTS, KEY_SPORTS,
             KEY_WEATHER_LOC, KEY_WEATHER_STATUS, KEY_WORLD_CLOCK, KEY_WOMENS_HEALTH, KEY_TASK_REMINDERS,
             KEY_QUICK_REPLIES, KEY_WATCH_WIDGETS
         )
@@ -496,6 +523,7 @@ class WatchSettingsStore private constructor(context: Context) {
         _settings.value = readSettings()
         _alarms.value = readAlarms()
         _notifications.value = readNotificationPrefs()
+        _batteryAlerts.value = readBatteryAlertConfig()
         _contacts.value = readContacts()
         _sports.value = readSports()
         _weatherLocation.value = readWeatherLocation()
@@ -543,7 +571,18 @@ class WatchSettingsStore private constructor(context: Context) {
                     endMinute = j.optInt("em", 0).coerceIn(0, 59)
                 )
             } ?: DndSchedule(),
-            workoutDetection = bool("sportDetect")
+            dndBypassContacts = o.optJSONArray("dndBypass")?.let { a ->
+                (0 until a.length()).mapNotNull { idx ->
+                    val j = a.optJSONObject(idx) ?: return@mapNotNull null
+                    val num = j.optString("p")
+                    if (num.isBlank()) null else WatchContact(j.optString("n"), num)
+                }
+            } ?: emptyList(),
+            workoutDetection = bool("sportDetect"),
+            heartAnomalySensitivity = HeartAnomalySensitivity.fromCode(o.optInt("hrAnomSens", HeartAnomalySensitivity.BALANCED.code)),
+            dismissedHeartAnomalyKeys = o.optJSONArray("hrAnomDismissed")?.let { a ->
+                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet()
+            } ?: emptySet()
         )
     }
 
@@ -579,7 +618,21 @@ class WatchSettingsStore private constructor(context: Context) {
                     .put("em", s.dndSchedule.endMinute)
             )
         }
+        if (s.dndBypassContacts.isNotEmpty()) {
+            o.put(
+                "dndBypass",
+                JSONArray().apply {
+                    s.dndBypassContacts.forEach { c ->
+                        put(JSONObject().put("n", c.name).put("p", c.number))
+                    }
+                }
+            )
+        }
         s.workoutDetection?.let { o.put("sportDetect", it) }
+        o.put("hrAnomSens", s.heartAnomalySensitivity.code)
+        if (s.dismissedHeartAnomalyKeys.isNotEmpty()) {
+            o.put("hrAnomDismissed", JSONArray(s.dismissedHeartAnomalyKeys.toList()))
+        }
         return o
     }
 
@@ -595,12 +648,19 @@ class WatchSettingsStore private constructor(context: Context) {
         val o = prefs.getString(KEY_NOTIFICATIONS, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return NotificationPrefs()
         val muted = o.optJSONArray("muted")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
         val seen = o.optJSONObject("seen")?.let { j -> j.keys().asSequence().associateWith { j.optLong(it) } } ?: emptyMap()
+        val keywords = o.optJSONArray("mutedKw")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).trim().takeIf(String::isNotEmpty) }.toSet()
+        } ?: emptySet()
         return NotificationPrefs(
             enabled = o.optBoolean("on", true),
             calls = o.optBoolean("calls", true),
             mutedPackages = muted,
             seenPackages = seen,
-            skipWhenPhoneInUse = o.optBoolean("skipInUse", false)
+            skipWhenPhoneInUse = o.optBoolean("skipInUse", false),
+            skipSilent = o.optBoolean("skipSilent", false),
+            burstCooldownSec = o.optInt("cooldownSec", 0).coerceIn(0, 600),
+            mutedKeywords = keywords,
+            navigationForwarding = o.optBoolean("navFwd", false)
         )
     }
 
@@ -610,6 +670,20 @@ class WatchSettingsStore private constructor(context: Context) {
         .put("muted", JSONArray(p.mutedPackages.toList()))
         .put("seen", JSONObject().apply { p.seenPackages.forEach { (k, v) -> put(k, v) } })
         .put("skipInUse", p.skipWhenPhoneInUse)
+        .put("skipSilent", p.skipSilent)
+        .put("cooldownSec", p.burstCooldownSec)
+        .put("mutedKw", JSONArray(p.mutedKeywords.toList()))
+        .put("navFwd", p.navigationForwarding)
+
+    private fun readBatteryAlertConfig(): BatteryAlertConfig {
+        val o = prefs.getString(KEY_BATTERY_ALERTS, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: return BatteryAlertConfig()
+        return BatteryAlertConfig(
+            lowAlertEnabled = o.optBoolean("lowOn", true),
+            lowThresholdPct = o.optInt("lowPct", 20).coerceIn(5, 40),
+            fullChargeAlertEnabled = o.optBoolean("fullOn", true)
+        )
+    }
 
     private fun readWeatherLocation(): WeatherLocation? {
         val o = prefs.getString(KEY_WEATHER_LOC, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
@@ -743,6 +817,7 @@ class WatchSettingsStore private constructor(context: Context) {
         private const val KEY_SETTINGS = "settings"
         private const val KEY_ALARMS = "alarms"
         private const val KEY_NOTIFICATIONS = "notifications"
+        private const val KEY_BATTERY_ALERTS = "battery_alerts"
         private const val KEY_CONTACTS = "contacts"
         private const val KEY_SPORTS = "sports"
         private const val KEY_WEATHER_LOC = "weather_loc"

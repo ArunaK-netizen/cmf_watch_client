@@ -662,4 +662,160 @@
     <string name="hc_included_heading">DONNÉES ÉCRITES (LOCALES)</string>
     <string name="hc_included_body">• Pas quotidiens &amp; calories totales brûlées\n• Mesures de fréquence cardiaque\n• Oxygène sanguin (SpO₂)\n• Sommeil &amp; siestes avec phases Profond / Léger / REM / Éveil\n• Séances avec sport, calories et distance (pour les sports à distance)</string>
     <string name="faces_source_photo">Cadran photo</string>
+
+    <!-- Personal Records & Streaks -->
+    <string name="pr_section_title">RECORDS PERSONNELS ET SÉRIES</string>
+    <string name="pr_days_fmt">%1$d j</string>
+    <string name="pr_current_streak">Série actuelle</string>
+    <string name="pr_best_streak">Meilleure série</string>
+    <string name="pr_total_sessions">Séances</string>
+    <string name="pr_best_steps">Meilleur jour (pas)</string>
+    <string name="pr_longest_distance">Plus longue distance</string>
+    <string name="pr_fastest_pace">Allure la plus rapide</string>
+    <string name="pr_longest_session">Séance la plus longue</string>
+    <string name="pr_most_calories">Plus grande dépense</string>
+    <string name="pr_best_sleep">Meilleur repos</string>
+
+    <!-- Watch Battery Alerts -->
+    <string name="battery_alert_title">Alertes batterie montre</string>
+    <string name="battery_alert_picker_sub">Notifications sur le téléphone quand la montre est faible ou chargée</string>
+    <string name="battery_alert_low_threshold_label">Alerte batterie faible à</string>
+    <string name="battery_alert_full_toggle_title">Alerte charge complète</string>
+    <string name="battery_alert_full_toggle_sub" formatted="false">Prévenir lorsque la montre atteint 100 % sur le chargeur</string>
+    <string name="battery_alert_sub_both">Faible à %1$d %% · Pleine à 100 %%</string>
+    <string name="battery_alert_sub_low_only">Faible à %1$d %%</string>
+    <string name="battery_alert_sub_full_only">Pleine à 100 %%</string>
+    <string name="battery_alert_channel_name">Batterie de la montre</string>
+    <string name="battery_alert_channel_desc">Alertes lorsque la batterie est faible ou chargée</string>
+    <string name="battery_alert_low_notif_title">Batterie faible (%1$s)</string>
+    <string name="battery_alert_low_notif_body">La batterie de la montre est à %1$d %%. Pensez à la recharger.</string>
+    <string name="battery_alert_full_notif_title">%1$s chargée</string>
+    <string name="battery_alert_full_notif_body">La batterie a atteint 100 %%. Prête à être portée.</string>
+
+    <!-- Quick Settings Tiles -->
+    <string name="tile_sync_label">Synchro montre</string>
+    <string name="tile_syncing">Synchronisation…</string>
+    <string name="tile_not_paired">Non associée</string>
+    <string name="tile_connected_bat_fmt">Connectée · %1$d %%</string>
+    <string name="tile_connected">Connectée</string>
+    <string name="tile_connecting">Connexion…</string>
+    <string name="tile_tap_to_sync">Touchez pour synchro</string>
+    <string name="tile_dnd_label">NPD montre</string>
+    <string name="tile_dnd_on">Silencieux actif</string>
+    <string name="tile_dnd_off">Alertes actives</string>
+    <string name="tile_watch_unreachable_saved">Enregistré ; appliqué à la reconnexion</string>
+    <string name="tile_find_label">Trouver montre</string>
+    <string name="tile_find_reconnecting">Reconnexion à la montre…</string>
+    <string name="tile_find_sub_ready">Touchez pour faire sonner</string>
+    <string name="tile_tap_to_reconnect">Déconnectée · Reconnecter</string>
+
+    <!-- Heart Abnormality Detection v2 -->
+    <string name="heart_anomaly_awake_baseline_row">Base éveillé (30j calme)</string>
+    <string name="heart_anomaly_sleep_baseline_row">Base pendant le sommeil</string>
+    <string name="heart_anomaly_sens_pill_fmt">%1$s · Régler</string>
+    <string name="heart_anomaly_sens_title">Sensibilité d\'analyse</string>
+    <string name="heart_anomaly_sens_sub">Contrôle la rigueur de détection des pics et dérives au repos</string>
+    <string name="heart_anomaly_sens_conservative">Prudent</string>
+    <string name="heart_anomaly_sens_balanced">Équilibré</string>
+    <string name="heart_anomaly_sens_sensitive">Sensible</string>
+    <string name="heart_anomaly_sens_conservative_desc">Moins de faux positifs · Exige 3+ mesures soutenues</string>
+    <string name="heart_anomaly_sens_balanced_desc">Recommandé · Sépare les bases veille/sommeil</string>
+    <string name="heart_anomaly_sens_sensitive_desc">Signale les écarts plus légers (+24 bpm / +10 bpm)</string>
+    <string name="heart_anomaly_conf_high">Confiance élevée</string>
+    <string name="heart_anomaly_conf_moderate">Modérée</string>
+    <string name="heart_anomaly_dismiss">Ignorer</string>
+    <string name="heart_anomaly_dismissed_count">%1$d élément(s) masqué(s)</string>
+    <string name="heart_anomaly_restore_dismissed">Restaurer</string>
+
+    <!-- Workout GPX / TCX Export -->
+    <string name="export_workout_card_title">EXPORTER ET PARTAGER</string>
+    <string name="export_workout_card_sub">Exportez le tracé GPS et la fréquence cardiaque pour Strava, Komoot ou Runalyze</string>
+    <string name="export_btn_gpx">Exporter GPX</string>
+    <string name="export_btn_tcx">Exporter TCX</string>
+    <string name="export_btn_card">Carte image</string>
+    <string name="export_gpx_requires_gps_hint">Le format GPX exige un tracé GPS ; le TCX fonctionne aussi pour les séances en intérieur.</string>
+    <string name="export_gpx_no_gps">Aucun point GPS enregistré pour cette séance</string>
+    <string name="export_failed">Impossible d\'exporter le fichier</string>
+
+    <!-- Turn-by-Turn Navigation Forwarding -->
+    <string name="notif_nav_forwarding_title">Alertes de navigation</string>
+    <string name="notif_nav_forwarding_sub">Transférer les virages Google Maps, OsmAnd et Waze aux étapes clés. Sur Android 15+, désactivez Mises à jour en direct dans les notifications Maps si nécessaire.</string>
+    <string name="notif_nav_needs_access">Accordez l\'accès aux notifications ci-dessus pour transférer Maps / OsmAnd</string>
+
+    <!-- Device Screen Sections -->
+    <string name="device_sec_watch">MONTRE</string>
+    <string name="device_sec_preferences">PRÉFÉRENCES</string>
+    <string name="device_sec_integrations">INTÉGRATIONS ET AIDE</string>
+    <string name="device_sec_connection">CONNEXION</string>
+
+    <!-- Weekly / Monthly Digest & Sleep Consistency -->
+    <string name="digest_card_title">Bilan santé</string>
+    <string name="digest_sub_7d">7 derniers jours vs 7 jours précédents</string>
+    <string name="digest_sub_30d">30 derniers jours vs 30 jours précédents</string>
+    <string name="digest_period_7d">7 j</string>
+    <string name="digest_period_30d">30 j</string>
+    <string name="digest_avg_steps">Moy. pas / jour</string>
+    <string name="digest_avg_sleep">Moy. sommeil / j</string>
+    <string name="digest_resting_hr">Médiane FC repos</string>
+    <string name="digest_workouts_min">Temps d\'effort</string>
+    <string name="digest_sleep_consistency">Dette &amp; régularité du sommeil</string>
+    <string name="digest_sleep_debt_fmt">%1$s sous l\'objectif</string>
+    <string name="digest_sleep_surplus_fmt">%1$s au-dessus</string>
+    <string name="digest_sleep_on_target">Objectif atteint</string>
+    <string name="digest_reg_steady">Horaires réguliers</string>
+    <string name="digest_reg_variable">Coucher variable</string>
+    <string name="digest_reg_irregular">Coucher irrégulier</string>
+    <string name="digest_bedtime_sd_fmt">%1$s (±%2$d min)</string>
+    <string name="digest_bedtime_need_more">%1$d/3 nuits pour la régularité</string>
+
+    <!-- Quick Help & Watch Compatibility Guide -->
+    <string name="help_title">Aide et compatibilité</string>
+    <string name="help_row_title">Aide et compatibilité montre</string>
+    <string name="help_row_sub">Dissocier Nothing X, modèles, limite 6 cadrans et autorisations</string>
+    <string name="pairing_back_label">Association</string>
+    <string name="pairing_help_link">Vous passez de Nothing X ? Guide d\'association et compatibilité  ›</string>
+    <string name="help_sec_nothing_x">PASSER DE NOTHING X</string>
+    <string name="help_nothing_x_title">Dissocier Nothing X proprement</string>
+    <string name="help_nothing_x_sub">La montre ne peut être liée qu\'à une seule application à la fois</string>
+    <string name="help_nothing_x_step1">1. Ouvrez Nothing X et dissociez la montre (ou forcez l\'arrêt / désinstallez Nothing X pour éviter une reconnexion silencieuse).</string>
+    <string name="help_nothing_x_step2">2. Dans les paramètres Bluetooth du téléphone, touchez Oublier sur la CMF Watch.</string>
+    <string name="help_nothing_x_step3">3. Si le sommeil ou les notifications ne se synchronisent toujours pas, réinitialisez la montre pour effacer les anciennes clés.</string>
+    <string name="help_nothing_x_step4">4. Associez à nouveau dans CMF Watch Client par QR code ou recherche à proximité.</string>
+    <string name="help_open_bt_settings">Ouvrir les paramètres Bluetooth</string>
+    <string name="help_sec_models">MODÈLES ET FIRMWARE</string>
+    <string name="help_models_title">Notes Watch Pro / Pro 2 / 3 Pro</string>
+    <string name="help_models_sub">Comportement matériel selon la génération</string>
+    <string name="help_models_wp1">Watch Pro (1re gén. / D395) : utilise les cadrans .wfc sur firmware stock ; certains cadrans photo ou widgets Watch Pro 2 ne sont pas pris en charge.</string>
+    <string name="help_models_wp2">Watch Pro 2 : prend en charge toute la synchro santé BLE, les cadrans photo et les 97 styles de widgets. Utilisez Nothing X uniquement pour les mises à jour firmware officielles.</string>
+    <string name="help_models_wp3">Watch 3 Pro : compatible avec le suivi principal, les notifications et les réglages ; certains opcodes récents varient selon le firmware.</string>
+    <string name="help_models_workouts">Lancer un entraînement depuis le téléphone (BÊTA) : même Nothing X échoue parfois à cause du firmware. Lancez la séance directement sur la montre si besoin.</string>
+    <string name="help_sec_faces">EMPLACEMENTS DE CADRANS</string>
+    <string name="help_faces_title">Limite de 6 cadrans sur la montre</string>
+    <string name="help_faces_sub">Plafond firmware pour les cadrans installés</string>
+    <string name="help_faces_b1">Le firmware mémorise au maximum 6 cadrans actifs.</string>
+    <string name="help_faces_b2">Si les 6 emplacements sont pleins, l\'application vous propose de remplacer un cadran existant.</string>
+    <string name="help_faces_b3">Vous pouvez en supprimer à tout moment dans Cadrans → Sur votre montre sans réinitialiser.</string>
+    <string name="help_sec_permissions">VÉRIFICATION DES AUTORISATIONS</string>
+    <string name="help_perm_bt_title">Bluetooth / Appareils à proximité</string>
+    <string name="help_perm_bt_sub">Indispensable pour détecter, connecter et synchroniser la montre</string>
+    <string name="help_perm_notif_access_title">Accès aux notifications</string>
+    <string name="help_perm_notif_access_sub">Nécessaire pour transférer messages, appels, navigation et contrôles média</string>
+    <string name="help_perm_post_notif_title">Notifications de l\'application</string>
+    <string name="help_perm_post_notif_sub">Affiche le statut de connexion, les alertes batterie et le compte à rebours SOS</string>
+    <string name="help_perm_battery_title">Batterie sans restriction</string>
+    <string name="help_perm_battery_sub">Évite qu\'Android interrompe la synchronisation en arrière-plan</string>
+    <string name="help_perm_sms_title">Envoi de SMS (SOS d\'urgence)</string>
+    <string name="help_perm_sms_sub">Optionnel : requis uniquement pour les SMS SOS automatiques (autorisez les paramètres restreints dans Infos appli sous Android 13+).</string>
+    <string name="help_perm_granted">Accordée</string>
+    <string name="help_perm_needed">Requise</string>
+    <string name="help_perm_optional">Optionnelle</string>
+    <string name="help_sec_shortcuts">WIDGETS ET TUILES RAPIDES</string>
+    <string name="help_shortcuts_title">Écran d\'accueil et Réglages rapides</string>
+    <string name="help_shortcuts_sub">Accès rapide sans ouvrir l\'application</string>
+    <string name="help_shortcuts_b1">Tuiles rapides : ouvrez le volet de réglages rapides, touchez Modifier et ajoutez Synchro montre, NPD montre ou Trouver montre.</string>
+    <string name="help_shortcuts_b2">Widgets d\'accueil : appui long sur l\'écran d\'accueil pour ajouter les widgets Pas, Batterie, FC, Sommeil, SpO₂ ou Séance.</string>
+
+    <!-- GitHub Sponsors -->
+    <string name="device_sponsor_title">Offrir un café</string>
+    <string name="device_sponsor_sub">Soutenir le développement via GitHub Sponsors</string>
 </resources>

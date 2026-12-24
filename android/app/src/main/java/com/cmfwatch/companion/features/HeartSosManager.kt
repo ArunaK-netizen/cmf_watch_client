@@ -94,7 +94,9 @@ object HeartSosManager {
             workouts = telemetry.getSavedWorkouts(),
             sleepSessions = telemetry.getSleepSessions(),
             highThresholdBpm = settings.heartAlerts?.highBpm,
-            lowThresholdBpm = settings.heartAlerts?.lowBpm
+            lowThresholdBpm = settings.heartAlerts?.lowBpm,
+            sensitivity = settings.heartAnomalySensitivity,
+            dismissedEventKeys = settings.dismissedHeartAnomalyKeys
         )
         val triggerEvent = EmergencySosPolicy.findTriggerableEvent(report, cfg, Instant.now()) ?: return
         startCountdown(appCtx, triggerEvent, isTest = false)

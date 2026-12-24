@@ -1,5 +1,6 @@
 package com.cmfwatch.companion.ui.pairing
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -62,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -138,6 +141,17 @@ fun WatchPairingScreen(
     var showNearby by rememberSaveable { mutableStateOf(false) }
     var attemptStarted by rememberSaveable { mutableStateOf(false) }
     var lastTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var showHelpGuide by rememberSaveable { mutableStateOf(false) }
+
+    if (showHelpGuide) {
+        BackHandler { showHelpGuide = false }
+        com.cmfwatch.companion.ui.device.WatchHelpScreen(
+            backLabel = stringResource(R.string.pairing_back_label),
+            onBack = { showHelpGuide = false },
+            modifier = modifier
+        )
+        return
+    }
 
     val connecting = state.connectionState.isConnecting()
     // Success is shown once a pairing attempt made on this screen ends authenticated.
@@ -175,7 +189,12 @@ fun WatchPairingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
         ) {
-            item { Header(onClose = onClose.takeIf { step != Step.CONNECTING && step != Step.SUCCESS }) }
+            item {
+                Header(
+                    onHelp = { showHelpGuide = true },
+                    onClose = onClose.takeIf { step != Step.CONNECTING && step != Step.SUCCESS }
+                )
+            }
             item { Hero(step) }
             item {
                 AnimatedContent(
@@ -226,7 +245,21 @@ fun WatchPairingScreen(
                     }
                 }
             }
-            item { Spacer(Modifier.height(32.dp)) }
+            item { Spacer(Modifier.height(18.dp)) }
+            item {
+                Text(
+                    text = stringResource(R.string.pairing_help_link),
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    color = CmfOrange,
+                    modifier = Modifier
+                        .clip(PillShape)
+                        .clickable { showHelpGuide = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 }
@@ -236,7 +269,7 @@ fun WatchPairingScreen(
 // ----------------------------------------------------------------------------------------
 
 @Composable
-private fun Header(onClose: (() -> Unit)?) {
+private fun Header(onHelp: () -> Unit, onClose: (() -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -249,12 +282,13 @@ private fun Header(onClose: (() -> Unit)?) {
             color = TextOnSurface,
             modifier = Modifier.weight(1f)
         )
+        IconButton(onClick = onHelp) {
+            Icon(Icons.Outlined.HelpOutline, contentDescription = stringResource(R.string.help_title), tint = TextOnSurface)
+        }
         if (onClose != null) {
             IconButton(onClick = onClose) {
                 Icon(Icons.Default.Close, contentDescription = "Not now", tint = TextOnSurface)
             }
-        } else {
-            Spacer(Modifier.size(48.dp))
         }
     }
 }

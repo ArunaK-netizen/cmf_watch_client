@@ -1,6 +1,8 @@
 package com.cmfwatch.companion.features
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.app.Person
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
@@ -12,8 +14,15 @@ import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.core.app.NotificationManagerCompat
+import com.cmfwatch.companion.ble.BleDiagnosticsLog
 import com.cmfwatch.companion.ble.WatchCommands
+import java.time.LocalTime
 
 /**
  * Forwards phone notifications (and incoming calls) to the watch.
@@ -26,6 +35,9 @@ class WatchNotificationListener : NotificationListenerService() {
 
     /** key → content hash of what was last sent, so updates that change nothing aren't resent. */
     private val sent = LinkedHashMap<String, Int>()
+    /** (package + title) → epoch ms of last forwarded non-call notification for burst cooldown. */
+    private val lastForwardedAtMs = LinkedHashMap<String, Long>()
+    private var navGateState = NavGateState()
 
     override fun onListenerConnected() {
         isListenerConnected = true
@@ -50,9 +62,21 @@ class WatchNotificationListener : NotificationListenerService() {
 
         val n = sbn.notification ?: return
         val isCall = n.category == Notification.CATEGORY_CALL
+        val isNavCandidate = !isCall &&
+            prefs.navigationForwarding &&
+            NavigationAlertForwarder.isSupportedPackage(sbn.packageName) &&
+            (n.flags and Notification.FLAG_GROUP_SUMMARY == 0)
+
+        if (isNavCandidate && handleNavigationNotification(context, sbn, n, prefs)) {
+            return
+        }
+
         if (isCall) {
             val audioMode = getSystemService(AudioManager::class.java)?.mode ?: AudioManager.MODE_NORMAL
-            if (!prefs.calls || !isIncomingCall(n, audioMode)) return
+            if (!prefs.calls || !isIncomingCall(n, audioMode)) {
+                WatchFeatureController.getInstance(context).endDndBypassCall(sbn.key)
+                return
+            }
         } else {
             if (!sbn.isClearable) return
             if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
@@ -66,22 +90,69 @@ class WatchNotificationListener : NotificationListenerService() {
         }
 
         store.markSeen(sbn.packageName)
-        if (sbn.packageName in prefs.mutedPackages) return
-        if (!isCall && prefs.skipWhenPhoneInUse && phoneInUse()) return
 
         val content = extract(n) ?: return
+        val rawCallText = content.second
         val title = content.first.ifBlank { appLabel(sbn.packageName) }
         val body = if (isCall) "Incoming call" else content.second
         if (title.isBlank() && body.isBlank()) return
 
-        val hash = (title + "\u0000" + body).hashCode()
+        val nowMs = System.currentTimeMillis()
+        val throttleKey = "${sbn.packageName}\u0000$title"
+        val isSilent = isSilentOrLowImportance(sbn, n)
+        if (!NotificationFilterPolicy.shouldForward(
+                prefs = prefs,
+                packageName = sbn.packageName,
+                title = title,
+                body = body,
+                isCall = isCall,
+                isSilentOrLowImportance = isSilent,
+                phoneInUse = phoneInUse(),
+                lastForwardedMs = lastForwardedAtMs[throttleKey],
+                nowMs = nowMs
+            )
+        ) {
+            return
+        }
+
+        val controller = WatchFeatureController.getInstance(context)
+        val dndActive = isCall && controller.isWatchDndActive()
+        val hash = (title + "\u0000" + body + "\u0000" + rawCallText).hashCode()
         if (sent[sbn.key] == hash) return
         // A call notification is re-posted every second or so while ringing; send it once.
-        if (isCall && sent.containsKey(sbn.key)) return
-        sent[sbn.key] = hash
-        while (sent.size > 200) sent.remove(sent.keys.first())
+        // During DND, allow an updated post with the resolved caller name/number if the earlier post didn't bypass.
+        if (isCall && sent.containsKey(sbn.key) && !dndActive) return
 
         val timestampSec = sbn.postTime / 1000L
+        val icon = WatchCommands.iconFor(sbn.packageName, isCall, defaultSmsPackage(context))
+
+        if (dndActive) {
+            val bypassContacts = store.settings.value.dndBypassContacts
+            val callerHints = extractCallerHints(n, rawCallText)
+            val matched = NotificationFilterPolicy.matchesDndBypassContact(title, rawCallText, callerHints, bypassContacts)
+            if (matched) {
+                sent[sbn.key] = hash
+                while (sent.size > 200) sent.remove(sent.keys.first())
+                BleDiagnosticsLog.recordInfo("DND bypass call -> $title")
+                controller.forwardDndBypassCall(sbn.key, icon, timestampSec, title, body)
+            } else {
+                // Record hash so exact duplicate re-posts don't spam diagnostics, while updated caller posts re-evaluate.
+                sent[sbn.key] = hash
+                while (sent.size > 200) sent.remove(sent.keys.first())
+                BleDiagnosticsLog.recordInfo(
+                    "DND call skipped (${sbn.packageName}): hints=${callerHints.size} exceptions=${bypassContacts.size}"
+                )
+            }
+            return
+        }
+
+        sent[sbn.key] = hash
+        while (sent.size > 200) sent.remove(sent.keys.first())
+        if (!isCall) {
+            lastForwardedAtMs[throttleKey] = nowMs
+            while (lastForwardedAtMs.size > 150) lastForwardedAtMs.remove(lastForwardedAtMs.keys.first())
+        }
+
         val replyAction = findReplyAction(n)
         if (replyAction != null) {
             recordPendingReply(
@@ -95,10 +166,37 @@ class WatchNotificationListener : NotificationListenerService() {
             )
         }
 
-        val icon = WatchCommands.iconFor(sbn.packageName, isCall, defaultSmsPackage(context))
-        WatchFeatureController.getInstance(context)
-            .sendNotification(icon, timestampSec, title, body, replyable = replyAction != null)
+        controller.sendNotification(icon, timestampSec, title, body, replyable = replyAction != null)
     }
+
+    private fun extractCallerHints(n: Notification, rawCallText: String): List<String> {
+        val e = n.extras ?: return listOfNotNull(rawCallText.takeIf { it.isNotBlank() }, n.tickerText?.toString())
+        val hints = mutableListOf<String>()
+        if (rawCallText.isNotBlank()) hints.add(rawCallText)
+        e.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.let(hints::add)
+        e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.let(hints::add)
+        e.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.let(hints::add)
+        e.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.let(hints::add)
+        e.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.let(hints::add)
+        n.tickerText?.toString()?.let(hints::add)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            e.getParcelableCompat<Person>("android.callPerson")?.let { person ->
+                person.name?.toString()?.let(hints::add)
+                person.uri?.let(hints::add)
+            }
+            e.getParcelableArrayCompat(Notification.EXTRA_PEOPLE_LIST)?.forEach { p ->
+                val person = p as? Person ?: return@forEach
+                person.name?.toString()?.let(hints::add)
+                person.uri?.let(hints::add)
+            }
+        }
+        return hints
+    }
+
+    @Suppress("DEPRECATION")
+    private inline fun <reified T : android.os.Parcelable> Bundle.getParcelableCompat(key: String): T? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) getParcelable(key, T::class.java)
+        else getParcelable(key)
 
     private fun findReplyAction(n: Notification): Pair<Notification.Action, RemoteInput>? {
         val candidates = buildList {
@@ -117,6 +215,146 @@ class WatchNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         // Forget it so the same conversation can notify again after being cleared.
         sent.remove(sbn.key)
+        WatchFeatureController.getInstance(applicationContext).endDndBypassCall(sbn.key)
+        if (NavigationAlertForwarder.isSupportedPackage(sbn.packageName)) {
+            val flags = sbn.notification?.flags ?: 0
+            val cat = sbn.notification?.category
+            if ((flags and Notification.FLAG_ONGOING_EVENT != 0) || cat == Notification.CATEGORY_NAVIGATION) {
+                navGateState = NavGateState()
+            }
+        }
+    }
+
+    private fun handleNavigationNotification(
+        context: Context,
+        sbn: StatusBarNotification,
+        n: Notification,
+        prefs: NotificationPrefs
+    ): Boolean {
+        val e = n.extras
+        val template = e?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        val isProgressTemplate = template.contains("ProgressStyle", ignoreCase = true)
+        val isNavCategory = n.category == Notification.CATEGORY_NAVIGATION ||
+            n.category == Notification.CATEGORY_TRANSPORT ||
+            sbn.isOngoing ||
+            (n.flags and Notification.FLAG_ONGOING_EVENT != 0) ||
+            !sbn.isClearable ||
+            isProgressTemplate
+        if (!isNavCategory) return false
+
+        val pageExtras = Notification.WearableExtender(n).pages.firstOrNull()?.extras
+        val carExtras = e?.getBundle("android.car.EXTENSIONS")
+        val shortCritical = e?.getCharSequence("android.shortCriticalText")?.toString()
+        val rawTitle = listOf(
+            e?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            e?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
+            pageExtras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            carExtras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+        val rawBig = e?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val rawLines = e?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" · ") { it.toString() }
+        val rawText = listOf(
+            rawBig,
+            e?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            rawLines,
+            shortCritical,
+            pageExtras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+            pageExtras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            carExtras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            n.tickerText?.toString()
+        ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+        val rawSub = listOf(
+            e?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            e?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString(),
+            e?.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString(),
+            shortCritical?.takeIf { it != rawText },
+            pageExtras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        ).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+
+        val rvLines = if (rawTitle.isBlank() || rawText.isBlank()) {
+            extractRemoteViewsTexts(context, sbn.packageName, n)
+        } else {
+            emptyList()
+        }
+
+        val step = NavigationAlertForwarder.parseNotification(
+            packageName = sbn.packageName,
+            title = rawTitle,
+            text = rawText,
+            subText = rawSub,
+            isNavigationCategory = n.category == Notification.CATEGORY_NAVIGATION || isProgressTemplate,
+            remoteViewLines = rvLines
+        )
+        if (step == null) {
+            BleDiagnosticsLog.recordInfo(
+                "Nav skip (${sbn.packageName}): empty/ignored; cat=${n.category} tpl=${template.substringAfterLast('.')} rv=${rvLines.size}"
+            )
+            return false
+        }
+
+        val nowMs = System.currentTimeMillis()
+        // Active navigation stays active even while the screen is on (car mount / handlebars / live check).
+        if (!NotificationFilterPolicy.shouldForward(
+                prefs = prefs.copy(burstCooldownSec = 0),
+                packageName = sbn.packageName,
+                title = step.title,
+                body = step.body,
+                isCall = false,
+                isSilentOrLowImportance = false,
+                phoneInUse = false,
+                lastForwardedMs = null,
+                nowMs = nowMs
+            )
+        ) {
+            BleDiagnosticsLog.recordInfo("Nav skip (${sbn.packageName}): muted app or muted keyword")
+            return true
+        }
+
+        val decision = NavigationAlertForwarder.evaluateMilestoneGate(step, navGateState, nowMs)
+        if (!decision.shouldForward) return true
+        navGateState = decision.nextState
+
+        BleDiagnosticsLog.recordInfo("Nav prompt -> ${sbn.packageName} (${step.distanceMeters ?: -1}m)")
+        WatchFeatureController.getInstance(context).sendNotification(
+            icon = WatchCommands.Icon.GENERIC,
+            epochSeconds = sbn.postTime / 1000L,
+            title = step.title,
+            body = step.body,
+            replyable = false
+        )
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractRemoteViewsTexts(context: Context, pkg: String, n: Notification): List<String> {
+        val views = listOfNotNull(n.bigContentView, n.contentView, n.headsUpContentView)
+        if (views.isEmpty()) return emptyList()
+        val remoteCtx = runCatching {
+            context.createPackageContext(pkg, Context.CONTEXT_IGNORE_SECURITY)
+        }.getOrNull() ?: return emptyList()
+        val collected = LinkedHashSet<String>()
+        for (rv in views) {
+            runCatching {
+                val root = FrameLayout(remoteCtx)
+                val inflated = rv.apply(remoteCtx, root)
+                collectVisibleTextViews(inflated, collected)
+            }
+        }
+        return collected.toList()
+    }
+
+    private fun collectVisibleTextViews(view: View, out: MutableSet<String>) {
+        if (view.visibility != View.VISIBLE) return
+        if (view is TextView && view !is Button) {
+            val txt = view.text?.toString()?.trim().orEmpty()
+            if (txt.isNotEmpty()) out.add(txt)
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                collectVisibleTextViews(view.getChildAt(i), out)
+            }
+        }
     }
 
     /** (title, body) taken from the richest fields the notification offers. */
@@ -157,6 +395,19 @@ class WatchNotificationListener : NotificationListenerService() {
         val pm = packageManager
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
     }.getOrDefault("")
+
+    private fun isSilentOrLowImportance(sbn: StatusBarNotification, n: Notification): Boolean {
+        val ranking = Ranking()
+        val hasRanking = currentRanking?.getRanking(sbn.key, ranking) == true
+        if (hasRanking) {
+            if (ranking.importance <= NotificationManager.IMPORTANCE_LOW) return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ranking.channel?.importance?.let { it <= NotificationManager.IMPORTANCE_LOW } == true) {
+                return true
+            }
+        }
+        @Suppress("DEPRECATION")
+        return n.priority < Notification.PRIORITY_DEFAULT
+    }
 
     /** Screen on and unlocked: the user is looking at the phone already. */
     private fun phoneInUse(): Boolean {

@@ -27,11 +27,14 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BluetoothDisabled
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.LocalCafe
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -41,6 +44,8 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +70,7 @@ import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.DeviceConnectionState
 import com.cmfwatch.companion.domain.models.isConnecting
 import com.cmfwatch.companion.domain.models.isReady
+import com.cmfwatch.companion.features.GitHubStarPromptStore
 import com.cmfwatch.companion.features.TimeFormatMode
 import com.cmfwatch.companion.features.WatchFeatureController
 import com.cmfwatch.companion.features.WatchSettingsStore
@@ -74,7 +80,11 @@ import com.cmfwatch.companion.storage.AppThemeManager
 import com.cmfwatch.companion.storage.AppThemeMode
 import com.cmfwatch.companion.ui.components.CmfAppHeader
 import com.cmfwatch.companion.ui.components.CmfConfirmPopup
+import com.cmfwatch.companion.ui.components.CmfDialogActions
 import com.cmfwatch.companion.ui.components.CmfOptionPickerPopup
+import com.cmfwatch.companion.ui.components.CmfPillShape
+import com.cmfwatch.companion.ui.components.CmfPopupDialog
+import com.cmfwatch.companion.ui.components.CmfSectionLabel
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.widgets.CmfWidgetsUpdater
 import com.cmfwatch.companion.ui.components.isCmfConnected
@@ -156,6 +166,7 @@ fun DeviceScreen(
     onOpenAiCoachSettings: () -> Unit = {},
     onOpenHealthConnect: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    onOpenHelpGuide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -164,10 +175,13 @@ fun DeviceScreen(
     var showLanguagePicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showTimeFormatPicker by remember { mutableStateOf(false) }
+    var showBatteryAlertPopup by remember { mutableStateOf(false) }
     var findingWatch by remember { mutableStateOf(false) }
     val currentLanguage = remember(context) { AppLocaleManager.currentLanguage(context) }
     val currentThemeMode by AppThemeManager.mode.collectAsState()
-    val watchSettings by WatchSettingsStore.getInstance(context).settings.collectAsState()
+    val settingsStore = remember { WatchSettingsStore.getInstance(context) }
+    val watchSettings by settingsStore.settings.collectAsState()
+    val batteryAlerts by settingsStore.batteryAlerts.collectAsState()
 
     val status = summary.connectionStatus(context)
     val ready = summary.connectionState.isReady()
@@ -332,78 +346,86 @@ fun DeviceScreen(
                 }
             }
 
+            // Watch customization & battery alerts
             item {
-                SettingRow(
-                    icon = Icons.Outlined.Tune,
-                    title = stringResource(R.string.device_watch_settings),
-                    subtitle = stringResource(R.string.device_watch_settings_sub),
-                    onClick = onOpenWatchSettings
-                )
+                val batSub = when {
+                    batteryAlerts.lowAlertEnabled && batteryAlerts.fullChargeAlertEnabled ->
+                        stringResource(R.string.battery_alert_sub_both, batteryAlerts.lowThresholdPct)
+                    batteryAlerts.lowAlertEnabled ->
+                        stringResource(R.string.battery_alert_sub_low_only, batteryAlerts.lowThresholdPct)
+                    batteryAlerts.fullChargeAlertEnabled ->
+                        stringResource(R.string.battery_alert_sub_full_only)
+                    else -> stringResource(R.string.common_off)
+                }
+                GroupedSettingsCard(title = stringResource(R.string.device_sec_watch)) {
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.Tune,
+                        title = stringResource(R.string.device_watch_settings),
+                        subtitle = stringResource(R.string.device_watch_settings_sub),
+                        onClick = onOpenWatchSettings
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.Palette,
+                        title = stringResource(R.string.device_watch_faces),
+                        subtitle = stringResource(R.string.device_watch_faces_sub),
+                        onClick = onOpenWatchFaces
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.BatteryChargingFull,
+                        title = stringResource(R.string.battery_alert_title),
+                        subtitle = batSub,
+                        onClick = { showBatteryAlertPopup = true }
+                    )
+                }
             }
 
-            item {
-                SettingRow(
-                    icon = Icons.Outlined.Palette,
-                    title = stringResource(R.string.device_watch_faces),
-                    subtitle = stringResource(R.string.device_watch_faces_sub),
-                    onClick = onOpenWatchFaces
-                )
-            }
-
+            // App & display preferences
             item {
                 val langLabel = when (currentLanguage) {
                     AppLanguage.SYSTEM -> stringResource(R.string.lang_system)
                     AppLanguage.ENGLISH -> stringResource(R.string.lang_english)
                     AppLanguage.FRENCH -> stringResource(R.string.lang_french)
                 }
-                SettingRow(
-                    icon = Icons.Outlined.Language,
-                    title = stringResource(R.string.lang_title),
-                    subtitle = langLabel,
-                    onClick = { showLanguagePicker = true }
-                )
-            }
-
-            item {
                 val themeLabel = when (currentThemeMode) {
                     AppThemeMode.SYSTEM -> stringResource(R.string.theme_system)
                     AppThemeMode.LIGHT -> stringResource(R.string.theme_light)
                     AppThemeMode.DARK -> stringResource(R.string.theme_dark)
                 }
-                SettingRow(
-                    icon = Icons.Outlined.DarkMode,
-                    title = stringResource(R.string.theme_title),
-                    subtitle = themeLabel,
-                    onClick = { showThemePicker = true }
-                )
-            }
-
-            item {
                 val timeFmtLabel = when (watchSettings.timeFormatMode) {
                     TimeFormatMode.SYSTEM -> stringResource(R.string.time_format_system)
                     TimeFormatMode.HOUR_24 -> stringResource(R.string.time_format_24)
                     TimeFormatMode.HOUR_12 -> stringResource(R.string.time_format_12)
                 }
-                SettingRow(
-                    icon = Icons.Outlined.Schedule,
-                    title = stringResource(R.string.time_format_title),
-                    subtitle = timeFmtLabel,
-                    onClick = { showTimeFormatPicker = true }
-                )
+                GroupedSettingsCard(title = stringResource(R.string.device_sec_preferences)) {
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.Language,
+                        title = stringResource(R.string.lang_title),
+                        subtitle = langLabel,
+                        onClick = { showLanguagePicker = true }
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.DarkMode,
+                        title = stringResource(R.string.theme_title),
+                        subtitle = themeLabel,
+                        onClick = { showThemePicker = true }
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.Schedule,
+                        title = stringResource(R.string.time_format_title),
+                        subtitle = timeFmtLabel,
+                        onClick = { showTimeFormatPicker = true }
+                    )
+                }
             }
 
+            // Integrations, troubleshooting & updates
             item {
                 val aiStore = remember { com.cmfwatch.companion.coach.AiCoachStore.getInstance(context) }
                 val aiConfig by aiStore.config.collectAsState()
-                SettingRow(
-                    icon = Icons.Outlined.AutoAwesome,
-                    title = stringResource(R.string.coach_settings_title),
-                    subtitle = com.cmfwatch.companion.ui.settings.providerName(context, aiConfig.provider),
-                    onClick = onOpenAiCoachSettings
-                )
-            }
-
-            item {
                 val hcManager = remember { com.cmfwatch.companion.health.HealthConnectSyncManager.getInstance(context) }
                 val hcState by hcManager.state.collectAsState()
                 LaunchedEffect(Unit) { hcManager.refreshStatus() }
@@ -414,42 +436,66 @@ fun DeviceScreen(
                         stringResource(R.string.hc_row_connected, hcState.lastRecordCount)
                     else -> stringResource(R.string.hc_row_setup)
                 }
-                SettingRow(
-                    icon = Icons.Outlined.HealthAndSafety,
-                    title = stringResource(R.string.hc_title),
-                    subtitle = hcSub,
-                    onClick = onOpenHealthConnect
-                )
-            }
-
-            item {
-                SettingRow(
-                    icon = Icons.Outlined.BugReport,
-                    title = stringResource(R.string.diag_title),
-                    subtitle = stringResource(R.string.diag_row_sub),
-                    onClick = onOpenDiagnostics
-                )
-            }
-
-            item {
-                SettingRow(
-                    icon = Icons.Outlined.SystemUpdate,
-                    title = stringResource(R.string.device_check_updates),
-                    subtitle = if (currentVersionLabel.isNotBlank()) stringResource(R.string.device_updates_installed_sub, currentVersionLabel) else stringResource(R.string.device_updates_sub),
-                    onClick = onCheckUpdates
-                )
+                GroupedSettingsCard(title = stringResource(R.string.device_sec_integrations)) {
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.HealthAndSafety,
+                        title = stringResource(R.string.hc_title),
+                        subtitle = hcSub,
+                        onClick = onOpenHealthConnect
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.AutoAwesome,
+                        title = stringResource(R.string.coach_settings_title),
+                        subtitle = com.cmfwatch.companion.ui.settings.providerName(context, aiConfig.provider),
+                        onClick = onOpenAiCoachSettings
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.BugReport,
+                        title = stringResource(R.string.diag_title),
+                        subtitle = stringResource(R.string.diag_row_sub),
+                        onClick = onOpenDiagnostics
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.HelpOutline,
+                        title = stringResource(R.string.help_row_title),
+                        subtitle = stringResource(R.string.help_row_sub),
+                        onClick = onOpenHelpGuide
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.SystemUpdate,
+                        title = stringResource(R.string.device_check_updates),
+                        subtitle = if (currentVersionLabel.isNotBlank()) stringResource(R.string.device_updates_installed_sub, currentVersionLabel) else stringResource(R.string.device_updates_sub),
+                        onClick = onCheckUpdates
+                    )
+                    GroupDivider()
+                    GroupedSettingRow(
+                        icon = Icons.Outlined.LocalCafe,
+                        title = stringResource(R.string.device_sponsor_title),
+                        subtitle = stringResource(R.string.device_sponsor_sub),
+                        onClick = {
+                            if (!GitHubStarPromptStore.openExternalUrl(context, GitHubStarPromptStore.SPONSORS_URL)) {
+                                Toast.makeText(context, GitHubStarPromptStore.SPONSORS_URL, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
             }
 
             // Connection management
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().cmfCard()
-                ) {
-                    if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
-                        PlainRow(stringResource(R.string.device_disconnect), stringResource(R.string.device_disconnect_sub), CmfOnSurface, onDisconnectDevice)
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.4f)))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CmfSectionLabel(stringResource(R.string.device_sec_connection))
+                    Column(modifier = Modifier.fillMaxWidth().cmfCard()) {
+                        if (ready || summary.connectionState.isConnecting() || summary.isReconnecting) {
+                            PlainRow(stringResource(R.string.device_disconnect), stringResource(R.string.device_disconnect_sub), CmfOnSurface, onDisconnectDevice)
+                            GroupDivider()
+                        }
+                        PlainRow(stringResource(R.string.device_unpair), stringResource(R.string.device_unpair_sub), CmfError) { showUnpairDialog = true }
                     }
-                    PlainRow(stringResource(R.string.device_unpair), stringResource(R.string.device_unpair_sub), CmfError) { showUnpairDialog = true }
                 }
             }
         }
@@ -528,6 +574,90 @@ fun DeviceScreen(
             },
             onDismiss = { showTimeFormatPicker = false }
         )
+    }
+
+    if (showBatteryAlertPopup) {
+        CmfPopupDialog(
+            title = stringResource(R.string.battery_alert_title),
+            subtitle = stringResource(R.string.battery_alert_picker_sub),
+            icon = Icons.Outlined.BatteryChargingFull,
+            onDismissRequest = { showBatteryAlertPopup = false },
+            footer = {
+                CmfDialogActions(
+                    confirmText = stringResource(R.string.common_done),
+                    onConfirm = { showBatteryAlertPopup = false }
+                )
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.battery_alert_low_threshold_label),
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = CmfOnSurface
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0, 10, 15, 20, 25).forEach { pct ->
+                        val selected = if (pct == 0) !batteryAlerts.lowAlertEnabled
+                        else batteryAlerts.lowAlertEnabled && batteryAlerts.lowThresholdPct == pct
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CmfPillShape)
+                                .background(if (selected) CmfPrimaryContainer else CmfSurfaceLow)
+                                .clickable {
+                                    settingsStore.updateBatteryAlerts {
+                                        if (pct == 0) it.copy(lowAlertEnabled = false)
+                                        else it.copy(lowAlertEnabled = true, lowThresholdPct = pct)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (pct == 0) stringResource(R.string.common_off) else "$pct%",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = if (selected) Color.White else CmfOnSurface
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.battery_alert_full_toggle_title),
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = CmfOnSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.battery_alert_full_toggle_sub),
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp,
+                            color = CmfOnSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = batteryAlerts.fullChargeAlertEnabled,
+                        onCheckedChange = { on ->
+                            settingsStore.updateBatteryAlerts { it.copy(fullChargeAlertEnabled = on) }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = CmfPrimaryContainer
+                        )
+                    )
+                }
+            }
+        }
     }
 
     if (showWatchFaces) {
@@ -637,23 +767,49 @@ private fun ActionButtonContent(text: String, icon: ImageVector, primary: Boolea
 }
 
 @Composable
-private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun GroupedSettingsCard(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CmfSectionLabel(title)
+        Column(
+            modifier = Modifier.fillMaxWidth().cmfCard(),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .height(1.dp)
+            .background(CmfOutlineVariant.copy(alpha = 0.38f))
+    )
+}
+
+@Composable
+private fun GroupedSettingRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .cmfCard()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 15.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).background(CmfPrimaryContainer.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = CmfPrimary, modifier = Modifier.size(20.dp))
+        Box(Modifier.size(36.dp).clip(CircleShape).background(CmfPrimaryContainer.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = CmfPrimary, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = CmfOnSurface)
-            Text(subtitle, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+            Text(title, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+            Text(subtitle, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        Spacer(Modifier.width(8.dp))
+        Icon(Icons.Outlined.ChevronRight, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }
 

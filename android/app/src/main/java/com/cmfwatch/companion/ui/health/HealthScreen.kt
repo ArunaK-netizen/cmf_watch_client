@@ -58,10 +58,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.R
+import com.cmfwatch.companion.domain.algorithms.DigestPeriod
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyReport
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
+import com.cmfwatch.companion.domain.algorithms.PeriodDigestReport
 import com.cmfwatch.companion.domain.algorithms.SleepAnalytics
+import com.cmfwatch.companion.domain.algorithms.SleepRegularityBand
+import com.cmfwatch.companion.domain.algorithms.WeeklyDigestEngine
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
@@ -98,11 +102,13 @@ import com.cmfwatch.companion.ui.theme.CmfTertiary
 import com.cmfwatch.companion.ui.theme.CmfTertiaryContainer
 import com.cmfwatch.companion.ui.theme.HeadlineFontFamily
 import com.cmfwatch.companion.ui.theme.InterFontFamily
+import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val SoftCardShadow = Color(0x33111315)
@@ -139,6 +145,7 @@ fun HealthScreen(
 ) {
     val context = LocalContext.current
     var range by remember { mutableStateOf(VitalsRange.DAY) }
+    var digestPeriod by remember { mutableStateOf(DigestPeriod.WEEK) }
     val goalVersion by UserGoalStore.version.collectAsState()
     val goals = remember(context, summary, goalVersion) { UserGoalStore(context).getGoals() }
     var showGoalDialog by remember { mutableStateOf(false) }
@@ -193,6 +200,8 @@ fun HealthScreen(
         summary.sleepSessionsAll,
         summary.restingHeartRate,
         watchSettings.heartAlerts,
+        watchSettings.heartAnomalySensitivity,
+        watchSettings.dismissedHeartAnomalyKeys,
         zone
     ) {
         HeartAnomalyDetector.analyze(
@@ -203,6 +212,29 @@ fun HealthScreen(
             reportedRestingBpm = summary.restingHeartRate,
             highThresholdBpm = watchSettings.heartAlerts?.highBpm,
             lowThresholdBpm = watchSettings.heartAlerts?.lowBpm,
+            zone = zone,
+            sensitivity = watchSettings.heartAnomalySensitivity,
+            dismissedEventKeys = watchSettings.dismissedHeartAnomalyKeys
+        )
+    }
+    val digestReport = remember(
+        digestPeriod,
+        summary.stepIntervalsAll,
+        summary.sleepSessionsAll,
+        summary.hrSamplesAll,
+        summary.workoutsAll,
+        sleepGoal,
+        today,
+        zone
+    ) {
+        WeeklyDigestEngine.compute(
+            period = digestPeriod,
+            stepIntervals = summary.stepIntervalsAll,
+            sleepSessions = summary.sleepSessionsAll,
+            hrSamples = summary.hrSamplesAll,
+            workouts = summary.workoutsAll,
+            sleepGoalMinutes = sleepGoal,
+            today = today,
             zone = zone
         )
     }
@@ -351,6 +383,17 @@ fun HealthScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Spo2Card(modifier = Modifier.weight(1f), spo2 = spo2, onClick = onSpO2Click)
                     StressVitalCard(modifier = Modifier.weight(1f), score = summary.latestStressScore, onClick = onStressClick)
+                }
+            }
+
+            if (digestReport.hasAnyData) {
+                item {
+                    DigestConsistencyCard(
+                        report = digestReport,
+                        selectedPeriod = digestPeriod,
+                        onSelectPeriod = { digestPeriod = it },
+                        onSleepClick = onSleepClick
+                    )
                 }
             }
 
@@ -1320,4 +1363,189 @@ private fun formatMins(total: Int): String {
     val hours = total / 60
     val minutes = total % 60
     return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+}
+
+@Composable
+private fun DigestConsistencyCard(
+    report: PeriodDigestReport,
+    selectedPeriod: DigestPeriod,
+    onSelectPeriod: (DigestPeriod) -> Unit,
+    onSleepClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = stringResource(R.string.digest_card_title),
+                    fontFamily = HeadlineFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = CmfOnSurface
+                )
+                Text(
+                    text = stringResource(
+                        if (selectedPeriod == DigestPeriod.WEEK) R.string.digest_sub_7d else R.string.digest_sub_30d
+                    ),
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(PillShape)
+                    .background(CmfSurfaceContainer)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(DigestPeriod.WEEK to R.string.digest_period_7d, DigestPeriod.MONTH to R.string.digest_period_30d).forEach { (p, labelRes) ->
+                    val active = p == selectedPeriod
+                    Box(
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .background(if (active) CmfSurfaceLowest else Color.Transparent)
+                            .clickable { onSelectPeriod(p) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = stringResource(labelRes),
+                            fontFamily = InterFontFamily,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 11.sp,
+                            color = if (active) CmfOnSurface else CmfOnSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DigestStatTile(
+                label = stringResource(R.string.digest_avg_steps),
+                value = report.avgDailySteps?.let { NumberFormat.getIntegerInstance().format(it) } ?: "--",
+                delta = report.stepsDeltaPercent?.let { d -> "${if (d >= 0) "+" else ""}$d%" },
+                positiveGood = true,
+                deltaRaw = report.stepsDeltaPercent,
+                modifier = Modifier.weight(1f)
+            )
+            DigestStatTile(
+                label = stringResource(R.string.digest_avg_sleep),
+                value = report.avgSleepMinutes?.let { formatMins(it) } ?: "--",
+                delta = report.sleepDeltaMinutes?.let { d -> "${if (d >= 0) "+" else "-"}${abs(d)}m" },
+                positiveGood = true,
+                deltaRaw = report.sleepDeltaMinutes,
+                modifier = Modifier.weight(1f).clickable(onClick = onSleepClick)
+            )
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DigestStatTile(
+                label = stringResource(R.string.digest_resting_hr),
+                value = report.avgRestingBpm?.let { "$it bpm" } ?: "--",
+                delta = report.restingBpmDelta?.let { d -> "${if (d >= 0) "+" else ""}$d bpm" },
+                positiveGood = false,
+                deltaRaw = report.restingBpmDelta,
+                modifier = Modifier.weight(1f)
+            )
+            DigestStatTile(
+                label = stringResource(R.string.digest_workouts_min),
+                value = if (report.workoutCount > 0) "${report.totalWorkoutMinutes}m (${report.workoutCount})" else "0m",
+                delta = report.workoutMinutesDelta?.let { d -> "${if (d >= 0) "+" else ""}${d}m" },
+                positiveGood = true,
+                deltaRaw = report.workoutMinutesDelta,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (report.sleepDebtMinutes != null || report.bedtimeVariabilityMinutes != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(InnerShape)
+                    .background(CmfSurfaceLow)
+                    .clickable(onClick = onSleepClick)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.digest_sleep_consistency),
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = CmfOnSurface
+                    )
+                    val debtLine = report.sleepDebtMinutes?.let { debt ->
+                        if (debt > 15) stringResource(R.string.digest_sleep_debt_fmt, formatMins(debt))
+                        else if (debt < -15) stringResource(R.string.digest_sleep_surplus_fmt, formatMins(abs(debt)))
+                        else stringResource(R.string.digest_sleep_on_target)
+                    } ?: ""
+                    val regularityLine = report.bedtimeVariabilityMinutes?.let { sd ->
+                        val bandText = when (report.regularityBand) {
+                            SleepRegularityBand.STEADY -> stringResource(R.string.digest_reg_steady)
+                            SleepRegularityBand.VARIABLE -> stringResource(R.string.digest_reg_variable)
+                            SleepRegularityBand.IRREGULAR -> stringResource(R.string.digest_reg_irregular)
+                            null -> ""
+                        }
+                        stringResource(R.string.digest_bedtime_sd_fmt, bandText, sd)
+                    } ?: stringResource(R.string.digest_bedtime_need_more, report.sleepNightsTracked)
+                    Text(
+                        text = listOf(debtLine, regularityLine).filter { it.isNotEmpty() }.joinToString(" · "),
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        color = CmfOnSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DigestStatTile(
+    label: String,
+    value: String,
+    delta: String?,
+    positiveGood: Boolean,
+    deltaRaw: Int?,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(InnerShape)
+            .background(CmfSurfaceLow)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(label, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = CmfOnSurface)
+            if (delta != null && deltaRaw != null) {
+                val good = if (positiveGood) deltaRaw >= 0 else deltaRaw <= 0
+                val tint = if (deltaRaw == 0) CmfOnSurfaceVariant else if (good) CmfTertiaryContainer else CmfError
+                Text(
+                    text = delta,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = tint
+                )
+            }
+        }
+    }
 }

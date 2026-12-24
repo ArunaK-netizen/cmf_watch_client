@@ -43,6 +43,9 @@ class WatchFeatureController private constructor(context: Context) {
     @Volatile private var cachedWeather: Pair<WeatherLocation, WeatherSnapshot>? = null
     @Volatile private var lastSentDnd: Boolean? = null
     @Volatile private var dndTimerJob: Job? = null
+    private val dndBypassLock = Any()
+    private val activeDndBypassCalls = mutableSetOf<String>()
+    @Volatile private var dndBypassRestoreJob: Job? = null
 
     fun start() {
         if (started) return
@@ -235,10 +238,79 @@ class WatchFeatureController private constructor(context: Context) {
         return ok
     }
 
+    fun isWatchDndActive(): Boolean =
+        store.settings.value.effectiveDoNotDisturb() == true || lastSentDnd == true
+
+    /**
+     * Temporarily disables Watch DND and pulses call alerts periodically while an exception
+     * contact's incoming call is ringing, stopping immediately when answered, declined, or ended.
+     */
+    fun forwardDndBypassCall(
+        callKey: String,
+        icon: Int,
+        epochSeconds: Long,
+        title: String,
+        body: String
+    ) {
+        synchronized(dndBypassLock) {
+            activeDndBypassCalls += callKey
+            dndBypassRestoreJob?.cancel()
+            dndBypassRestoreJob = scope.launch {
+                sendDnd(false)
+                delay(350L)
+                for (pulse in 0 until DND_BYPASS_MAX_PULSES) {
+                    val stillActive = synchronized(dndBypassLock) { callKey in activeDndBypassCalls }
+                    if (!stillActive) break
+                    val audioMode = app.getSystemService(android.media.AudioManager::class.java)?.mode
+                    if (audioMode == android.media.AudioManager.MODE_IN_CALL ||
+                        audioMode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                    ) {
+                        break
+                    }
+                    val pulseTs = maxOf(epochSeconds + pulse, System.currentTimeMillis() / 1000L)
+                    send(
+                        WatchCommands.NOTIFICATION,
+                        WatchCommands.notification(icon, pulseTs, title, body, false),
+                        "dnd bypass call"
+                    )
+                    delay(DND_BYPASS_RING_INTERVAL_MS)
+                }
+                val shouldRestore = synchronized(dndBypassLock) {
+                    activeDndBypassCalls.remove(callKey)
+                    activeDndBypassCalls.isEmpty()
+                }
+                if (shouldRestore && store.settings.value.effectiveDoNotDisturb() == true) {
+                    sendDnd(true)
+                }
+            }
+        }
+    }
+
+    fun endDndBypassCall(callKey: String) {
+        val shouldRestore = synchronized(dndBypassLock) {
+            if (!activeDndBypassCalls.remove(callKey)) return
+            if (activeDndBypassCalls.isEmpty()) {
+                dndBypassRestoreJob?.cancel()
+                dndBypassRestoreJob = null
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldRestore && store.settings.value.effectiveDoNotDisturb() == true) {
+            scope.launch { sendDnd(true) }
+        }
+    }
+
     fun setDoNotDisturb(on: Boolean, onResult: (Boolean) -> Unit = {}) {
         store.updateSettings { it.copy(doNotDisturb = on) }
         val effective = store.settings.value.effectiveDoNotDisturb() ?: on
         launchSend(onResult) { sendDnd(effective) }
+    }
+
+    fun setDndBypassContacts(contacts: List<WatchContact>, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(dndBypassContacts = contacts) }
+        launchSend(onResult) { true }
     }
 
     fun setDndSchedule(schedule: DndSchedule, onResult: (Boolean) -> Unit = {}) {
@@ -260,6 +332,10 @@ class WatchFeatureController private constructor(context: Context) {
 
     /** Called by background timer, alarm receiver, or time-change broadcasts to sync scheduled DND. */
     fun syncScheduledDndIfNeeded(force: Boolean = false, onComplete: () -> Unit = {}) {
+        if (synchronized(dndBypassLock) { activeDndBypassCalls.isNotEmpty() }) {
+            onComplete()
+            return
+        }
         val s = store.settings.value
         if (!s.dndSchedule.enabled) {
             rescheduleDnd()
@@ -531,6 +607,8 @@ class WatchFeatureController private constructor(context: Context) {
         private const val WEATHER_REFRESH_MS = 60 * 60 * 1000L
         private const val DND_ALARM_REQUEST_CODE = 4401
         private const val ACTION_DND_BOUNDARY = "com.cmfwatch.companion.action.DND_BOUNDARY"
+        private const val DND_BYPASS_RING_INTERVAL_MS = 3_500L
+        private const val DND_BYPASS_MAX_PULSES = 15
 
         /** Default metric/imperial guess from the phone's region, used only to pre-select the UI. */
         fun regionUsesMetric(): Boolean = Locale.getDefault().country.uppercase(Locale.ROOT) !in setOf("US", "LR", "MM")

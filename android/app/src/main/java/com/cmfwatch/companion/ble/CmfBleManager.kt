@@ -86,8 +86,8 @@ import java.util.UUID
  *   sent only after the watch answered the previous one.
  * - Every exit path (link loss, timeout, Bluetooth off, user action) runs [teardown], which
  *   closes the GATT handle — leaked handles are the classic cause of status-133 failures.
- * - Reconnection: quick direct retries first, then Android's autoConnect, which waits for the
- *   watch to come back in range at near-zero battery cost.
+ * - Reconnection: bounded direct retries with backoff after unexpected drops, then stops cleanly
+ *   until the user taps Reconnect or Bluetooth is toggled back on.
  */
 @SuppressLint("MissingPermission")
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -163,6 +163,7 @@ class CmfBleManager private constructor(private val context: Context) {
 
         private const val DEFAULT_MTU = 23
         private const val PREFERRED_MTU = 247
+        private const val MAX_RECONNECT_ATTEMPTS = 3
 
         private val SYNC_INTERVAL_WORKOUT: Duration = Duration.ofSeconds(15)
         private val SYNC_INTERVAL_FOREGROUND: Duration = Duration.ofSeconds(60)
@@ -358,6 +359,7 @@ class CmfBleManager private constructor(private val context: Context) {
     private var targetMac: String? = null
     private var userDisconnected = false
     private var reconnectAttempt = 0
+    private var autoReconnectExhausted = false
 
     // Sync
     private var syncIdleJob: Job? = null
@@ -461,6 +463,7 @@ class CmfBleManager private constructor(private val context: Context) {
                 _bluetoothEnabled.value = true
                 _connectionMessage.value = null
                 reconnectAttempt = 0
+                autoReconnectExhausted = false
                 reconnectSavedWatch()
             }
             BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
@@ -642,17 +645,18 @@ class CmfBleManager private constructor(private val context: Context) {
     fun connect(macAddress: String) {
         scope.launch {
             reconnectAttempt = 0
+            autoReconnectExhausted = false
             startConnection(macAddress.uppercase())
         }
     }
 
     /**
      * Reconnect to the saved watch if we have one and are not already connected. Respects a
-     * user "Disconnect" until they explicitly connect again via [connect].
+     * user "Disconnect" and stops after [MAX_RECONNECT_ATTEMPTS] until [reconnectNow] is invoked.
      */
     fun reconnectSavedWatch() {
         scope.launch {
-            if (userDisconnected) return@launch
+            if (userDisconnected || autoReconnectExhausted) return@launch
             val mac = getSavedDeviceMac() ?: return@launch
             if (!hasSavedPairing() || !readBluetoothEnabled() || !hasConnectPermission()) return@launch
             if (connectionJob?.isActive == true || reconnectJob?.isActive == true) return@launch
@@ -666,6 +670,7 @@ class CmfBleManager private constructor(private val context: Context) {
             val mac = getSavedDeviceMac() ?: return@launch
             if (!hasSavedPairing() || !readBluetoothEnabled() || !hasConnectPermission()) return@launch
             reconnectAttempt = 0
+            autoReconnectExhausted = false
             startConnection(mac)
         }
     }
@@ -673,6 +678,8 @@ class CmfBleManager private constructor(private val context: Context) {
     fun disconnect() {
         scope.launch {
             userDisconnected = true
+            reconnectAttempt = 0
+            autoReconnectExhausted = false
             reconnectJob?.cancel()
             connectionJob?.cancel()
             teardown()
@@ -689,6 +696,7 @@ class CmfBleManager private constructor(private val context: Context) {
         connectionJob?.cancel()
         teardown()
         userDisconnected = false
+        autoReconnectExhausted = false
         targetMac = mac
         connectionJob = scope.launch { runConnection(mac) }
     }
@@ -740,16 +748,23 @@ class CmfBleManager private constructor(private val context: Context) {
             _connectionMessage.value = failure
             return
         }
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+            autoReconnectExhausted = true
+            _isReconnecting.value = false
+            _connectionState.value = DeviceConnectionState.DISCONNECTED
+            _connectionMessage.value = "Watch out of range — tap Reconnect when nearby."
+            Log.i(TAG, "Auto-reconnect stopped after $MAX_RECONNECT_ATTEMPTS attempts.")
+            return
+        }
         reconnectAttempt++
         val delayMs = when (reconnectAttempt) {
             1 -> 3_500L // Leave a >=3s gap after teardown so watch firmware isn't wedged (fmctools/fmc ble.ts)
-            2 -> 4_000L
-            3 -> 8_000L
-            else -> 5_000L // autoConnect attempts wait for the watch themselves
+            2 -> 8_000L
+            else -> 15_000L
         }
         _isReconnecting.value = true
         _connectionState.value = DeviceConnectionState.DISCONNECTED
-        _connectionMessage.value = if (reconnectAttempt > 3) "Waiting for your watch to come back in range…" else null
+        _connectionMessage.value = "Reconnecting to watch ($reconnectAttempt/$MAX_RECONNECT_ATTEMPTS)…"
         reconnectJob = scope.launch {
             delay(delayMs)
             connectionJob = scope.launch { runConnection(mac) }
@@ -766,15 +781,14 @@ class CmfBleManager private constructor(private val context: Context) {
             throw ConnectionFailure("Invalid watch address: $mac")
         }
 
-        val useAutoConnect = reconnectAttempt > 3
         _connectionState.value = DeviceConnectionState.CONNECTING
         val events = Channel<LinkEvent>(Channel.UNLIMITED)
         linkEvents = events
-        val gatt = device.connectGatt(context, useAutoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        val gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             ?: throw ConnectionFailure("Android refused to open a Bluetooth connection.")
         bluetoothGatt = gatt
 
-        val first = if (useAutoConnect) events.receive() else withTimeoutOrNull(20_000) { events.receive() }
+        val first = withTimeoutOrNull(20_000) { events.receive() }
         when (first) {
             null -> throw ConnectionFailure("Couldn't reach your watch. Keep it close and make sure it isn't connected to another phone.")
             is LinkEvent.Disconnected -> throw ConnectionFailure("The watch dropped the connection (status ${first.status}).")
@@ -823,6 +837,7 @@ class CmfBleManager private constructor(private val context: Context) {
         val name = runCatching { device.name }.getOrNull()
         savePairing(mac, name, authKey)
         reconnectAttempt = 0
+        autoReconnectExhausted = false
         _connectionMessage.value = null
         _connectionState.value = DeviceConnectionState.CONNECTED_PAIRED
         Log.i(TAG, "Watch session authenticated.")
@@ -2098,6 +2113,7 @@ class CmfBleManager private constructor(private val context: Context) {
             _connectionMessage.value = null
             _connectionState.value = DeviceConnectionState.IDLE
             reconnectAttempt = 0
+            autoReconnectExhausted = false
         }
     }
 

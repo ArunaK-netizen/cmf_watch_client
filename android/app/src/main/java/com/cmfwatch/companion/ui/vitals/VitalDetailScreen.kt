@@ -65,8 +65,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.R
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalyConfidence
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyDetector
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyKind
+import com.cmfwatch.companion.domain.algorithms.HeartAnomalySensitivity
 import com.cmfwatch.companion.domain.algorithms.HeartAnomalyStatus
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.features.AppTimeFormat
@@ -152,6 +154,7 @@ fun VitalDetailScreen(
         }
     }
     var pickingGoalType by remember { mutableStateOf<String?>(null) }
+    var pickingSensitivity by remember { mutableStateOf(false) }
     val zone = remember { ZoneId.systemDefault() }
     var period by rememberSaveable { mutableStateOf(Period.DAY) }
     var offset by rememberSaveable(period) { mutableIntStateOf(0) }
@@ -281,13 +284,18 @@ fun VitalDetailScreen(
 
         }
 
-        // Beta heart abnormality screening on Heart Rate detail
+        // Context-aware heart abnormality screening on Heart Rate detail
         if (vital == Vital.HEART_RATE) {
             item {
+                val sensLabel = when (watchSettings.heartAnomalySensitivity) {
+                    HeartAnomalySensitivity.CONSERVATIVE -> stringResource(R.string.heart_anomaly_sens_conservative)
+                    HeartAnomalySensitivity.BALANCED -> stringResource(R.string.heart_anomaly_sens_balanced)
+                    HeartAnomalySensitivity.SENSITIVE -> stringResource(R.string.heart_anomaly_sens_sensitive)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = stringResource(R.string.heart_anomaly_upper),
@@ -297,10 +305,17 @@ fun VitalDetailScreen(
                         letterSpacing = 0.66.sp,
                         color = CmfOnSurfaceVariant
                     )
-                    CmfStatusPill(
-                        text = stringResource(R.string.badge_beta),
-                        container = CmfPrimaryContainer.copy(alpha = 0.14f),
-                        content = CmfPrimary
+                    Text(
+                        text = stringResource(R.string.heart_anomaly_sens_pill_fmt, sensLabel),
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = CmfPrimary,
+                        modifier = Modifier
+                            .clip(CmfPillShape)
+                            .background(CmfPrimaryContainer.copy(alpha = 0.14f))
+                            .clickable { pickingSensitivity = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -312,6 +327,8 @@ fun VitalDetailScreen(
                     summary.sleepSessionsAll,
                     summary.restingHeartRate,
                     watchSettings.heartAlerts,
+                    watchSettings.heartAnomalySensitivity,
+                    watchSettings.dismissedHeartAnomalyKeys,
                     zone
                 ) {
                     HeartAnomalyDetector.analyze(
@@ -322,7 +339,9 @@ fun VitalDetailScreen(
                         reportedRestingBpm = summary.restingHeartRate,
                         highThresholdBpm = watchSettings.heartAlerts?.highBpm,
                         lowThresholdBpm = watchSettings.heartAlerts?.lowBpm,
-                        zone = zone
+                        zone = zone,
+                        sensitivity = watchSettings.heartAnomalySensitivity,
+                        dismissedEventKeys = watchSettings.dismissedHeartAnomalyKeys
                     )
                 }
                 val (statusLabel, statusTint) = when (report.status) {
@@ -359,7 +378,14 @@ fun VitalDetailScreen(
                             content = statusTint
                         )
                     }
-                    StatRow(stringResource(R.string.heart_anomaly_baseline_row), report.baselineBpm?.let { "$it bpm" } ?: stringResource(R.string.heart_anomaly_collecting_dots))
+                    StatRow(
+                        stringResource(R.string.heart_anomaly_awake_baseline_row),
+                        report.awakeBaselineBpm?.let { "$it bpm" } ?: stringResource(R.string.heart_anomaly_collecting_dots)
+                    )
+                    report.sleepBaselineBpm?.let { sleepBase ->
+                        Divider()
+                        StatRow(stringResource(R.string.heart_anomaly_sleep_baseline_row), "$sleepBase bpm")
+                    }
                     Divider()
                     StatRow(stringResource(R.string.heart_anomaly_checks_row), "${report.quietChecksCount}")
                     Divider()
@@ -372,22 +398,89 @@ fun VitalDetailScreen(
                             val z = event.timestamp.atZone(zone)
                             val whenText = "${z.format(dayFmt)}, ${z.format(timeFmt)}"
                             val tagColor = if (event.kind == HeartAnomalyKind.LOW_AT_REST) CmfPrimaryContainer else CmfError
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(whenText, fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface)
-                                    Text(event.detail, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(whenText, fontFamily = InterFontFamily, fontSize = 13.sp, color = CmfOnSurface)
+                                        Text(event.detail, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${event.bpm} bpm", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
                                 }
-                                CmfStatusPill(
-                                    text = event.kind.label,
-                                    container = tagColor.copy(alpha = 0.14f),
-                                    content = tagColor
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("${event.bpm} bpm", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CmfStatusPill(
+                                            text = event.kind.label,
+                                            container = tagColor.copy(alpha = 0.14f),
+                                            content = tagColor
+                                        )
+                                        val confText = stringResource(
+                                            if (event.confidence == HeartAnomalyConfidence.HIGH) R.string.heart_anomaly_conf_high
+                                            else R.string.heart_anomaly_conf_moderate
+                                        )
+                                        CmfStatusPill(
+                                            text = confText,
+                                            container = CmfSurfaceLow,
+                                            content = CmfOnSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.heart_anomaly_dismiss),
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = CmfPrimary,
+                                        modifier = Modifier
+                                            .clip(CmfPillShape)
+                                            .clickable {
+                                                controller.store.updateSettings { cur ->
+                                                    val updated = (cur.dismissedHeartAnomalyKeys + event.key).toList().takeLast(100).toSet()
+                                                    cur.copy(dismissedHeartAnomalyKeys = updated)
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    if (report.dismissedEvents.isNotEmpty()) {
+                        Divider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.heart_anomaly_dismissed_count, report.dismissedEvents.size),
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = CmfOnSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.heart_anomaly_restore_dismissed),
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = CmfPrimary,
+                                modifier = Modifier
+                                    .clip(CmfPillShape)
+                                    .clickable {
+                                        controller.store.updateSettings { it.copy(dismissedHeartAnomalyKeys = emptySet()) }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
                     }
 
@@ -531,6 +624,36 @@ fun VitalDetailScreen(
                 )
             }
         }
+    }
+
+    if (pickingSensitivity) {
+        CmfOptionPickerPopup(
+            title = stringResource(R.string.heart_anomaly_sens_title),
+            subtitle = stringResource(R.string.heart_anomaly_sens_sub),
+            icon = Icons.Outlined.MonitorHeart,
+            iconTint = CmfPrimary,
+            options = HeartAnomalySensitivity.entries,
+            selected = watchSettings.heartAnomalySensitivity,
+            label = { mode ->
+                when (mode) {
+                    HeartAnomalySensitivity.CONSERVATIVE -> context.getString(R.string.heart_anomaly_sens_conservative)
+                    HeartAnomalySensitivity.BALANCED -> context.getString(R.string.heart_anomaly_sens_balanced)
+                    HeartAnomalySensitivity.SENSITIVE -> context.getString(R.string.heart_anomaly_sens_sensitive)
+                }
+            },
+            helperForOption = { mode ->
+                when (mode) {
+                    HeartAnomalySensitivity.CONSERVATIVE -> context.getString(R.string.heart_anomaly_sens_conservative_desc)
+                    HeartAnomalySensitivity.BALANCED -> context.getString(R.string.heart_anomaly_sens_balanced_desc)
+                    HeartAnomalySensitivity.SENSITIVE -> context.getString(R.string.heart_anomaly_sens_sensitive_desc)
+                }
+            },
+            onConfirm = { picked ->
+                pickingSensitivity = false
+                controller.store.updateSettings { it.copy(heartAnomalySensitivity = picked) }
+            },
+            onDismiss = { pickingSensitivity = false }
+        )
     }
 
     val currentAlerts = watchSettings.heartAlerts ?: HeartAlerts()

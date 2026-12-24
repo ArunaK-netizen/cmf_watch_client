@@ -109,6 +109,9 @@ import com.cmfwatch.companion.ble.WatchCommands
 import com.cmfwatch.companion.features.EmergencySosStore
 import com.cmfwatch.companion.features.HeartAlerts
 import com.cmfwatch.companion.features.MediaBridge
+import com.cmfwatch.companion.features.NavigationAlertForwarder
+import com.cmfwatch.companion.features.NotificationFilterPolicy
+import com.cmfwatch.companion.features.NotificationPrefs
 import com.cmfwatch.companion.features.Reminder
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.features.WatchAlarm
@@ -165,6 +168,7 @@ private val GroupShape = RoundedCornerShape(24.dp)
 enum class SettingsPage {
     MAIN,
     NOTIFICATIONS,
+    APP_NOTIFICATIONS,
     QUICK_REPLIES,
     WIDGETS,
     ALARMS,
@@ -189,8 +193,13 @@ fun WatchSettingsScreen(
         SettingsPage.MAIN -> MainSettings(connected, onNavigate, onBack, modifier)
         SettingsPage.NOTIFICATIONS -> NotificationSettings(
             connected,
+            onNavigateAppNotifications = { onNavigate(SettingsPage.APP_NOTIFICATIONS) },
             onNavigateQuickReplies = { onNavigate(SettingsPage.QUICK_REPLIES) },
             onBack = { onNavigate(SettingsPage.MAIN) },
+            modifier = modifier
+        )
+        SettingsPage.APP_NOTIFICATIONS -> AppNotificationsSettings(
+            onBack = { onNavigate(SettingsPage.NOTIFICATIONS) },
             modifier = modifier
         )
         SettingsPage.QUICK_REPLIES -> QuickReplySettings(connected, onBack = { onNavigate(SettingsPage.MAIN) }, modifier)
@@ -580,6 +589,84 @@ private fun DndSettingsRows(
 
     // Null = editing none; true = editing start time; false = editing end time.
     var editingStart by remember { mutableStateOf<Boolean?>(null) }
+    var showDndExceptionsDialog by remember { mutableStateOf(false) }
+
+    val bypassContacts = settings.dndBypassContacts
+    val exceptionPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        val picked = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
+            )?.use { c -> if (c.moveToFirst()) WatchContact(c.getString(0).orEmpty(), c.getString(1).orEmpty()) else null }
+        }.getOrNull()
+        if (picked == null || picked.number.isBlank()) {
+            Toast.makeText(context, "That contact has no phone number.", Toast.LENGTH_SHORT).show()
+        } else if (bypassContacts.none { it.number.filter(Char::isDigit) == picked.number.filter(Char::isDigit) }) {
+            controller.setDndBypassContacts(bypassContacts + picked, toast)
+        }
+    }
+
+    if (showDndExceptionsDialog) {
+        CmfPopupDialog(
+            title = "Allow calls during DND",
+            subtitle = "Requires Do Not Disturb or Scheduled DND enabled here in the app (the watch doesn't sync wrist-toggled DND). Exception callers lift DND for a BLE alert while ringing, then restore DND automatically.",
+            icon = Icons.Outlined.Contacts,
+            onDismissRequest = { showDndExceptionsDialog = false },
+            footer = {
+                CmfDialogActions(
+                    confirmText = "+ Add contact",
+                    onConfirm = {
+                        val intent = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+                        runCatching { exceptionPicker.launch(intent) }
+                            .onFailure { Toast.makeText(context, "No contacts app found.", Toast.LENGTH_SHORT).show() }
+                    },
+                    dismissText = "Done",
+                    onDismiss = { showDndExceptionsDialog = false }
+                )
+            }
+        ) {
+            if (bypassContacts.isEmpty()) {
+                Text(
+                    "No exception contacts added yet.",
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    color = CmfOnSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    bypassContacts.forEachIndexed { idx, contact ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(CmfSurfaceLow)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(contact.name.ifBlank { contact.number }, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                                Text(contact.number, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                            }
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = "Remove contact",
+                                tint = CmfOnSurfaceVariant,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        controller.setDndBypassContacts(bypassContacts.filterIndexed { i, _ -> i != idx }, toast)
+                                    }
+                                    .padding(6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     editingStart?.let { pickStart ->
         CmfTimePickerPopup(
@@ -620,6 +707,18 @@ private fun DndSettingsRows(
         TimePillRow("From", startText, indent = true) { editingStart = true }
         TimePillRow("To", endText, indent = true) { editingStart = false }
     }
+    Divider()
+    NavRow(
+        icon = Icons.Outlined.Contacts,
+        title = "Allow calls during DND",
+        subtitle = if (bypassContacts.isEmpty()) {
+            "None · All calls silenced during DND"
+        } else {
+            "${bypassContacts.size} exception(s): " + bypassContacts.take(2).joinToString(", ") { it.name.ifBlank { it.number } } +
+                if (bypassContacts.size > 2) " +${bypassContacts.size - 2}" else ""
+        },
+        onClick = { showDndExceptionsDialog = true }
+    )
 }
 
 @Composable
@@ -670,6 +769,7 @@ private fun TimePillRow(title: String, timeText: String, indent: Boolean = false
 @Composable
 private fun NotificationSettings(
     connected: Boolean,
+    onNavigateAppNotifications: () -> Unit,
     onNavigateQuickReplies: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier
@@ -681,40 +781,60 @@ private fun NotificationSettings(
     val quickReplies by controller.store.quickReplies.collectAsState()
     val toast = rememberResultToast()
     val access = rememberNotificationAccess()
-    val pm = context.packageManager
-    var installedApps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
-    LaunchedEffect(prefs.seenPackages, prefs.mutedPackages) {
-        installedApps = withContext(Dispatchers.IO) {
-            val map = LinkedHashMap<String, String>()
-            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(launcherIntent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(launcherIntent, 0)
-            }
-            for (ri in resolved) {
-                val pkg = ri.activityInfo?.packageName ?: continue
-                if (pkg == context.packageName) continue
-                val label = runCatching { ri.loadLabel(pm).toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
-                map.putIfAbsent(pkg, label)
-            }
-            for (pkg in prefs.seenPackages.keys + prefs.mutedPackages) {
-                if (pkg == context.packageName || map.containsKey(pkg)) continue
-                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: pkg
-                map[pkg] = label
-            }
-            map.entries
-                .map { it.key to it.value }
-                .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
-        }
-    }
-    var appQuery by remember { mutableStateOf("") }
+    var showAddKeywordDialog by remember { mutableStateOf(false) }
+    var newKeywordText by remember { mutableStateOf("") }
+    val installedApps = rememberInstalledApps(context, prefs)
     val allApps = installedApps.orEmpty()
-    val filteredApps = remember(allApps, appQuery) {
-        val q = appQuery.trim().lowercase()
-        if (q.isEmpty()) allApps
-        else allApps.filter { (pkg, label) -> label.lowercase().contains(q) || pkg.lowercase().contains(q) }
+    val allowedCount = allApps.count { (pkg, _) -> pkg !in prefs.mutedPackages }
+    val dialerPackages = remember(allApps) { resolveDialerPackages(context, allApps) }
+    val navPackages = NavigationAlertForwarder.SUPPORTED_PACKAGES
+
+    if (showAddKeywordDialog) {
+        CmfPopupDialog(
+            title = "Mute keyword",
+            subtitle = "Notifications containing this phrase won't buzz your watch",
+            icon = Icons.Outlined.Notifications,
+            onDismissRequest = { showAddKeywordDialog = false; newKeywordText = "" },
+            footer = {
+                CmfDialogActions(
+                    confirmText = "Add",
+                    confirmEnabled = newKeywordText.isNotBlank(),
+                    dismissText = "Cancel",
+                    onDismiss = { showAddKeywordDialog = false; newKeywordText = "" },
+                    onConfirm = {
+                        val cleaned = newKeywordText.trim()
+                        if (cleaned.isNotEmpty()) {
+                            controller.store.updateNotifications {
+                                it.copy(mutedKeywords = (it.mutedKeywords + cleaned).take(30).toSet())
+                            }
+                        }
+                        newKeywordText = ""
+                        showAddKeywordDialog = false
+                    }
+                )
+            }
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CmfSurfaceLow)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                BasicTextField(
+                    value = newKeywordText,
+                    onValueChange = { newKeywordText = it.take(40) },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurface),
+                    cursorBrush = SolidColor(CmfPrimary),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (newKeywordText.isEmpty()) Text("e.g. OTP, reacted to, promo", fontFamily = InterFontFamily, fontSize = 14.sp, color = CmfOnSurfaceVariant)
+                        inner()
+                    }
+                )
+            }
+        }
     }
 
     SettingsList(title = "Notifications", backLabel = "Watch settings", onBack = onBack, modifier = modifier) {
@@ -756,12 +876,31 @@ private fun NotificationSettings(
                 }
                 Divider()
                 ToggleRow("Incoming calls", "Shows the caller on your watch", prefs.calls) { on ->
-                    controller.store.updateNotifications { it.copy(calls = on) }
+                    controller.store.updateNotifications {
+                        NotificationFilterPolicy.setIncomingCalls(it, on, dialerPackages)
+                    }
                 }
                 Divider()
                 ToggleRow("Only when I'm not using the phone", "Skip notifications while the phone is unlocked and on", prefs.skipWhenPhoneInUse) { on ->
                     controller.store.updateNotifications { it.copy(skipWhenPhoneInUse = on) }
                 }
+                Divider()
+                ToggleRow(
+                    stringResource(R.string.notif_nav_forwarding_title),
+                    if (!access) stringResource(R.string.notif_nav_needs_access) else stringResource(R.string.notif_nav_forwarding_sub),
+                    prefs.navigationForwarding
+                ) { on ->
+                    controller.store.updateNotifications {
+                        NotificationFilterPolicy.setNavigationForwarding(it, on, navPackages)
+                    }
+                }
+                Divider()
+                NavRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = "App notifications",
+                    subtitle = if (installedApps == null) "Choose which apps notify your watch" else "$allowedCount of ${allApps.size} apps allowed",
+                    onClick = onNavigateAppNotifications
+                )
                 Divider()
                 NavRow(
                     icon = Icons.Outlined.Reply,
@@ -769,6 +908,84 @@ private fun NotificationSettings(
                     subtitle = "${quickReplies.size} preset replies for messages on the watch",
                     onClick = onNavigateQuickReplies
                 )
+            }
+        }
+
+        item { GroupTitle("Smart filtering") }
+        item {
+            Group {
+                ToggleRow("Skip silent notifications", "Hide low-priority or silent Android notifications", prefs.skipSilent) { on ->
+                    controller.store.updateNotifications { it.copy(skipSilent = on) }
+                }
+                Divider()
+                ChoiceRow(
+                    title = "Burst cooldown",
+                    subtitle = "Limit repeated buzzes from busy chats",
+                    options = listOf(0, 15, 30, 60, 120),
+                    selected = prefs.burstCooldownSec,
+                    label = { sec ->
+                        when (sec) {
+                            0 -> "Off"
+                            120 -> "2 min"
+                            else -> "${sec}s"
+                        }
+                    },
+                    dialogIcon = Icons.Outlined.Schedule,
+                    helperForOption = { sec ->
+                        if (sec == 0) "Forward every new message immediately"
+                        else "Suppress follow-up alerts from the same chat for ${if (sec == 120) "2 minutes" else "$sec seconds"}"
+                    }
+                ) { sec ->
+                    controller.store.updateNotifications { it.copy(burstCooldownSec = sec) }
+                }
+                Divider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Muted keywords", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = CmfOnSurface)
+                            Text(
+                                if (prefs.mutedKeywords.isEmpty()) "Block notifications containing chosen words"
+                                else "${prefs.mutedKeywords.size} muted phrase(s) · Tap to remove",
+                                fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CmfPillShape)
+                                .background(CmfPrimaryContainer.copy(alpha = 0.14f))
+                                .clickable { showAddKeywordDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("+ Add", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = CmfPrimary)
+                        }
+                    }
+                    if (prefs.mutedKeywords.isNotEmpty()) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            prefs.mutedKeywords.sorted().forEach { kw ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CmfPillShape)
+                                        .background(CmfSurfaceLow)
+                                        .clickable {
+                                            controller.store.updateNotifications {
+                                                it.copy(mutedKeywords = it.mutedKeywords - kw)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(kw, fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurface)
+                                    Text("×", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = CmfOnSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -785,7 +1002,36 @@ private fun NotificationSettings(
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun AppNotificationsSettings(onBack: () -> Unit, modifier: Modifier) {
+    val context = LocalContext.current
+    val controller = remember { WatchFeatureController.getInstance(context) }
+    val prefs by controller.store.notifications.collectAsState()
+    val pm = context.packageManager
+    val installedApps = rememberInstalledApps(context, prefs)
+    var appQuery by remember { mutableStateOf("") }
+    val allApps = installedApps.orEmpty()
+    val knownPackages = remember(allApps) { allApps.map { it.first }.toSet() }
+    val dialerPackages = remember(allApps) { resolveDialerPackages(context, allApps) }
+    val navPackages = NavigationAlertForwarder.SUPPORTED_PACKAGES
+    val filteredApps = remember(allApps, appQuery, prefs.mutedPackages) {
+        val q = appQuery.trim().lowercase()
+        val matched = if (q.isEmpty()) {
+            allApps
+        } else {
+            allApps.filter { (pkg, label) -> label.lowercase().contains(q) || pkg.lowercase().contains(q) }
+        }
+        matched.sortedWith(
+            compareBy<Pair<String, String>> { it.first in prefs.mutedPackages }
+                .thenBy { it.second.lowercase() }
+                .thenBy { it.first }
+        )
+    }
+
+    SettingsList(title = "App notifications", backLabel = "Notifications", onBack = onBack, modifier = modifier) {
         item {
             val allowedCount = allApps.count { (pkg, _) -> pkg !in prefs.mutedPackages }
             Row(
@@ -808,7 +1054,9 @@ private fun NotificationSettings(
                             modifier = Modifier
                                 .clip(CmfPillShape)
                                 .clickable {
-                                    controller.store.updateNotifications { it.copy(mutedPackages = emptySet()) }
+                                    controller.store.updateNotifications {
+                                        NotificationFilterPolicy.setAllPackagesAllowed(it, true, knownPackages, dialerPackages, navPackages)
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -822,7 +1070,7 @@ private fun NotificationSettings(
                                 .clip(CmfPillShape)
                                 .clickable {
                                     controller.store.updateNotifications {
-                                        it.copy(mutedPackages = allApps.map { (pkg, _) -> pkg }.toSet())
+                                        NotificationFilterPolicy.setAllPackagesAllowed(it, false, knownPackages, dialerPackages, navPackages)
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -874,7 +1122,7 @@ private fun NotificationSettings(
                         .background(CmfSurfaceLowest)
                         .clickable {
                             controller.store.updateNotifications {
-                                it.copy(mutedPackages = if (!allowed) it.mutedPackages - pkg else it.mutedPackages + pkg)
+                                NotificationFilterPolicy.setPackageAllowed(it, pkg, !allowed, dialerPackages, navPackages, knownPackages)
                             }
                         }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -904,13 +1152,78 @@ private fun NotificationSettings(
                     Spacer(Modifier.width(8.dp))
                     CmfSwitch(allowed) { on ->
                         controller.store.updateNotifications {
-                            it.copy(mutedPackages = if (on) it.mutedPackages - pkg else it.mutedPackages + pkg)
+                            NotificationFilterPolicy.setPackageAllowed(it, pkg, on, dialerPackages, navPackages, knownPackages)
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun rememberInstalledApps(context: android.content.Context, prefs: NotificationPrefs): List<Pair<String, String>>? {
+    val pm = context.packageManager
+    var installedApps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    LaunchedEffect(prefs.seenPackages, prefs.mutedPackages) {
+        installedApps = withContext(Dispatchers.IO) {
+            val map = LinkedHashMap<String, String>()
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName) continue
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
+                map.putIfAbsent(pkg, label)
+            }
+            for (pkg in prefs.seenPackages.keys + prefs.mutedPackages) {
+                if (pkg == context.packageName || map.containsKey(pkg)) continue
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrNull() ?: pkg
+                map[pkg] = label
+            }
+            map.entries
+                .map { it.key to it.value }
+                .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
+        }
+    }
+    return installedApps
+}
+
+private fun resolveDialerPackages(context: android.content.Context, allApps: List<Pair<String, String>>): Set<String> {
+    val pkgs = linkedSetOf(
+        "com.google.android.dialer",
+        "com.android.dialer",
+        "com.android.phone",
+        "com.android.server.telecom",
+        "com.samsung.android.dialer",
+        "com.oneplus.dialer",
+        "com.coloros.dialer",
+        "com.nothing.dialer"
+    )
+    runCatching {
+        val tm = context.getSystemService(android.telecom.TelecomManager::class.java)
+        tm?.defaultDialerPackage?.takeIf { it.isNotBlank() }?.let(pkgs::add)
+    }
+    runCatching {
+        val pm = context.packageManager
+        val dialIntent = Intent(Intent.ACTION_DIAL)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(dialIntent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(dialIntent, 0)
+        }
+        resolved.mapNotNull { it.activityInfo?.packageName }.forEach(pkgs::add)
+    }
+    allApps.filter { (pkg, label) ->
+        label.equals("Phone", ignoreCase = true) || pkg.contains("dialer")
+    }.forEach { (pkg, _) -> pkgs.add(pkg) }
+    return pkgs
 }
 
 /** Re-checked on every resume, since access is granted in system settings. */

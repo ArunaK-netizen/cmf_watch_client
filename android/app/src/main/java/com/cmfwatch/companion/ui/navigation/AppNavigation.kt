@@ -90,6 +90,7 @@ import com.cmfwatch.companion.ui.device.BleDiagnosticsScreen
 import com.cmfwatch.companion.ui.device.DeviceScreen
 import com.cmfwatch.companion.ui.device.HealthConnectSettingsScreen
 import com.cmfwatch.companion.ui.device.WatchFaceGalleryScreen
+import com.cmfwatch.companion.ui.device.WatchHelpScreen
 import com.cmfwatch.companion.ui.health.HealthScreen
 import com.cmfwatch.companion.ui.home.HomeScreen
 import com.cmfwatch.companion.ui.pairing.PairingUiState
@@ -164,6 +165,7 @@ fun AppNavigationShell(
     var isViewingAiCoachSettings by rememberSaveable { mutableStateOf(false) }
     var isViewingHealthConnect by rememberSaveable { mutableStateOf(false) }
     var isViewingDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var isViewingHelpGuide by rememberSaveable { mutableStateOf(false) }
     var workoutMetricPage by rememberSaveable { mutableStateOf<WorkoutMetricPage?>(null) }
     var selectedWorkoutStartMs by rememberSaveable { mutableStateOf<Long?>(null) }
     var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -262,9 +264,15 @@ fun AppNavigationShell(
         }
     }
 
-    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || isViewingAiCoachSettings || isViewingHealthConnect || isViewingDiagnostics || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
+    BackHandler(enabled = watchFacesOpen || settingsPage != null || vitalDetail != null || isViewingSleepDetail || isViewingAiCoachSettings || isViewingHealthConnect || isViewingDiagnostics || isViewingHelpGuide || selectedWorkoutStartMs != null || workoutMetricPage != null || showWorkoutFullScreen || currentDestination != NavDestination.TODAY) {
         when {
-            settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.MAIN) null else SettingsPage.MAIN
+            settingsPage != null -> settingsPage = if (settingsPage == SettingsPage.APP_NOTIFICATIONS) {
+                SettingsPage.NOTIFICATIONS
+            } else if (settingsPage == SettingsPage.MAIN) {
+                null
+            } else {
+                SettingsPage.MAIN
+            }
             watchFacesOpen -> watchFacesOpen = false
             showWorkoutFullScreen -> {
                 showWorkoutFullScreen = false
@@ -277,6 +285,7 @@ fun AppNavigationShell(
             isViewingAiCoachSettings -> isViewingAiCoachSettings = false
             isViewingHealthConnect -> isViewingHealthConnect = false
             isViewingDiagnostics -> isViewingDiagnostics = false
+            isViewingHelpGuide -> isViewingHelpGuide = false
             else -> currentDestination = NavDestination.TODAY
         }
     }
@@ -329,6 +338,7 @@ fun AppNavigationShell(
             isViewingAiCoachSettings -> "aiCoachSettings"
             isViewingHealthConnect -> "healthConnect"
             isViewingDiagnostics -> "diagnostics"
+            isViewingHelpGuide -> "helpGuide"
             isViewingSleepDetail -> "sleep"
             vitalDetail != null -> "vital:${vitalDetail!!.name}"
             else -> "tab:${currentDestination.name}"
@@ -422,6 +432,10 @@ fun AppNavigationShell(
                     backLabel = parentLabel,
                     onBack = { isViewingDiagnostics = false }
                 )
+                target == "helpGuide" -> WatchHelpScreen(
+                    backLabel = parentLabel,
+                    onBack = { isViewingHelpGuide = false }
+                )
                 target == "sleep" -> SleepDetailScreen(
                     sessions = summary.sleepSessionsAll,
                     hrSamples = summary.hrSamplesAll,
@@ -466,6 +480,7 @@ fun AppNavigationShell(
                     onOpenAiCoachSettings = { isViewingAiCoachSettings = true },
                     onOpenHealthConnect = { isViewingHealthConnect = true },
                     onOpenDiagnostics = { isViewingDiagnostics = true },
+                    onOpenHelpGuide = { isViewingHelpGuide = true },
                     onOpenAccount = { showAccountPopup = true },
                     onCheckUpdates = { scope.launch { updater.checkManually() } },
                     onPair = {
@@ -492,6 +507,7 @@ fun AppNavigationShell(
                     isViewingAiCoachSettings = false
                     isViewingHealthConnect = false
                     isViewingDiagnostics = false
+                    isViewingHelpGuide = false
                     currentDestination = it
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -580,6 +596,7 @@ private fun TabContent(
     onOpenAiCoachSettings: () -> Unit,
     onOpenHealthConnect: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenHelpGuide: () -> Unit,
     onOpenAccount: () -> Unit,
     onCheckUpdates: () -> Unit,
     onPair: () -> Unit
@@ -664,10 +681,11 @@ private fun TabContent(
                         onOpenWatchFaces = onOpenWatchFaces,
                         onOpenAiCoachSettings = onOpenAiCoachSettings,
                         onOpenHealthConnect = onOpenHealthConnect,
-                        onOpenDiagnostics = onOpenDiagnostics
+                        onOpenDiagnostics = onOpenDiagnostics,
+                        onOpenHelpGuide = onOpenHelpGuide
                     )
                 } else {
-                    NoWatchPlaceholder(onPair = onPair)
+                    NoWatchPlaceholder(onPair = onPair, onOpenHelpGuide = onOpenHelpGuide)
                 }
             }
         }
@@ -739,7 +757,7 @@ private fun ConnectionBanner(
 }
 
 @Composable
-private fun NoWatchPlaceholder(onPair: () -> Unit) {
+private fun NoWatchPlaceholder(onPair: () -> Unit, onOpenHelpGuide: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -765,6 +783,18 @@ private fun NoWatchPlaceholder(onPair: () -> Unit) {
                 .background(CmfPrimaryContainer)
                 .clickable(onClick = onPair)
                 .padding(horizontal = 28.dp, vertical = 14.dp)
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            stringResource(R.string.pairing_help_link),
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            color = CmfPrimary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(onClick = onOpenHelpGuide)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         )
     }
 }

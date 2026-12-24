@@ -1,11 +1,22 @@
 package com.cmfwatch.companion.features
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 
 object GitHubStarPromptStore {
 
     const val REPO_URL = "https://github.com/ArunaK-netizen/cmf_watch_client"
+    const val SPONSORS_URL = "https://github.com/sponsors/ArunaK-netizen"
     const val REMIND_LATER_INTERVAL_MS = 3L * 24L * 60L * 60L * 1000L
+
+    /** Opens an external HTTPS destination in the browser; returns false if no handler exists. */
+    fun openExternalUrl(context: Context, url: String): Boolean = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.isSuccess
 
     private const val PREFS_NAME = "cmf_github_star_prompt"
     private const val KEY_DISMISSED_FOREVER = "dismissed_forever"

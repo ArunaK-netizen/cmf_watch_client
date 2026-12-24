@@ -1,6 +1,7 @@
 package com.cmfwatch.companion.ui.activity
 
 import android.text.format.DateFormat
+import com.cmfwatch.companion.ui.export.WorkoutFileExporter
 import com.cmfwatch.companion.ui.export.WorkoutShareImageRenderer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -77,6 +78,7 @@ import com.cmfwatch.companion.domain.models.WorkoutGpsPoint
 import com.cmfwatch.companion.features.AppTimeFormat
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.components.CmfDetailScaffold
+import com.cmfwatch.companion.ui.components.CmfPillShape
 import com.cmfwatch.companion.ui.components.cmfCard
 import com.cmfwatch.companion.ui.theme.CmfError
 import com.cmfwatch.companion.ui.theme.CmfOnSurface
@@ -375,6 +377,118 @@ fun WorkoutDetailScreen(
                 GpsRouteCard(points = gpsTrack, hasGpsFlag = workout.hasGps)
             }
         }
+
+        item {
+            WorkoutExportCard(
+                hasGps = gpsTrack.size >= 2,
+                onShareImage = { WorkoutShareImageRenderer.shareWorkoutImage(context, workout, summary) },
+                onExportGpx = { WorkoutFileExporter.shareGpx(context, workout, summary) },
+                onExportTcx = { WorkoutFileExporter.shareTcx(context, workout, summary) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkoutExportCard(
+    hasGps: Boolean,
+    onShareImage: () -> Unit,
+    onExportGpx: () -> Unit,
+    onExportTcx: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .cmfCard()
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.export_workout_card_title),
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+            letterSpacing = 0.6.sp,
+            color = CmfOnSurfaceVariant
+        )
+        Text(
+            text = stringResource(R.string.export_workout_card_sub),
+            fontFamily = InterFontFamily,
+            fontSize = 12.sp,
+            color = CmfOnSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ExportActionPill(
+                label = stringResource(R.string.export_btn_gpx),
+                enabled = hasGps,
+                highlighted = hasGps,
+                onClick = onExportGpx,
+                modifier = Modifier.weight(1f)
+            )
+            ExportActionPill(
+                label = stringResource(R.string.export_btn_tcx),
+                enabled = true,
+                highlighted = !hasGps,
+                onClick = onExportTcx,
+                modifier = Modifier.weight(1f)
+            )
+            ExportActionPill(
+                label = stringResource(R.string.export_btn_card),
+                enabled = true,
+                highlighted = false,
+                onClick = onShareImage,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (!hasGps) {
+            Text(
+                text = stringResource(R.string.export_gpx_requires_gps_hint),
+                fontFamily = InterFontFamily,
+                fontSize = 11.sp,
+                color = CmfOnSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportActionPill(
+    label: String,
+    enabled: Boolean,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(CmfPillShape)
+            .background(
+                when {
+                    !enabled -> CmfSurfaceLow.copy(alpha = 0.6f)
+                    highlighted -> CmfPrimary
+                    else -> CmfSurfaceContainer
+                }
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 11.dp, horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = when {
+                !enabled -> CmfOnSurfaceVariant.copy(alpha = 0.45f)
+                highlighted -> Color.White
+                else -> CmfOnSurface
+            }
+        )
     }
 }
 

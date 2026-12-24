@@ -84,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cmfwatch.companion.R
 import com.cmfwatch.companion.domain.algorithms.FitnessLoadOverview
+import com.cmfwatch.companion.domain.algorithms.PersonalRecordsEngine
+import com.cmfwatch.companion.domain.algorithms.PersonalRecordsReport
 import com.cmfwatch.companion.domain.algorithms.WorkoutAnalytics
 import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
@@ -181,6 +183,16 @@ fun ActivityScreen(
     val latest = allWorkouts.maxByOrNull { it.startTime } ?: workouts.maxByOrNull { it.startTime }
     val watchFitnessOverview = remember(allWorkouts, summary.watchVitalityDays, today) {
         WorkoutAnalytics.buildWatchOnlyFitnessOverview(allWorkouts, summary.watchVitalityDays, zone = zone)
+    }
+    val personalRecords = remember(summary.stepIntervalsAll, allWorkouts, summary.sleepSessionsAll, goals.stepGoal, today) {
+        PersonalRecordsEngine.compute(
+            stepIntervals = summary.stepIntervalsAll,
+            workouts = allWorkouts,
+            sleepSessions = summary.sleepSessionsAll,
+            stepGoal = goals.stepGoal,
+            today = today,
+            zone = zone
+        )
     }
     val peakBarColor = CmfPrimaryContainer
     val todayBarColor = CmfSecondaryContainer.copy(alpha = 0.80f)
@@ -311,6 +323,16 @@ fun ActivityScreen(
                         }
                     }
                 )
+            }
+
+            if (personalRecords.hasAnyRecord || personalRecords.stepGoalDaysTotal > 0) {
+                item {
+                    PersonalRecordsSection(
+                        report = personalRecords,
+                        zone = zone,
+                        onOpenWorkout = onWorkoutClick
+                    )
+                }
             }
 
             item {
@@ -495,6 +517,172 @@ private fun MiniWeekBars(bars: List<DayBar>) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PersonalRecordsSection(
+    report: PersonalRecordsReport,
+    zone: ZoneId,
+    onOpenWorkout: (SavedWorkout) -> Unit
+) {
+    val dateFmt = remember { java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        CmfSectionLabel(stringResource(R.string.pr_section_title))
+        Column(
+            modifier = Modifier.fillMaxWidth().cmfCard().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PrStreakChip(
+                    value = stringResource(R.string.pr_days_fmt, report.currentStepStreakDays),
+                    label = stringResource(R.string.pr_current_streak),
+                    highlighted = report.currentStepStreakDays > 0,
+                    modifier = Modifier.weight(1f)
+                )
+                PrStreakChip(
+                    value = stringResource(R.string.pr_days_fmt, report.bestStepStreakDays),
+                    label = stringResource(R.string.pr_best_streak),
+                    highlighted = false,
+                    modifier = Modifier.weight(1f)
+                )
+                PrStreakChip(
+                    value = "${report.totalWorkouts}",
+                    label = stringResource(R.string.pr_total_sessions),
+                    highlighted = false,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            val items = buildList<Triple<String, String, Pair<String, SavedWorkout?>>> {
+                report.bestStepsDay?.let { r ->
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_best_steps),
+                            NumberFormat.getIntegerInstance().format(r.steps),
+                            r.date.format(dateFmt) to null
+                        )
+                    )
+                }
+                report.longestDistanceWorkout?.let { w ->
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_longest_distance),
+                            String.format(Locale.US, "%.2f km", w.distanceKm),
+                            "${w.type} · ${w.startTime.atZone(zone).format(dateFmt)}" to w
+                        )
+                    )
+                }
+                report.fastestPaceWorkout?.let { p ->
+                    val mins = p.paceSecPerKm / 60
+                    val secs = p.paceSecPerKm % 60
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_fastest_pace),
+                            String.format(Locale.US, "%d:%02d /km", mins, secs),
+                            "${p.workout.type} · ${p.workout.startTime.atZone(zone).format(dateFmt)}" to p.workout
+                        )
+                    )
+                }
+                report.longestWorkout?.let { w ->
+                    val totalMin = if (w.durationSeconds > 0) (w.durationSeconds / 60).coerceAtLeast(1) else w.durationMinutes
+                    val hrs = totalMin / 60
+                    val rem = totalMin % 60
+                    val formatted = if (hrs > 0) "${hrs}h ${rem}m" else "${totalMin}m"
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_longest_session),
+                            formatted,
+                            "${w.type} · ${w.startTime.atZone(zone).format(dateFmt)}" to w
+                        )
+                    )
+                }
+                report.highestCalorieWorkout?.let { w ->
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_most_calories),
+                            "${w.caloriesKcal} kcal",
+                            "${w.type} · ${w.startTime.atZone(zone).format(dateFmt)}" to w
+                        )
+                    )
+                }
+                report.bestSleepDay?.let { s ->
+                    add(
+                        Triple(
+                            stringResource(R.string.pr_best_sleep),
+                            "${s.totalMinutes / 60}h ${s.totalMinutes % 60}m",
+                            s.date.format(dateFmt) to null
+                        )
+                    )
+                }
+            }
+
+            items.forEachIndexed { idx, (label, value, meta) ->
+                if (idx > 0) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(CmfOutlineVariant.copy(alpha = 0.35f)))
+                }
+                val (sub, linkedWorkout) = meta
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (linkedWorkout != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable { onOpenWorkout(linkedWorkout) }
+                            else Modifier
+                        )
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Outlined.EmojiEvents,
+                        null,
+                        tint = if (idx == 0) CmfPrimary else CmfOnSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(label, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CmfOnSurface)
+                        Text(sub, fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(value, fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = CmfOnSurface)
+                    if (linkedWorkout != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Outlined.ChevronRight, null, tint = CmfOnSurfaceVariant, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrStreakChip(
+    value: String,
+    label: String,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (highlighted) CmfPrimaryContainer.copy(alpha = 0.12f) else CmfSurfaceContainer)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            fontFamily = HeadlineFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+            color = if (highlighted) CmfPrimary else CmfOnSurface
+        )
+        Text(
+            text = label,
+            fontFamily = InterFontFamily,
+            fontSize = 10.sp,
+            color = CmfOnSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

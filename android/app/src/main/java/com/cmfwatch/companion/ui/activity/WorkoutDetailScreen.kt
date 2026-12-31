@@ -1,6 +1,9 @@
 package com.cmfwatch.companion.ui.activity
 
 import android.text.format.DateFormat
+import androidx.compose.runtime.collectAsState
+import com.cmfwatch.companion.features.AppUnits
+import com.cmfwatch.companion.features.WatchSettingsStore
 import com.cmfwatch.companion.ui.export.WorkoutFileExporter
 import com.cmfwatch.companion.ui.export.WorkoutShareImageRenderer
 import androidx.compose.foundation.Canvas
@@ -153,6 +156,7 @@ fun WorkoutDetailScreen(
     val physiology = remember(workout, hrSamples) {
         WorkoutAnalytics.analyzePhysiology(workout, hrSamples)
     }
+    val distMetric = WatchSettingsStore.getInstance(context).settings.collectAsState().value.effectiveDistanceMetric()
 
     val durationPair = remember(workout) { formatDurationDisplay(workout) }
     val durationValue = if (durationPair.second.isNotBlank()) "${durationPair.first} ${durationPair.second}" else durationPair.first
@@ -296,7 +300,7 @@ fun WorkoutDetailScreen(
                             tint = CmfPrimary,
                             label = stringResource(R.string.workout_distance_label),
                             value = if (workout.distanceKm > 0f) {
-                                "${String.format(Locale.US, "%.2f", workout.distanceKm)} km"
+                                AppUnits.formatDistance(workout.distanceKm, distMetric)
                             } else "--",
                             modifier = Modifier.weight(1f)
                         )
@@ -317,14 +321,14 @@ fun WorkoutDetailScreen(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
                             label = stringResource(R.string.workout_avg_speed),
-                            value = averageSpeedKmh?.let { String.format(Locale.US, "%.2f km/h", it) } ?: "--",
+                            value = averageSpeedKmh?.let { AppUnits.formatSpeed(it, distMetric) } ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                         DetailMetricTile(
                             icon = Icons.Outlined.Straighten,
                             tint = CmfPrimary,
                             label = stringResource(R.string.workout_avg_pace),
-                            value = averagePaceSecPerKm?.let(::formatPace) ?: "--",
+                            value = averagePaceSecPerKm?.let { AppUnits.formatPace(it, distMetric) } ?: "--",
                             modifier = Modifier.weight(1f)
                         )
                         if (sport.isGpsEnabled || fastestGpsPaceSecPerKm != null) {
@@ -332,7 +336,7 @@ fun WorkoutDetailScreen(
                                 icon = Icons.Outlined.Straighten,
                                 tint = CmfPrimary,
                                 label = stringResource(R.string.workout_max_pace),
-                                value = fastestGpsPaceSecPerKm?.let(::formatPace) ?: "--",
+                                value = fastestGpsPaceSecPerKm?.let { AppUnits.formatPace(it, distMetric) } ?: "--",
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -490,11 +494,6 @@ private fun ExportActionPill(
             }
         )
     }
-}
-
-private fun formatPace(secondsPerKm: Double): String {
-    val seconds = secondsPerKm.toInt().coerceAtLeast(0)
-    return "%d:%02d /km".format(seconds / 60, seconds % 60)
 }
 
 private fun fastestGpsPaceSecPerKm(points: List<WorkoutGpsPoint>): Double? {

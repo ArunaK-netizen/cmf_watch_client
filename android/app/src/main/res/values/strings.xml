@@ -420,7 +420,7 @@
     <string name="workouts_from_sessions">from %1$d sessions</string>
     <string name="workouts_no_sessions">No sessions</string>
     <string name="workouts_kcal_burned">kcal burned</string>
-    <string name="workouts_weekly_goal_fmt">of %1$s km weekly goal</string>
+    <string name="workouts_weekly_goal_fmt">of %1$s weekly goal</string>
     <string name="workouts_day_goal_fmt">of %1$s goal</string>
     <string name="goals_dialog_title">Training goals</string>
     <string name="goals_dialog_sub">Daily targets shown in your Activity Rings &amp; watch</string>
@@ -428,8 +428,8 @@
     <string name="goals_calories_kcal">Calories (kcal)</string>
     <string name="goals_exercise_min">Exercise (min)</string>
     <string name="goals_stand_hrs">Stand (hrs)</string>
-    <string name="goals_daily_km">Daily (km)</string>
-    <string name="goals_weekly_km">Weekly (km)</string>
+    <string name="goals_daily_km">Daily (%1$s)</string>
+    <string name="goals_weekly_km">Weekly (%1$s)</string>
     <string name="goals_sleep_hours">Sleep goal (hours)</string>
 
     <!-- Watch Faces Extras -->

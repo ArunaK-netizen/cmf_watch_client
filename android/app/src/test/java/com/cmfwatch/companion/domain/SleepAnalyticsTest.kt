@@ -157,4 +157,24 @@ class SleepAnalyticsTest {
         assertNull(day.mainSession)
         assertEquals(listOf(napOnly), day.naps)
     }
+
+    @Test
+    fun orderedNightsKeepsFullSessionWhenDuplicateStartTimeExists() {
+        val start = ZonedDateTime.of(2026, 12, 30, 0, 0, 0, 0, utc).toInstant()
+        val partial = SleepSession(
+            startTime = start,
+            endTime = start.plusSeconds(3 * 3600L),
+            totalSleepMinutes = 170,
+            epochs = emptyList()
+        )
+        val full = SleepSession(
+            startTime = start,
+            endTime = start.plusSeconds(8 * 3600L),
+            totalSleepMinutes = 460,
+            epochs = emptyList()
+        )
+        val ordered = SleepAnalytics.orderedNights(listOf(partial, full))
+        assertEquals(1, ordered.size)
+        assertEquals(460, ordered.single().totalSleepMinutes)
+    }
 }

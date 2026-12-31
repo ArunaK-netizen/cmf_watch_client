@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -86,6 +88,18 @@ class WatchFeatureController private constructor(context: Context) {
                 }
             }
         }
+        scope.launch {
+            var lastSentCallReminder: Boolean? = null
+            store.notifications
+                .map { it.enabled && it.calls }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    if (lastSentCallReminder != null && ble.connectionState.value.isReady()) {
+                        send(WatchCommands.CALL_REMINDER, WatchCommands.callReminder(enabled), "call reminder")
+                    }
+                    lastSentCallReminder = enabled
+                }
+        }
         rescheduleDnd()
         MediaBridge.start(app)
     }
@@ -145,12 +159,19 @@ class WatchFeatureController private constructor(context: Context) {
         if (s.syncTimeFormat || s.timeFormatMode != TimeFormatMode.SYSTEM) {
             send(WatchCommands.TIME_FORMAT, WatchCommands.timeFormat(s.resolveIs24Hour(app)), "time format")
         }
-        s.metricUnits?.let { pushUnits(it) }
+        s.effectiveDistanceMetricSetting()?.let {
+            send(WatchCommands.UNIT_LENGTH, WatchCommands.units(it), "length unit")
+        }
+        s.effectiveTemperatureMetricSetting()?.let {
+            send(WatchCommands.UNIT_TEMPERATURE, WatchCommands.units(it), "temperature unit")
+        }
         s.continuousHeartRate?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.HEART_RATE, it), "hr") }
         s.allDaySpo2?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.SPO2, it), "spo2") }
         s.stressMonitoring?.let { send(WatchCommands.MONITORING, WatchCommands.monitoring(WatchCommands.Monitor.STRESS, it), "stress") }
         s.wristRaise?.let { send(WatchCommands.WRIST_RAISE, WatchCommands.wristRaise(it), "raise") }
         s.effectiveDoNotDisturb()?.let { sendDnd(it) }
+        val callReminderOn = store.notifications.value.enabled && store.notifications.value.calls
+        send(WatchCommands.CALL_REMINDER, WatchCommands.callReminder(callReminderOn), "call reminder")
         rescheduleDnd()
         s.workoutDetection?.let { send(WatchCommands.SPORT_DETECTION, WatchCommands.sportDetection(it), "sport detection") }
         s.heartAlerts?.let { pushHeartAlerts(it) }
@@ -428,8 +449,20 @@ class WatchFeatureController private constructor(context: Context) {
     }
 
     fun setMetricUnits(metric: Boolean, onResult: (Boolean) -> Unit = {}) {
-        store.updateSettings { it.copy(metricUnits = metric) }
+        store.updateSettings {
+            it.copy(metricUnits = metric, distanceMetric = metric, temperatureMetric = metric)
+        }
         launchSend(onResult) { pushUnits(metric) }
+    }
+
+    fun setDistanceUnit(metric: Boolean, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(distanceMetric = metric, metricUnits = metric) }
+        launchSend(onResult) { send(WatchCommands.UNIT_LENGTH, WatchCommands.units(metric), "length unit") }
+    }
+
+    fun setTemperatureUnit(metric: Boolean, onResult: (Boolean) -> Unit = {}) {
+        store.updateSettings { it.copy(temperatureMetric = metric) }
+        launchSend(onResult) { send(WatchCommands.UNIT_TEMPERATURE, WatchCommands.units(metric), "temperature unit") }
     }
 
     fun setSyncTimeFormat(on: Boolean, onResult: (Boolean) -> Unit = {}) {

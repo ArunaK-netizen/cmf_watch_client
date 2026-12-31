@@ -2,6 +2,8 @@ package com.cmfwatch.companion.ui.activity
 
 import android.widget.Toast
 import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.AppUnits
+import com.cmfwatch.companion.features.WatchSettingsStore
 import com.cmfwatch.companion.ui.export.ReportPdfExporter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -161,6 +163,7 @@ fun ActivityScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val distMetric = WatchSettingsStore.getInstance(context).settings.collectAsState().value.effectiveDistanceMetric()
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val goalStore = remember { UserGoalStore(context) }
@@ -280,8 +283,8 @@ fun ActivityScreen(
                         )
                         DashboardMetricTile(
                             title = stringResource(R.string.workout_distance_label),
-                            value = summary.todayDistanceKm?.let { String.format(Locale.US, "%.1f km", it) } ?: "--",
-                            subtitle = stringResource(R.string.workouts_day_goal_fmt, String.format(Locale.US, "%.1f km", goals.distanceGoalKm)),
+                            value = summary.todayDistanceKm?.let { AppUnits.formatDistance(it, distMetric, decimals = 1) } ?: "--",
+                            subtitle = stringResource(R.string.workouts_day_goal_fmt, AppUnits.formatDistance(goals.distanceGoalKm, distMetric, decimals = 1)),
                             goalProgress = summary.todayDistanceKm?.div(goals.distanceGoalKm.coerceAtLeast(0.1f)),
                             modifier = Modifier.weight(1f),
                             onClick = onOpenDistance
@@ -460,14 +463,15 @@ private fun WeeklyTrainingGlance(
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(R.string.workouts_distance), fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, letterSpacing = .5.sp, color = CmfOnSurfaceVariant)
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(String.format(Locale.US, "%.1f", weeklyKm), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
+                    Text(AppUnits.formatDistanceNumber(weeklyKm, distMetric, decimals = 1), fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
                     Spacer(Modifier.width(4.dp))
-                    Text("km", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
+                    Text(AppUnits.distanceUnitLabel(distMetric), fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = CmfOnSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
                 }
-                Text(stringResource(R.string.workouts_weekly_goal_fmt, String.format(Locale.US, "%.0f", weeklyGoalKm)), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
+                Text(stringResource(R.string.workouts_weekly_goal_fmt, AppUnits.formatDistance(weeklyGoalKm, distMetric, decimals = 0)), fontFamily = InterFontFamily, fontSize = 11.sp, color = CmfOnSurfaceVariant)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text("$goalPct%", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = CmfPrimary)
@@ -554,6 +558,7 @@ private fun PersonalRecordsSection(
                 )
             }
 
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
             val items = buildList<Triple<String, String, Pair<String, SavedWorkout?>>> {
                 report.bestStepsDay?.let { r ->
                     add(
@@ -568,18 +573,16 @@ private fun PersonalRecordsSection(
                     add(
                         Triple(
                             stringResource(R.string.pr_longest_distance),
-                            String.format(Locale.US, "%.2f km", w.distanceKm),
+                            AppUnits.formatDistance(w.distanceKm, distMetric),
                             "${w.type} · ${w.startTime.atZone(zone).format(dateFmt)}" to w
                         )
                     )
                 }
                 report.fastestPaceWorkout?.let { p ->
-                    val mins = p.paceSecPerKm / 60
-                    val secs = p.paceSecPerKm % 60
                     add(
                         Triple(
                             stringResource(R.string.pr_fastest_pace),
-                            String.format(Locale.US, "%d:%02d /km", mins, secs),
+                            AppUnits.formatPace(p.paceSecPerKm.toDouble(), distMetric),
                             "${p.workout.type} · ${p.workout.startTime.atZone(zone).format(dateFmt)}" to p.workout
                         )
                     )
@@ -903,8 +906,9 @@ private fun DailyStepsCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
             Text(
-                text = distanceKm?.let { "${String.format(Locale.US, "%.2f", it)} km walked" } ?: "Distance --",
+                text = distanceKm?.let { "${AppUnits.formatDistance(it, distMetric)} walked" } ?: "Distance --",
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
@@ -943,6 +947,7 @@ private fun WeeklyVolumeCard(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -963,7 +968,7 @@ private fun WeeklyVolumeCard(
                 }
                 Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
                     Text(
-                        text = if (weeklyKm > 0f) String.format(Locale.US, "%.1f", weeklyKm) else "--",
+                        text = if (weeklyKm > 0f) AppUnits.formatDistanceNumber(weeklyKm, distMetric, decimals = 1) else "--",
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 48.sp,
@@ -971,7 +976,7 @@ private fun WeeklyVolumeCard(
                         color = CmfOnSurface
                     )
                     Text(
-                        text = " km",
+                        text = " ${AppUnits.distanceUnitLabel(distMetric)}",
                         fontFamily = HeadlineFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 18.sp,
@@ -988,7 +993,7 @@ private fun WeeklyVolumeCard(
                 horizontalAlignment = Alignment.End
             ) {
                 Text(
-                    text = "GOAL (${weeklyGoal.roundToInt()} km)",
+                    text = "GOAL (${AppUnits.formatDistance(weeklyGoal, distMetric, decimals = 0)})",
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 11.sp,
@@ -1668,8 +1673,9 @@ private fun LatestSessionCard(
                 )
             }
         } else {
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
             val distanceText = if (tracksDistance) {
-                workout.distanceKm.takeIf { it > 0f }?.let { String.format(Locale.US, "%.2f km", it) } ?: "--"
+                workout.distanceKm.takeIf { it > 0f }?.let { AppUnits.formatDistance(it, distMetric) } ?: "--"
             } else workout.caloriesKcal.takeIf { it > 0 }?.let { "$it kcal" } ?: "--"
             val heartRateText = avgHr?.let { "$it bpm" } ?: "--"
             val heartRateDetail = maxHr?.let { "Max $it bpm" }.orEmpty()
@@ -1814,12 +1820,18 @@ fun GoalSettingsDialog(
     onDismiss: () -> Unit,
     onSave: (UserGoals) -> Unit
 ) {
+    val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
+    val unitLabel = AppUnits.distanceUnitLabel(distMetric)
     var stepInput by remember { mutableStateOf(currentGoals.stepGoal.toString()) }
     var calInput by remember { mutableStateOf(currentGoals.caloriesGoal.toString()) }
     var exerciseInput by remember { mutableStateOf(currentGoals.exerciseMinutesGoal.toString()) }
     var standInput by remember { mutableStateOf(currentGoals.standHoursGoal.toString()) }
-    var distInput by remember { mutableStateOf(currentGoals.distanceGoalKm.toString()) }
-    var weeklyInput by remember { mutableStateOf(currentGoals.weeklyDistanceGoalKm.toString()) }
+    var distInput by remember(distMetric) {
+        mutableStateOf(AppUnits.formatDistanceNumber(currentGoals.distanceGoalKm, distMetric, decimals = 1))
+    }
+    var weeklyInput by remember(distMetric) {
+        mutableStateOf(AppUnits.formatDistanceNumber(currentGoals.weeklyDistanceGoalKm, distMetric, decimals = 1))
+    }
     var sleepHoursInput by remember {
         val h = currentGoals.sleepGoalMinutes / 60f
         mutableStateOf(if (currentGoals.sleepGoalMinutes % 60 == 0) h.toInt().toString() else String.format(Locale.US, "%.1f", h))
@@ -1844,14 +1856,20 @@ fun GoalSettingsDialog(
                     val sleepMin = sleepHoursInput.toFloatOrNull()
                         ?.let { kotlin.math.round(it * 60f).toInt().coerceIn(240, 1440) }
                         ?: currentGoals.sleepGoalMinutes
+                    val dailyKm = distInput.toFloatOrNull()?.let {
+                        if (distMetric) it else AppUnits.milesToKm(it)
+                    } ?: currentGoals.distanceGoalKm
+                    val weeklyKm = weeklyInput.toFloatOrNull()?.let {
+                        if (distMetric) it else AppUnits.milesToKm(it)
+                    } ?: currentGoals.weeklyDistanceGoalKm
                     onSave(
                         currentGoals.copy(
                             stepGoal = (stepInput.toIntOrNull() ?: currentGoals.stepGoal).coerceAtLeast(500),
                             caloriesGoal = (calInput.toIntOrNull() ?: currentGoals.caloriesGoal).coerceAtLeast(50),
                             exerciseMinutesGoal = (exerciseInput.toIntOrNull() ?: currentGoals.exerciseMinutesGoal).coerceIn(5, 360),
                             standHoursGoal = (standInput.toIntOrNull() ?: currentGoals.standHoursGoal).coerceIn(1, 24),
-                            distanceGoalKm = (distInput.toFloatOrNull() ?: currentGoals.distanceGoalKm).coerceAtLeast(0.5f),
-                            weeklyDistanceGoalKm = (weeklyInput.toFloatOrNull() ?: currentGoals.weeklyDistanceGoalKm).coerceAtLeast(1f),
+                            distanceGoalKm = dailyKm.coerceAtLeast(0.5f),
+                            weeklyDistanceGoalKm = weeklyKm.coerceAtLeast(1f),
                             sleepGoalMinutes = sleepMin
                         )
                     )
@@ -1910,7 +1928,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = distInput,
                     onValueChange = { distInput = it },
-                    label = { Text(stringResource(R.string.goals_daily_km), fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_daily_km, unitLabel), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1920,7 +1938,7 @@ fun GoalSettingsDialog(
                 OutlinedTextField(
                     value = weeklyInput,
                     onValueChange = { weeklyInput = it },
-                    label = { Text(stringResource(R.string.goals_weekly_km), fontSize = 12.sp) },
+                    label = { Text(stringResource(R.string.goals_weekly_km, unitLabel), fontSize = 12.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -1994,14 +2012,15 @@ private fun averagePace(workouts: List<SavedWorkout>): String {
     return "${m}'${s.toString().padStart(2, '0')}\""
 }
 
-internal fun formatPace(workout: SavedWorkout): String {
+internal fun formatPace(workout: SavedWorkout, distanceMetric: Boolean = true): String {
     if (workout.distanceKm < 0.01f) return "--"
-    val durationMin = if (workout.durationSeconds > 0) workout.durationSeconds / 60.0f else workout.durationMinutes.toFloat()
-    if (durationMin <= 0f) return "--"
-    val paceMin = durationMin / workout.distanceKm
-    if (paceMin > 1440.0f || paceMin.isInfinite() || paceMin.isNaN()) return "--"
-    val m = paceMin.toInt()
-    val s = ((paceMin - m) * 60).roundToInt().coerceIn(0, 59)
+    val durationSec = if (workout.durationSeconds > 0) workout.durationSeconds.toDouble() else workout.durationMinutes * 60.0
+    if (durationSec <= 0.0) return "--"
+    val secPerKm = durationSec / workout.distanceKm
+    if ((secPerKm / 60.0) > 1440.0 || secPerKm.isInfinite() || secPerKm.isNaN()) return "--"
+    val secs = AppUnits.paceSeconds(secPerKm, distanceMetric)
+    val m = secs / 60
+    val s = secs % 60
     return "${m}'${s.toString().padStart(2, '0')}\""
 }
 
@@ -2188,6 +2207,9 @@ private fun WorkoutHistoryRow(
         }
 
         Column(horizontalAlignment = Alignment.End) {
+            val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
+            val paceUnit = AppUnits.paceUnitLabel(distMetric)
+            val pace = formatPace(session, distMetric)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = durationStr,
@@ -2198,7 +2220,7 @@ private fun WorkoutHistoryRow(
                 )
                 if (hasDistance) {
                     Text(
-                        text = " · ${String.format(Locale.US, "%.2f", session.distanceKm)} km",
+                        text = " · ${AppUnits.formatDistance(session.distanceKm, distMetric)}",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp,
@@ -2228,7 +2250,7 @@ private fun WorkoutHistoryRow(
                 }
                 if (hasDistance && pace != "--") {
                     Text(
-                        text = "· $pace/km",
+                        text = "· $pace$paceUnit",
                         fontFamily = InterFontFamily,
                         fontSize = 11.sp,
                         color = CmfTertiary
@@ -2447,10 +2469,8 @@ private fun LiveWorkoutCard(
                     )
                 }
                 if ((distanceMeters ?: 0) > 0) {
-                    val distVal = if (distanceMeters!! >= 1000) {
-                        String.format(Locale.US, "%.2f", distanceMeters / 1000f)
-                    } else distanceMeters.toString()
-                    val distUnit = if (distanceMeters >= 1000) "km" else "m"
+                    val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
+                    val (distVal, distUnit) = AppUnits.formatShortDistanceMeters(distanceMeters!!, distMetric)
                     MetricCell(
                         modifier = Modifier.weight(1f),
                         label = stringResource(R.string.workout_distance_label),

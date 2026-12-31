@@ -294,4 +294,51 @@ class NotificationFilterTest {
             )
         )
     }
+
+    @Test
+    fun `call detection and callPerson fallback handle CallStyle without EXTRA_TITLE or category`() {
+        assertTrue(
+            WatchNotificationListener.isCallNotification(
+                category = null,
+                template = "android.app.Notification\$CallStyle",
+                callType = -1
+            )
+        )
+        assertTrue(
+            WatchNotificationListener.isCallNotification(
+                category = null,
+                template = null,
+                callType = 1
+            )
+        )
+        assertFalse(
+            WatchNotificationListener.isCallNotification(
+                category = "msg",
+                template = "android.app.Notification\$MessagingStyle",
+                callType = -1
+            )
+        )
+        org.junit.Assert.assertEquals(
+            "Mom",
+            WatchNotificationListener.resolveCallTitle(
+                extraTitle = "",
+                callPersonName = "Mom",
+                callPersonUri = "tel:%2B919876543210",
+                fallbackLabel = "Phone"
+            )
+        )
+        org.junit.Assert.assertEquals(
+            "+919876543210",
+            WatchNotificationListener.resolveCallTitle(
+                extraTitle = "   ",
+                callPersonName = null,
+                callPersonUri = "tel:%2B919876543210",
+                fallbackLabel = "Phone"
+            )
+        )
+        org.junit.Assert.assertEquals(
+            com.cmfwatch.companion.ble.WatchCommands.Icon.PHONE,
+            com.cmfwatch.companion.ble.WatchCommands.iconFor("com.samsung.android.incallui")
+        )
+    }
 }

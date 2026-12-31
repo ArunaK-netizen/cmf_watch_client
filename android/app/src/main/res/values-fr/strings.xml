@@ -420,7 +420,7 @@
     <string name="workouts_from_sessions">sur %1$d séances</string>
     <string name="workouts_no_sessions">Aucune séance</string>
     <string name="workouts_kcal_burned">kcal brûlées</string>
-    <string name="workouts_weekly_goal_fmt">sur %1$s km par semaine</string>
+    <string name="workouts_weekly_goal_fmt">sur %1$s par semaine</string>
     <string name="workouts_day_goal_fmt">objectif %1$s</string>
     <string name="goals_dialog_title">Objectifs d\'entraînement</string>
     <string name="goals_dialog_sub">Cibles quotidiennes pour les anneaux et la montre</string>
@@ -428,8 +428,8 @@
     <string name="goals_calories_kcal">Calories (kcal)</string>
     <string name="goals_exercise_min">Exercice (min)</string>
     <string name="goals_stand_hrs">Debout (h)</string>
-    <string name="goals_daily_km">Quotidien (km)</string>
-    <string name="goals_weekly_km">Hebdomadaire (km)</string>
+    <string name="goals_daily_km">Quotidien (%1$s)</string>
+    <string name="goals_weekly_km">Hebdomadaire (%1$s)</string>
     <string name="goals_sleep_hours">Sommeil (heures)</string>
 
     <!-- Cadrans -->

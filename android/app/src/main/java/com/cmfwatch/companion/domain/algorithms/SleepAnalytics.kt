@@ -133,6 +133,11 @@ object SleepAnalytics {
     fun orderedNights(sessions: List<SleepSession>): List<SleepSession> =
         sessions
             .filter { it.endTime.isAfter(it.startTime) && it.totalSleepMinutes > 0 }
+            .sortedWith(
+                compareBy<SleepSession> { it.startTime }
+                    .thenByDescending { it.endTime }
+                    .thenByDescending { it.totalSleepMinutes }
+            )
             .distinctBy { it.startTime }
             .sortedBy { it.endTime }
 

@@ -1330,7 +1330,13 @@ class CmfBleManager private constructor(private val context: Context) {
             }
 
             cmd1 == 0x0058 && cmd2 == 0x0001 -> {
-                TelemetryDecoders.decodeSleepData(payload)?.let { _sleepSessions.tryEmit(it) }
+                val decoded = TelemetryDecoders.decodeSleepData(payload)
+                if (decoded != null) {
+                    BleDiagnosticsLog.recordInfo("Sleep RX: ${decoded.totalSleepMinutes}m (${decoded.epochs.size} stages)")
+                    _sleepSessions.tryEmit(decoded)
+                } else {
+                    BleDiagnosticsLog.recordInfo("Sleep RX skipped (len=${payload.size})")
+                }
             }
 
             (cmd1 == 0x0057 || cmd1 == 0x0160) && cmd2 == 0x0001 -> handleWorkoutSummary(payload, isV3 = cmd1 == 0x0160)
@@ -2120,13 +2126,27 @@ class CmfBleManager private constructor(private val context: Context) {
     private fun createSystemBondIfNeeded(device: BluetoothDevice) {
         // Bonding after authentication lets the watch appear in system Bluetooth settings and
         // enables its call/notification features. CMF watches reject bonding before auth.
+        // Prefer TRANSPORT_BREDR (Classic BT) so Android configures HFP and wristwatch CoD cleanly,
+        // falling back to public createBond() if hidden-API reflection is blocked.
         try {
             when (device.bondState) {
                 BluetoothDevice.BOND_BONDED, BluetoothDevice.BOND_BONDING -> return
             }
             registerBondReceiver(device.address)
-            if (!device.createBond()) unregisterBondReceiver()
+            val bredrStarted = runCatching {
+                val method = device.javaClass.getMethod("createBond", Int::class.javaPrimitiveType)
+                (method.invoke(device, BluetoothDevice.TRANSPORT_BREDR) as? Boolean) == true
+            }.getOrDefault(false)
+            val started = bredrStarted || device.createBond()
+            if (started) {
+                val mode = if (bredrStarted) "BREDR" else "AUTO"
+                Log.i(TAG, "System bond requested (transport=$mode)")
+                BleDiagnosticsLog.recordInfo("System bond requested (transport=$mode)")
+            } else {
+                unregisterBondReceiver()
+            }
         } catch (e: SecurityException) {
+            unregisterBondReceiver()
             Log.w(TAG, "createBond not permitted: ${e.message}")
         }
     }

@@ -142,10 +142,12 @@ fun ActiveWorkoutScreen(
                         MiniStat(Modifier.weight(1f), "Calories", "$it kcal")
                     }
                     if ((distanceMeters ?: 0) > 0) {
-                        val distLabel = if (distanceMeters!! >= 1000) {
-                            String.format(java.util.Locale.US, "%.2f km", distanceMeters / 1000f)
-                        } else "$distanceMeters m"
-                        MiniStat(Modifier.weight(1f), "Distance", distLabel)
+                        val distMetric = com.cmfwatch.companion.features.WatchSettingsStore
+                            .getInstance(androidx.compose.ui.platform.LocalContext.current)
+                            .settings.collectAsState().value.effectiveDistanceMetric()
+                        val (distVal, distUnit) = com.cmfwatch.companion.features.AppUnits
+                            .formatShortDistanceMeters(distanceMeters!!, distMetric)
+                        MiniStat(Modifier.weight(1f), "Distance", "$distVal $distUnit")
                     } else if ((steps ?: 0) > 0) {
                         MiniStat(Modifier.weight(1f), "Steps", steps.toString())
                     }

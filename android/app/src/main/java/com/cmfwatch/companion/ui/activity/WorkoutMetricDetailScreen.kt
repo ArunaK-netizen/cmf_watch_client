@@ -26,7 +26,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import com.cmfwatch.companion.features.AppUnits
+import com.cmfwatch.companion.features.WatchSettingsStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +92,7 @@ fun WorkoutMetricDetailScreen(
     val today = LocalDate.now(zone)
     val context = LocalContext.current
     val is24h = remember(context) { AppTimeFormat.is24Hour(context) }
+    val distMetric = WatchSettingsStore.getInstance(context).settings.collectAsState().value.effectiveDistanceMetric()
     val goals = remember(context) { UserGoalStore(context).getGoals() }
     var period by rememberSaveable(page) { mutableStateOf(TrendPeriod.DAY) }
     var offset by rememberSaveable(page, period) { mutableIntStateOf(0) }
@@ -174,7 +178,7 @@ fun WorkoutMetricDetailScreen(
                 }
                 item {
                     StatSummaryCard(if (period == TrendPeriod.DAY) "Daily movement" else "Period totals", listOf(
-                        "Distance" to (distanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: "--"),
+                        "Distance" to (distanceKm?.let { AppUnits.formatDistance(it.toFloat(), distMetric) } ?: "--"),
                         "Calories" to (calories?.let { "$it kcal" } ?: "--")
                     ))
                 }
@@ -203,7 +207,7 @@ fun WorkoutMetricDetailScreen(
                         WorkoutPeriodNavigation(window.title, offset, onEarlier = { offset-- }, onLater = { offset++ })
                         SectionLabel("DISTANCE · WATCH INTERVALS", Icons.Outlined.GpsFixed)
                         Text(
-                            distanceMeters?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.2f km", it / 1000.0) } ?: "--",
+                            distanceMeters?.takeIf { it > 0.0 }?.let { AppUnits.formatDistance((it / 1000.0).toFloat(), distMetric) } ?: "--",
                             fontFamily = HeadlineFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 34.sp,
@@ -283,7 +287,7 @@ fun WorkoutMetricDetailScreen(
                     Column(Modifier.fillMaxWidth().cmfCard().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         WorkoutPeriodNavigation(window.title, offset, onEarlier = { offset-- }, onLater = { offset++ })
                         SectionLabel("DISTANCE", Icons.Outlined.Straighten)
-                        Text(if (distance > 0.0) String.format(Locale.US, "%.2f km", distance) else "--", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
+                        Text(if (distance > 0.0) AppUnits.formatDistance(distance.toFloat(), distMetric) else "--", fontFamily = HeadlineFontFamily, fontWeight = FontWeight.Bold, fontSize = 34.sp, color = CmfOnSurface)
                         Text("${workouts.size} workouts  ·  ${duration / 60} active min", fontFamily = InterFontFamily, fontSize = 12.sp, color = CmfOnSurfaceVariant)
                         WorkoutRangeChart(
                             values = values,
@@ -329,7 +333,7 @@ fun WorkoutMetricDetailScreen(
                 item {
                     StatSummaryCard("Period totals", listOf(
                         "Active time" to "$durationMinutes min",
-                        "Distance" to if (distance > 0.0) String.format(Locale.US, "%.2f km", distance) else "--",
+                        "Distance" to if (distance > 0.0) AppUnits.formatDistance(distance.toFloat(), distMetric) else "--",
                         "Calories" to (workouts.sumOf { it.caloriesKcal }.takeIf { it > 0 }?.let { "$it kcal" } ?: "--"),
                         "Peak heart rate" to (workouts.mapNotNull { it.maxHr.takeIf { hr -> hr > 0 } }.maxOrNull()?.let { "$it bpm" } ?: "--"),
                         "Watch training load" to (workouts.mapNotNull { it.watchTrainingLoad }.takeIf { it.isNotEmpty() }?.sum()?.toString() ?: "--")
@@ -431,8 +435,9 @@ private fun StatSummaryCard(title: String, values: List<Pair<String, String>>) {
 
 @Composable
 private fun WorkoutHistoryRow(workout: SavedWorkout, onClick: () -> Unit) {
+    val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
     val duration = formatDurationDisplay(workout).let { (value, unit) -> if (unit.isBlank()) value else "$value $unit" }
-    val distance = workout.distanceKm.takeIf { it > 0f }?.let { String.format(Locale.US, "%.2f km", it) } ?: "--"
+    val distance = workout.distanceKm.takeIf { it > 0f }?.let { AppUnits.formatDistance(it, distMetric) } ?: "--"
     val directMetrics = buildList {
         add(duration)
         add(distance)

@@ -24,6 +24,7 @@ object WatchCommands {
     val WRIST_RAISE = 0x0062 to 0x0001
     val TIME_FORMAT = 0x005F to 0x0001
     val DO_NOT_DISTURB = 0x0099 to 0x0001
+    val CALL_REMINDER = 0xFFFF to 0x9066
     val UNIT_LENGTH = 0xFFFF to 0x9067
     val UNIT_TEMPERATURE = 0xFFFF to 0x9068
     val SLEEP_TARGET = 0xFFFF to 0x9074
@@ -101,7 +102,9 @@ object WatchCommands {
         "com.nothing.messaging" to Icon.SMS,
         "com.google.android.dialer" to Icon.PHONE,
         "com.android.dialer" to Icon.PHONE,
+        "com.android.incallui" to Icon.PHONE,
         "com.samsung.android.dialer" to Icon.PHONE,
+        "com.samsung.android.incallui" to Icon.PHONE,
         "com.android.server.telecom" to Icon.PHONE
     )
 
@@ -284,6 +287,9 @@ object WatchCommands {
 
     /** Do Not Disturb master switch (`0x0099 to 0x0001`, verified in fw 1.0.0.73 `0x100d4f02`): `[0x01/0x00]`. */
     fun doNotDisturb(enabled: Boolean): ByteArray = byteArrayOf(if (enabled) 1 else 0)
+
+    /** Watch Bluetooth HFP incoming call alert switch (`0xFFFF / 0x9066`): `[0x01, 0x01/0x00]`. */
+    fun callReminder(enabled: Boolean): ByteArray = byteArrayOf(0x01, if (enabled) 0x01 else 0x00)
 
     /** Automatic workout detection toggle (`0xFFFF / 0x907A`, verified in fw 1.0.0.73 `0x100ce3fc`): `[0x01, 0x01/0x00]`. */
     fun sportDetection(enabled: Boolean): ByteArray = byteArrayOf(0x01, if (enabled) 1 else 0)

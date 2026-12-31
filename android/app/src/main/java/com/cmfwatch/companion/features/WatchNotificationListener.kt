@@ -37,7 +37,16 @@ class WatchNotificationListener : NotificationListenerService() {
     private val sent = LinkedHashMap<String, Int>()
     /** (package + title) → epoch ms of last forwarded non-call notification for burst cooldown. */
     private val lastForwardedAtMs = LinkedHashMap<String, Long>()
+    /** key → last call diagnostic signature so repeated call updates don't spam diagnostics. */
+    private val callDiagSeen = LinkedHashMap<String, String>()
     private var navGateState = NavGateState()
+
+    private fun recordCallDiagnosticOnce(key: String, signature: String, message: String) {
+        if (callDiagSeen[key] == signature) return
+        callDiagSeen[key] = signature
+        while (callDiagSeen.size > 100) callDiagSeen.remove(callDiagSeen.keys.first())
+        BleDiagnosticsLog.recordInfo(message)
+    }
 
     override fun onListenerConnected() {
         isListenerConnected = true
@@ -58,10 +67,22 @@ class WatchNotificationListener : NotificationListenerService() {
             WatchFeatureController.getInstance(context).syncScheduledDndIfNeeded()
         }
         val prefs = store.notifications.value
-        if (!prefs.enabled) return
-
         val n = sbn.notification ?: return
-        val isCall = n.category == Notification.CATEGORY_CALL
+        val callType = n.extras?.takeIf { it.containsKey("android.callType") }?.getInt("android.callType", -1) ?: -1
+        val template = n.extras?.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        val isCall = isCallNotification(n.category, template, callType)
+
+        if (!prefs.enabled) {
+            if (isCall) {
+                recordCallDiagnosticOnce(
+                    sbn.key,
+                    "disabled",
+                    "Call skip (${sbn.packageName}): notifications disabled"
+                )
+            }
+            return
+        }
+
         val isNavCandidate = !isCall &&
             prefs.navigationForwarding &&
             NavigationAlertForwarder.isSupportedPackage(sbn.packageName) &&
@@ -73,29 +94,80 @@ class WatchNotificationListener : NotificationListenerService() {
 
         if (isCall) {
             val audioMode = getSystemService(AudioManager::class.java)?.mode ?: AudioManager.MODE_NORMAL
-            if (!prefs.calls || !isIncomingCall(n, audioMode)) {
+            val incoming = isIncomingCall(n, audioMode)
+            if (!prefs.calls) {
+                recordCallDiagnosticOnce(
+                    sbn.key,
+                    "calls_off",
+                    "Call skip (${sbn.packageName}): incoming calls toggle off"
+                )
+                WatchFeatureController.getInstance(context).endDndBypassCall(sbn.key)
+                return
+            }
+            if (!incoming) {
+                val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                val fsi = n.fullScreenIntent != null
+                val chrono = n.extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
+                recordCallDiagnosticOnce(
+                    sbn.key,
+                    "filtered:$callType:$audioMode:$ongoing:$fsi:$chrono",
+                    "Call skip (${sbn.packageName}): cat=${n.category} tpl=${template.substringAfterLast('.')} " +
+                        "callType=$callType audio=$audioMode ongoing=$ongoing fsi=$fsi chrono=$chrono"
+                )
                 WatchFeatureController.getInstance(context).endDndBypassCall(sbn.key)
                 return
             }
         } else {
-            if (!sbn.isClearable) return
-            if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
-            if (n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) return
-            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-            if (n.flags and Notification.FLAG_LOCAL_ONLY != 0) return
-            if (n.category == Notification.CATEGORY_TRANSPORT || n.category == Notification.CATEGORY_PROGRESS ||
-                n.category == Notification.CATEGORY_SERVICE || n.category == Notification.CATEGORY_SYSTEM
-            ) return
-            if (n.extras?.getString(Notification.EXTRA_TEMPLATE)?.contains("MediaStyle") == true) return
+            val isCallPackage = sbn.packageName in CALL_DIAG_PACKAGES
+            if (!sbn.isClearable ||
+                (n.flags and Notification.FLAG_ONGOING_EVENT != 0) ||
+                (n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) ||
+                (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) ||
+                (n.flags and Notification.FLAG_LOCAL_ONLY != 0) ||
+                n.category == Notification.CATEGORY_TRANSPORT || n.category == Notification.CATEGORY_PROGRESS ||
+                n.category == Notification.CATEGORY_SERVICE || n.category == Notification.CATEGORY_SYSTEM ||
+                template.contains("MediaStyle")
+            ) {
+                if (isCallPackage) {
+                    recordCallDiagnosticOnce(
+                        sbn.key,
+                        "non_call:${n.category}:${n.flags}:$template",
+                        "Call-pkg skip (${sbn.packageName}): cat=${n.category} tpl=${template.substringAfterLast('.')} " +
+                            "clearable=${sbn.isClearable} ongoing=${n.flags and Notification.FLAG_ONGOING_EVENT != 0} " +
+                            "fgs=${n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0}"
+                    )
+                }
+                return
+            }
         }
 
         store.markSeen(sbn.packageName)
 
-        val content = extract(n) ?: return
+        val content = extract(n, isCall) ?: return
         val rawCallText = content.second
-        val title = content.first.ifBlank { appLabel(sbn.packageName) }
+        val title = if (isCall) {
+            val (callPersonName, callPersonUri) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val p = n.extras?.getParcelableCompat<Person>("android.callPerson")
+                p?.name?.toString() to p?.uri
+            } else {
+                null to null
+            }
+            resolveCallTitle(
+                extraTitle = content.first,
+                callPersonName = callPersonName,
+                callPersonUri = callPersonUri,
+                fallbackLabel = appLabel(sbn.packageName)
+            )
+        } else {
+            content.first.ifBlank { appLabel(sbn.packageName) }
+        }
         val body = if (isCall) "Incoming call" else content.second
-        if (title.isBlank() && body.isBlank()) return
+        if (title.isBlank() && body.isBlank()) {
+            if (isCall) {
+                recordCallDiagnosticOnce(sbn.key, "blank", "Call skip (${sbn.packageName}): empty title/body")
+            }
+            return
+        }
 
         val nowMs = System.currentTimeMillis()
         val throttleKey = "${sbn.packageName}\u0000$title"
@@ -166,6 +238,13 @@ class WatchNotificationListener : NotificationListenerService() {
             )
         }
 
+        if (isCall) {
+            recordCallDiagnosticOnce(
+                sbn.key,
+                "sent:$callType",
+                "Call alert -> ${sbn.packageName} (cat=${n.category} callType=$callType)"
+            )
+        }
         controller.sendNotification(icon, timestampSec, title, body, replyable = replyAction != null)
     }
 
@@ -215,6 +294,7 @@ class WatchNotificationListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         // Forget it so the same conversation can notify again after being cleared.
         sent.remove(sbn.key)
+        callDiagSeen.remove(sbn.key)
         WatchFeatureController.getInstance(applicationContext).endDndBypassCall(sbn.key)
         if (NavigationAlertForwarder.isSupportedPackage(sbn.packageName)) {
             val flags = sbn.notification?.flags ?: 0
@@ -358,8 +438,8 @@ class WatchNotificationListener : NotificationListenerService() {
     }
 
     /** (title, body) taken from the richest fields the notification offers. */
-    private fun extract(n: Notification): Pair<String, String>? {
-        val e = n.extras ?: return null
+    private fun extract(n: Notification, allowEmptyExtras: Boolean = false): Pair<String, String>? {
+        val e = n.extras ?: return if (allowEmptyExtras) "" to "" else null
         val conversation = e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
         val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
 
@@ -452,6 +532,47 @@ class WatchNotificationListener : NotificationListenerService() {
         private const val CALL_TYPE_INCOMING = 1
         private const val CALL_TYPE_ONGOING = 2
         private const val CALL_TYPE_SCREENING = 3
+
+        private val CALL_DIAG_PACKAGES = setOf(
+            "com.google.android.dialer",
+            "com.android.dialer",
+            "com.android.incallui",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.samsung.android.dialer",
+            "com.samsung.android.incallui",
+            "com.oneplus.dialer",
+            "com.coloros.dialer",
+            "com.nothing.dialer"
+        )
+
+        /** Recognizes call notifications across CallStyle, category, and Android callType extras. */
+        internal fun isCallNotification(category: String?, template: String?, callType: Int): Boolean =
+            category == Notification.CATEGORY_CALL ||
+                template?.contains("CallStyle", ignoreCase = true) == true ||
+                callType == CALL_TYPE_INCOMING ||
+                callType == CALL_TYPE_ONGOING ||
+                callType == CALL_TYPE_SCREENING
+
+        /** Picks caller display name/number from EXTRA_TITLE or CallStyle android.callPerson fallback. */
+        internal fun resolveCallTitle(
+            extraTitle: String?,
+            callPersonName: String?,
+            callPersonUri: String?,
+            fallbackLabel: String
+        ): String {
+            val direct = extraTitle?.trim().orEmpty()
+            if (direct.isNotEmpty()) return direct
+            val personName = callPersonName?.trim().orEmpty()
+            if (personName.isNotEmpty()) return personName
+            val uriNumber = callPersonUri?.trim()
+                ?.removePrefix("tel:")
+                ?.replace("%2B", "+", ignoreCase = true)
+                ?.trim()
+                .orEmpty()
+            if (uriNumber.isNotEmpty()) return uriNumber
+            return fallbackLabel
+        }
 
         /**
          * Distinguishes genuine incoming ringing calls from outgoing dialing or active calls that

@@ -21,6 +21,7 @@ import com.cmfwatch.companion.domain.models.CmfSport
 import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.AppUnits
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.activity.StreetMapRenderer
 import com.cmfwatch.companion.ui.activity.formatDurationDisplay
@@ -146,6 +147,7 @@ object ReportPdfExporter {
     private fun drawHealthSummaryPage(context: Context, c: Canvas, summary: DashboardSummary) {
         val zone = ZoneId.systemDefault()
         val is24h = AppTimeFormat.is24Hour(context)
+        val distMetric = AppUnits.isDistanceMetric(context)
         val generatedStr = Instant.now().atZone(zone)
             .format(DateTimeFormatter.ofPattern(if (is24h) "EEE, MMM d · HH:mm" else "EEE, MMM d · h:mm a"))
 
@@ -213,7 +215,7 @@ object ReportPdfExporter {
         drawSectionEyebrow(c, "TODAY'S ACTIVITY", MARGIN + 18f, y + 24f)
         val nf = NumberFormat.getIntegerInstance(Locale.US)
         val stepsTxt = summary.todaySteps?.let { nf.format(it) } ?: "--"
-        val distTxt = summary.todayDistanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: "--"
+        val distTxt = summary.todayDistanceKm?.let { AppUnits.formatDistance(it, distMetric) } ?: "--"
         val kcalTxt = summary.todayCaloriesKcal?.let { "$it kcal" } ?: "--"
         val standTxt = if (summary.activeStandHours > 0) "${summary.activeStandHours} hrs" else "--"
         draw4ColStats(
@@ -244,7 +246,7 @@ object ReportPdfExporter {
                     val hr = WorkoutAnalytics.resolveHr(w, summary.hrSamplesAll)
                     val rightSummary = buildList {
                         add(dur)
-                        if (showDist) add("${String.format(Locale.US, "%.2f", w.distanceKm)} km")
+                        if (showDist) add(AppUnits.formatDistance(w.distanceKm, distMetric))
                         add("${w.caloriesKcal} kcal")
                         hr.avgHr?.let { add("$it bpm") }
                     }.joinToString("  ·  ")
@@ -278,6 +280,7 @@ object ReportPdfExporter {
         var c = page1.canvas
         val zone = ZoneId.systemDefault()
         val is24h = AppTimeFormat.is24Hour(context)
+        val distMetric = AppUnits.isDistanceMetric(context)
         val sport = if (workout.sportCode >= 0) CmfSport.fromId(workout.sportCode) else CmfSport.fromName(workout.type)
         val tracksDistance = if (sport != CmfSport.UNKNOWN) sport.tracksDistance else workout.distanceKm >= 0.05f
         val resolvedHr = WorkoutAnalytics.resolveHr(workout, summary.hrSamplesAll)
@@ -322,20 +325,17 @@ object ReportPdfExporter {
         drawMetricTile(c, MARGIN + 30f + tileW, ty, tileW, 52f, "Max Heart Rate", resolvedHr.maxHr?.let { "$it bpm" } ?: "--", COLOR_RED)
         if (tracksDistance) {
             ty += 62f
-            val distVal = if (workout.distanceKm > 0f) "${String.format(Locale.US, "%.2f", workout.distanceKm)} km" else "--"
-            val pace = formatPace(workout)
+            val distVal = if (workout.distanceKm > 0f) AppUnits.formatDistance(workout.distanceKm, distMetric) else "--"
+            val pace = formatPace(workout, distMetric)
             drawMetricTile(c, MARGIN + 18f, ty, tileW, 52f, "Distance", distVal, COLOR_INK)
-            drawMetricTile(c, MARGIN + 30f + tileW, ty, tileW, 52f, "Avg Pace", if (pace != "--") "$pace /km" else "--", COLOR_TEAL)
+            drawMetricTile(c, MARGIN + 30f + tileW, ty, tileW, 52f, "Avg Pace", if (pace != "--") "$pace ${AppUnits.paceUnitLabel(distMetric)}" else "--", COLOR_TEAL)
             if (hasSpeed) {
                 ty += 62f
                 val avgSpeed = workout.watchAvgSpeedKmh?.takeIf { it > 0f }?.toDouble()
                     ?: (workout.distanceKm * 3600.0 / durSec)
                 val maxPaceSec = fastestGpsPaceSecPerKm(gpsTrack)
-                val maxPaceStr = maxPaceSec?.let {
-                    val s = it.toInt().coerceAtLeast(0)
-                    "%d:%02d /km".format(s / 60, s % 60)
-                } ?: "--"
-                drawMetricTile(c, MARGIN + 18f, ty, tileW, 52f, "Avg Speed", String.format(Locale.US, "%.2f km/h", avgSpeed), COLOR_BLUE)
+                val maxPaceStr = maxPaceSec?.let { AppUnits.formatPace(it, distMetric) } ?: "--"
+                drawMetricTile(c, MARGIN + 18f, ty, tileW, 52f, "Avg Speed", AppUnits.formatSpeed(avgSpeed, distMetric), COLOR_BLUE)
                 drawMetricTile(c, MARGIN + 30f + tileW, ty, tileW, 52f, "Max Pace", maxPaceStr, COLOR_TEAL)
             }
         }

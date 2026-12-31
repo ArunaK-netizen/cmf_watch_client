@@ -2,6 +2,8 @@ package com.cmfwatch.companion.ui.home
 
 import androidx.compose.foundation.Canvas
 import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.AppUnits
+import com.cmfwatch.companion.features.WatchSettingsStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -538,6 +540,7 @@ private fun DailyStepsStrip(
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
+                val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
                 Text(
                     text = pct?.let { "$it%" } ?: "--",
                     fontFamily = InterFontFamily,
@@ -546,7 +549,7 @@ private fun DailyStepsStrip(
                     color = CmfOnSurface
                 )
                 Text(
-                    text = distanceKm?.let { String.format(Locale.US, "%.2f km", it) } ?: stringResource(R.string.home_distance_empty),
+                    text = distanceKm?.let { AppUnits.formatDistance(it, distMetric) } ?: stringResource(R.string.home_distance_empty),
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,
@@ -1225,15 +1228,16 @@ private fun LatestWorkoutSection(
                 val avgHr = resolvedHr?.avgHr
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (validDist != null) {
+                        val distMetric = WatchSettingsStore.getInstance(LocalContext.current).settings.collectAsState().value.effectiveDistanceMetric()
                         Text(
-                            text = String.format(Locale.US, "%.1f", validDist),
+                            text = AppUnits.formatDistanceNumber(validDist, distMetric, decimals = 1),
                             fontFamily = HeadlineFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
                             color = CmfOnSurface
                         )
                         Text(
-                            text = " km",
+                            text = " ${AppUnits.distanceUnitLabel(distMetric)}",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = CmfOnSurfaceVariant

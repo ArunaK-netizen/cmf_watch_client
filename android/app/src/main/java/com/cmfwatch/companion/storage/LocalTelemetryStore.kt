@@ -292,11 +292,20 @@ class LocalTelemetryStore private constructor(context: Context) {
 
     fun getLatestSleepSession(): SleepSession? = getSleepSessions().maxByOrNull { it.endTime }
 
-    /** Upsert by start time: a re-synced night (possibly with more stages) replaces the old copy. */
+    /** Upsert by start time: a re-synced night (possibly with more stages) replaces the old copy without shrinking an existing session. */
     fun saveSleepSession(session: SleepSession) {
         synchronized(lock) {
             val cutoff = Instant.now().minus(SLEEP_RETENTION)
-            sleep = (sleep.filterNot { it.startTime == session.startTime } + session)
+            val existing = sleep.firstOrNull { it.startTime == session.startTime }
+            val chosen = if (existing != null &&
+                !session.endTime.isAfter(existing.endTime) &&
+                existing.totalSleepMinutes > session.totalSleepMinutes
+            ) {
+                existing
+            } else {
+                session
+            }
+            sleep = (sleep.filterNot { it.startTime == session.startTime } + chosen)
                 .filter { it.endTime.isAfter(cutoff) }
                 .sortedBy { it.startTime }
             schedule("sleep.json") { serializeSleep(sleep) }

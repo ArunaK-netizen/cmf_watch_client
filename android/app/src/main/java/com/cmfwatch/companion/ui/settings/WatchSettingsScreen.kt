@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.Reply
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.outlined.Widgets
@@ -91,6 +92,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.AppUnits
 import com.cmfwatch.companion.features.TimeFormatMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -263,7 +265,7 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                     subtitle = when {
                         !settings.weatherEnabled -> "Off"
                         weatherStatus?.locationName?.isNotBlank() == true ->
-                            "${weatherStatus!!.locationName} · ${weatherStatus!!.tempC}°C · ${weatherStatus!!.conditionLabel}"
+                            "${weatherStatus!!.locationName} · ${AppUnits.formatTemp(weatherStatus!!.tempC, settings.effectiveTemperatureMetric())} · ${weatherStatus!!.conditionLabel}"
                         weatherLoc != null -> weatherLoc!!.name
                         else -> "Auto-detects city on sync"
                     },
@@ -488,14 +490,24 @@ private fun MainSettings(connected: Boolean, onNavigate: (SettingsPage) -> Unit,
                 }
                 Divider()
                 ChoiceRow(
-                    title = "Units",
-                    subtitle = "Distance and temperature",
+                    title = "Distance unit",
+                    subtitle = "Steps, workouts & pace",
                     options = listOf(true, false),
-                    selected = settings.metricUnits,
-                    label = { if (it) "Metric" else "Imperial" },
+                    selected = settings.effectiveDistanceMetricSetting(),
+                    label = { if (it) "Metric (km, m)" else "Imperial (mi, ft)" },
                     dialogIcon = Icons.Outlined.Straighten,
-                    helperForOption = { if (it) "Kilometers, meters & Celsius (°C)" else "Miles, feet & Fahrenheit (°F)" }
-                ) { controller.setMetricUnits(it, toast) }
+                    helperForOption = { if (it) "Kilometers, meters & min/km" else "Miles, feet & min/mi" }
+                ) { controller.setDistanceUnit(it, toast) }
+                Divider()
+                ChoiceRow(
+                    title = "Temperature unit",
+                    subtitle = "Weather on watch & app",
+                    options = listOf(true, false),
+                    selected = settings.effectiveTemperatureMetricSetting(),
+                    label = { if (it) "Celsius (°C)" else "Fahrenheit (°F)" },
+                    dialogIcon = Icons.Outlined.Thermostat,
+                    helperForOption = { if (it) "Degrees Celsius (°C)" else "Degrees Fahrenheit (°F)" }
+                ) { controller.setTemperatureUnit(it, toast) }
                 Divider()
                 ChoiceRow(
                     title = "Time format",
@@ -1198,9 +1210,11 @@ private fun resolveDialerPackages(context: android.content.Context, allApps: Lis
     val pkgs = linkedSetOf(
         "com.google.android.dialer",
         "com.android.dialer",
+        "com.android.incallui",
         "com.android.phone",
         "com.android.server.telecom",
         "com.samsung.android.dialer",
+        "com.samsung.android.incallui",
         "com.oneplus.dialer",
         "com.coloros.dialer",
         "com.nothing.dialer"
@@ -1221,7 +1235,7 @@ private fun resolveDialerPackages(context: android.content.Context, allApps: Lis
         resolved.mapNotNull { it.activityInfo?.packageName }.forEach(pkgs::add)
     }
     allApps.filter { (pkg, label) ->
-        label.equals("Phone", ignoreCase = true) || pkg.contains("dialer")
+        label.equals("Phone", ignoreCase = true) || pkg.contains("dialer") || pkg.contains("incallui")
     }.forEach { (pkg, _) -> pkgs.add(pkg) }
     return pkgs
 }
@@ -2415,8 +2429,9 @@ private fun WeatherSettings(connected: Boolean, onBack: () -> Unit, modifier: Mo
                 )
                 status?.let { s ->
                     if (s.locationName.isNotBlank()) {
+                        val tempMetric = settings.effectiveTemperatureMetric()
                         Text(
-                            "${s.tempC}°C · ${s.conditionLabel} (H ${s.maxTempC}° / L ${s.minTempC}°)",
+                            "${AppUnits.formatTemp(s.tempC, tempMetric)} · ${s.conditionLabel} (H ${AppUnits.formatTemp(s.maxTempC, tempMetric, includeUnit = false)} / L ${AppUnits.formatTemp(s.minTempC, tempMetric, includeUnit = false)})",
                             fontFamily = InterFontFamily,
                             fontSize = 14.sp,
                             color = CmfOnSurfaceVariant

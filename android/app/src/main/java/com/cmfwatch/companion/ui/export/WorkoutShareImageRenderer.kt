@@ -21,6 +21,7 @@ import com.cmfwatch.companion.domain.models.DashboardSummary
 import com.cmfwatch.companion.domain.models.HeartRateSample
 import com.cmfwatch.companion.domain.models.WorkoutGpsPoint
 import com.cmfwatch.companion.features.AppTimeFormat
+import com.cmfwatch.companion.features.AppUnits
 import com.cmfwatch.companion.storage.SavedWorkout
 import com.cmfwatch.companion.ui.activity.StreetMapRenderer
 import com.cmfwatch.companion.ui.activity.formatDurationDisplay
@@ -129,6 +130,7 @@ object WorkoutShareImageRenderer {
 
         val zone = ZoneId.systemDefault()
         val is24h = AppTimeFormat.is24Hour(context)
+        val distMetric = AppUnits.isDistanceMetric(context)
         val sport = if (workout.sportCode >= 0) CmfSport.fromId(workout.sportCode) else CmfSport.fromName(workout.type)
         val tracksDistance = if (sport != CmfSport.UNKNOWN) sport.tracksDistance else workout.distanceKm >= 0.05f
         val isCycling = sport == CmfSport.OUTDOOR_CYCLE || sport == CmfSport.INDOOR_CYCLE
@@ -227,20 +229,20 @@ object WorkoutShareImageRenderer {
 
         val primaryMetrics = buildList<Pair<String, String>> {
             if (tracksDistance && workout.distanceKm > 0f) {
-                add("DISTANCE" to String.format(Locale.US, "%.2f km", workout.distanceKm))
+                add("DISTANCE" to AppUnits.formatDistance(workout.distanceKm, distMetric))
             }
             add("DURATION" to if (durFormatted.isNotBlank()) durFormatted else "${durPair.first}${durPair.second}")
             when {
-                isCycling && avgSpeed != null -> add("AVG SPEED" to String.format(Locale.US, "%.2f km/h", avgSpeed))
-                tracksDistance && avgPaceSec != null -> add("AVG PACE" to formatPace(avgPaceSec))
+                isCycling && avgSpeed != null -> add("AVG SPEED" to AppUnits.formatSpeed(avgSpeed, distMetric))
+                tracksDistance && avgPaceSec != null -> add("AVG PACE" to AppUnits.formatPace(avgPaceSec, distMetric))
                 else -> add("CALORIES" to "${workout.caloriesKcal} kcal")
             }
         }
 
         val secondaryMetrics = buildList<Pair<String, String>> {
-            if (isCycling && avgPaceSec != null) add("AVG PACE" to formatPace(avgPaceSec))
-            else if (!isCycling && avgSpeed != null) add("AVG SPEED" to String.format(Locale.US, "%.1f km/h", avgSpeed))
-            maxPaceSec?.let { add("MAX PACE" to formatPace(it)) }
+            if (isCycling && avgPaceSec != null) add("AVG PACE" to AppUnits.formatPace(avgPaceSec, distMetric))
+            else if (!isCycling && avgSpeed != null) add("AVG SPEED" to AppUnits.formatSpeed(avgSpeed, distMetric, decimals = 1))
+            maxPaceSec?.let { add("MAX PACE" to AppUnits.formatPace(it, distMetric)) }
             resolvedHr.avgHr?.let { add("AVG HR" to "$it bpm") }
             resolvedHr.maxHr?.let { add("MAX HR" to "$it bpm") }
             if (primaryMetrics.none { it.first == "CALORIES" } && workout.caloriesKcal > 0) {
@@ -363,11 +365,6 @@ object WorkoutShareImageRenderer {
         val m = (durSec % 3600L) / 60L
         val s = durSec % 60L
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-    }
-
-    private fun formatPace(secondsPerKm: Double): String {
-        val secs = secondsPerKm.toInt().coerceAtLeast(0)
-        return "%d:%02d /km".format(secs / 60, secs % 60)
     }
 
     private fun fastestGpsPaceSecPerKm(points: List<WorkoutGpsPoint>): Double? {

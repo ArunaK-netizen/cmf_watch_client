@@ -53,6 +53,8 @@ data class WatchSettings(
     val moveReminder: Reminder? = null,
     val waterReminder: Reminder? = null,
     val metricUnits: Boolean? = null,
+    val distanceMetric: Boolean? = null,
+    val temperatureMetric: Boolean? = null,
     val syncTimeFormat: Boolean = true,
     val timeFormatMode: TimeFormatMode = TimeFormatMode.SYSTEM,
     val syncGoals: Boolean = false,
@@ -73,6 +75,14 @@ data class WatchSettings(
         dndSchedule.enabled -> dndSchedule.isActiveAt(now)
         else -> doNotDisturb
     }
+
+    fun effectiveDistanceMetricSetting(): Boolean? = distanceMetric ?: metricUnits
+
+    fun effectiveTemperatureMetricSetting(): Boolean? = temperatureMetric ?: metricUnits
+
+    fun effectiveDistanceMetric(): Boolean = effectiveDistanceMetricSetting() ?: true
+
+    fun effectiveTemperatureMetric(): Boolean = effectiveTemperatureMetricSetting() ?: true
 
     fun resolveIs24Hour(context: Context): Boolean = when (timeFormatMode) {
         TimeFormatMode.HOUR_24 -> true
@@ -557,6 +567,8 @@ class WatchSettingsStore private constructor(context: Context) {
             moveReminder = reminder("move"),
             waterReminder = reminder("water"),
             metricUnits = bool("metric"),
+            distanceMetric = bool("distMetric") ?: bool("metric"),
+            temperatureMetric = bool("tempMetric") ?: bool("metric"),
             syncTimeFormat = o.optBoolean("timefmt", true),
             timeFormatMode = TimeFormatMode.fromCode(o.optInt("timeFmtMode", TimeFormatMode.SYSTEM.code)),
             syncGoals = o.optBoolean("goals", false),
@@ -601,7 +613,9 @@ class WatchSettingsStore private constructor(context: Context) {
         }
         put("move", s.moveReminder)
         put("water", s.waterReminder)
-        s.metricUnits?.let { o.put("metric", it) }
+        s.effectiveDistanceMetricSetting()?.let { o.put("metric", it) }
+        s.distanceMetric?.let { o.put("distMetric", it) }
+        s.temperatureMetric?.let { o.put("tempMetric", it) }
         o.put("timefmt", s.syncTimeFormat)
         o.put("timeFmtMode", s.timeFormatMode.code)
         o.put("goals", s.syncGoals)

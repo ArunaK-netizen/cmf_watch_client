@@ -86,7 +86,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.1")
 
@@ -99,7 +99,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     // Coroutines & Lifecycle
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
 
     // Pairing: scan the QR code shown on the watch (Google code scanner — no camera permission)
@@ -107,9 +107,9 @@ dependencies {
     // Optional Google Sign-In & Drive appDataFolder authorization for cloud backup
     implementation("com.google.android.gms:play-services-auth:22.0.0")
     // Android Health Connect sync (steps, HR, SpO2, sleep & naps, workouts)
-    implementation("androidx.health.connect:connect-client:1.1.0-beta01")
+    implementation("androidx.health.connect:connect-client:1.2.0-alpha06")
     // Play services pulls in an old androidx.fragment; registerForActivityResult needs >= 1.3.
-    implementation("androidx.fragment:fragment-ktx:1.8.2")
+    implementation("androidx.fragment:fragment-ktx:1.9.2")
 
     // Testing
     testImplementation("junit:junit:4.13.2")
